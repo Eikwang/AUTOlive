@@ -217,6 +217,47 @@ class QueueMixin:
     _reply_gate_lock = threading.Lock()
     _REPLY_GATE_TTL_S = 120.0   # abandoned/pending 惰性清理上限
     _REPLY_GATE_ACTIVE_TTL_S = 300.0  # active 惰性清理上限（覆盖最长组消费周期）
+    # LLM 在途供给登记（2026-11-27 二期·残留收口）：link -> monotonic
+    # （生产端 LLM 调用前登记、回复入队/LLM 返回/放弃路径清除）——覆盖
+    # 「念白/聊天消息已被合成取件、回复尚未入 message_queue」的 LLM 生成窗：
+    # 一期文案供给判定仅借 S1 60s 在飞窗口罩住 comment 源（≤60s），
+    # chatbox/voice 源（无 reply_link）零覆盖。键仅用于精确清除，不参与
+    # 念白配对语义；TTL=120s 保险丝自愈 clear 遗漏，兜底触发记
+    # llm_inflight_expired（LLM 失败旁证观测）。
+    _llm_inflight = {}
+    _LLM_INFLIGHT_TTL_S = 120.0
+    # 内联编组在产登记（2026-11-28 死锁根修）：gid -> set 成员（编组占位
+    # 内联切分开始登记、finally 清除）——组原子门供给判定信号。内联化后
+    # message_queue 不再携带 split_group 条目，原「message_queue 同组条目」
+    # 扫描对内联编组永远落空；「S2 活跃」单独为真时可能是孤儿组（log14
+    # 实测 60s 静默），本集合=组段确实正在产出的硬信号（与 _synth_inflight
+    # 同模式：GIL 原子操作，无锁）。由 synthesis_manager 侧读写。
+    _inline_groups_inflight = set()
+    # 编组产段槽位（2026-11-28 审查验证批次·串行化方案）：同一时刻只允许
+    # 一个编组在产段——双 worker 跨类型编组并发产段会让 voice 队列里两编
+    # 组段交错，消费端两态组原子门在 voice 满且无本组段时放行其它条目（防
+    # 死锁取舍），交错段被插队（审查症状②-1）。槽位串行化后 voice 内同时
+    # 最多一个编组的段，交错从产端根治。None=空闲 / gid=占用中；threading.
+    # Lock 只保护标志本身（短临界区），等待方用 await 轮询（不阻塞 worker
+    # 线程事件循环，与 synth_gate 轮询模式一致）。等待中的编组停在 worker
+    # 手里、不登记 S2/inflight 任何供给信号——消费端对其完全无感知，无死
+    # 锁面；300s 保险丝强制接管防在产编组异常滞留（记录观测）。
+    _inline_produce_slot = None
+    _inline_produce_slot_lock = threading.Lock()
+    # 等槽编组计数（2026-11-28 设计规格 G2·文案让位轮转）：等待方在抢槽
+    # 轮询前 +1（锁内），抢到/放弃后 -1——动态文案编组据此感知是否有编组
+    # 等槽，段间主动让位（设计「文案处理中其它消息立刻处理，完成后继续
+    # 文案」）。GIL 原子性不足（+1/-1 非原子），统一持 _inline_produce_slot_lock。
+    _inline_produce_waiters = 0
+    # 链槽位（2026-11-28 设计规格 G1·编组完整性）：弹幕「念白+LLM回复」=
+    # 一个不可分割流程编组（设计重点1「处理完成以前更高权重的消息不能进入
+    # 处理流程」）。念白 pop 即登记 link（合成窗口即阻塞），回复类条目收口
+    # 续期；synth worker peek 循环见链预留阻塞时跳过队首优先 pop 链回复
+    # （防双 worker 全阻塞死锁）。清除=abandon_reply_link（生产端放弃路径
+    # 全覆盖）+ TTL 120s 惰性（对齐 _LLM_INFLIGHT_TTL_S，LLM 挂起不永久
+    # 阻塞——超时后退化允许插队，编组完整性降级为尽力保证）。
+    _chain_slot = {}
+    _CHAIN_SLOT_TTL_S = 120.0
 
     def abandon_reply_link(self, link):
         """生产端放弃配对：本条弹幕走无 LLM 回复路径（积分/按键映射/助播KB/
@@ -238,8 +279,70 @@ class QueueMixin:
                 QueueMixin._reply_gate_extended.pop(str(link), None)
                 # S1：无回复路径同时解除组活跃保护（组已不存在遗弃面）
                 QueueMixin._reply_gate_active.pop(str(link), None)
+                # LLM 在途登记同步解除（2026-11-27 二期）：放弃路径若已 mark
+                #（LLM 前挂钩后的 return 分支），零遗漏清回收音面
+                QueueMixin._llm_inflight.pop(str(link), None)
+                # 链槽位同步解除（2026-11-28 G1）：放弃=链完结，其它编组不再
+                # 被本链预留阻塞（无回复路径念白 pop 时已因 abandon 不登记）
+                QueueMixin._chain_slot.pop(str(link), None)
         except Exception:
             logger.debug(f"放弃回复配对登记异常（忽略）：{traceback.format_exc()}")
+
+    def mark_llm_inflight(self, link=None):
+        """LLM 在途供给登记（2026-11-27 二期）：LLM 调用前调用，返回生效键
+        （供 clear_llm_inflight 精确清除；link 缺省=自动生成键，供 chatbox/
+        voice 等无 reply_link 链路使用——登记只回答「有回复正在生成」，不
+        参与念白配对语义）。入口惰性清理过期项（TTL 兜底记
+        llm_inflight_expired）。异常吞掉（登记失败退一期 S1 借道语义）。"""
+        try:
+            now = time.monotonic()
+            _key = str(link) if link else f"ch-{time.time_ns()}"
+            with QueueMixin._reply_gate_lock:
+                reg = QueueMixin._llm_inflight
+                for k in [k for k, ts in reg.items()
+                          if now - ts > QueueMixin._LLM_INFLIGHT_TTL_S]:
+                    del reg[k]
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("llm_inflight_expired")
+                    except Exception:
+                        pass
+                reg[_key] = now
+            return _key
+        except Exception:
+            logger.debug(f"LLM 在途登记异常（忽略）：{traceback.format_exc()}")
+            return None
+
+    def clear_llm_inflight(self, link):
+        """LLM 在途解除（2026-11-27 二期）：回复入队/LLM 返回/流式产出/
+        finally 兜底调用；link 缺省或未登记静默忽略。异常吞掉。"""
+        if not link:
+            return
+        try:
+            with QueueMixin._reply_gate_lock:
+                QueueMixin._llm_inflight.pop(str(link), None)
+        except Exception:
+            logger.debug(f"LLM 在途解除异常（忽略）：{traceback.format_exc()}")
+
+    def _llm_supply_active(self):
+        """消费侧供给读（2026-11-27 二期，锁外短查、锁内零 IO）：任一 LLM
+        登记在 TTL 内=有回复正在生成（message_queue 尚不可见的生成窗）。
+        顺带惰性清理过期项。异常 fail-open False（不阻塞文案消费）。"""
+        try:
+            now = time.monotonic()
+            with QueueMixin._reply_gate_lock:
+                reg = QueueMixin._llm_inflight
+                for k in [k for k, ts in reg.items()
+                          if now - ts > QueueMixin._LLM_INFLIGHT_TTL_S]:
+                    del reg[k]
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("llm_inflight_expired")
+                    except Exception:
+                        pass
+                return bool(reg)
+        except Exception:
+            return False
 
     def reply_gate_track_popped(self, data_json):
         """消费出口出队回执（锁外调用，播放器移交前）：念白出队→登记 pending；
@@ -1018,6 +1121,121 @@ class QueueMixin:
         切分预检告警防虚报。"""
         return normal_queue_len(self.message_queue)
 
+    # —— 恒定同类型替换（2026-11-28 设计对齐批次·关键点一） ——
+    # 设计口径：待处理消息队列中同类型未处理消息同时只保留一条；新消息入队
+    # 时无条件替换旧的未处理同类型消息（不受队满条件限制）。「弹幕消息与该
+    # 弹幕的 LLM 回答作为编组」——comment 系按 reply_link 链整组替换（链=
+    # 念白+回复全文/流式分句）；其它聊天驱动类型按 type 聚类。
+    _REPLACE_EXEMPT_TYPES = ("song", "trends_copywriting", "key_mapping")
+
+    def _replace_exempt_entry(self, entry) -> bool:
+        """替换豁免判定：点歌（设计明确豁免——触发点歌的消息保持在队列）、
+        动态文案（闲时编组，特殊队列语义）、编排音轨（choreo 插队保真）、
+        非 dict 防御。"""
+        if not isinstance(entry, dict):
+            return True
+        if entry.get("type") in self._REPLACE_EXEMPT_TYPES:
+            return True
+        if entry.get("priority_override") is not None or entry.get("choreo_step_id"):
+            return True  # 编排插队音轨：保真插队语义，不参与替换
+        return False
+
+    def _is_read_comment_entry(self, entry) -> bool:
+        """念白条目识别（与 reply_gate_track_popped 的 is_rc 同口径）：链首，
+        念白在队列=链未进入消费流程。"""
+        return (isinstance(entry, dict)
+                and (entry.get("type") == "read_comment"
+                     or entry.get("producer_type") == "read_comment"))
+
+    def _replace_older_same_type_locked(self, data_json):
+        """恒定同类型替换（须在 message_queue_lock 持有内调用；2026-11-28
+        设计对齐批次·关键点一）。
+
+        语义（设计时间4）：待处理队列中同类型未处理消息同时只保留一条——
+        新消息入队即清除旧的未处理同类型消息，不受队满条件限制（原 F1
+        同权重顶替仅队满触发，退化为积压后被动顶替）。
+
+        - comment 系（reply_link 链）：新链（弹幕3）入队清除其它未开始链
+          （弹幕2）——「未开始」=该链念白条目仍在队列（念白 pop 即视为
+          已进入消费流程，其剩余条目不再替换，已处理部分完整保留）；
+          清除=整链（念白+回复全文/流式分句）出队 + abandon_reply_link
+          （解除配对门/在途登记，LLM 在途回复迟到入队时由插入侧 abandoned
+          自弃拦截收口）。
+        - 其它聊天驱动类型（entrance/follow/gift/like 等）：按 type 聚类，
+          队列中同 type 既有条目全部清除（单条目，pop 即开始，天然满足
+          「未开始」判定）。
+        - 豁免：song（点歌，设计明确）/动态文案/编排音轨。
+        返回被清除的链/条目摘要（日志用）。"""
+        if self._replace_exempt_entry(data_json):
+            return ""
+        new_link = data_json.get("reply_link")
+        new_link_s = str(new_link) if new_link else None
+        new_type = data_json.get("type")
+        if new_link_s is not None and not self._is_read_comment_entry(data_json):
+            # 链成员（回复全文/流式分句）入队不触发链替换——链替换只由链首
+            # （念白）入队时刻执行：防「旧链的迟到回复顶掉更新的未开始链」
+            # （弹幕2回复入队误清弹幕3链的时序倒挂），返回 ""
+            return ""
+        # 按替换键聚类既有条目（锁内快照，O(n)）
+        doomed_links = set()   # 待整链清除的 reply_link
+        doomed_idx = []        # 待清除条目下标（保持队列序，倒序删除）
+        for i, e in enumerate(self.message_queue):
+            if self._replace_exempt_entry(e):
+                continue
+            e_link = e.get("reply_link") if isinstance(e, dict) else None
+            if new_link_s is not None:
+                # comment 系：键=link。同键=同链（自身链成员不清）；
+                # 其它链按「念白仍在队列=未开始」判定整链清除
+                if e_link and str(e_link) != new_link_s:
+                    doomed_links.add(str(e_link))
+                elif not e_link and e.get("type") == new_type:
+                    # 混合防御：队列中无 link 的同 type 条目（旧数据兼容）
+                    doomed_idx.append(i)
+            elif e_link is None and e.get("type") == new_type:
+                # 非链类型：同 type 即替换（弹幕链不入此分支）
+                doomed_idx.append(i)
+        # 链级「未开始」判定（2026-11-28 设计对齐批次）：链曾有任一条目被
+        # pop（S1 合成侧登记/消费侧 pending 登记）=已进入消费流程 → 剩余
+        # 条目保留（已处理部分完整消费闭环）；无任何 pop 登记（覆盖念白
+        # 关闭时无念白条目的链）=未开始 → 整链清除
+        _clearable_links = set(doomed_links)
+        try:
+            for _l in doomed_links:
+                if (str(_l) in QueueMixin._reply_gate_active
+                        or str(_l) in QueueMixin._reply_gate_pending):
+                    _clearable_links.discard(str(_l))  # 已开始：保留
+        except Exception:
+            pass  # 登记快照失败保守视为可清除（替换语义优先）
+        if _clearable_links or doomed_idx:
+            for i, e in enumerate(self.message_queue):
+                if self._replace_exempt_entry(e):
+                    continue
+                _l = e.get("reply_link") if isinstance(e, dict) else None
+                if _l and str(_l) in _clearable_links:
+                    doomed_idx.append(i)
+        if not doomed_idx:
+            return ""  # 候选链全部已开始/无同类型条目：无可替换
+        # 执行清除（倒序删除保序）+ 链 abandon（配对门/在途登记解除）
+        _abandoned = []
+        for i in sorted(set(doomed_idx), reverse=True):
+            if 0 <= i < len(self.message_queue):
+                e = self.message_queue.pop(i)
+                _l = e.get("reply_link") if isinstance(e, dict) else None
+                if _l:
+                    _abandoned.append(str(_l))
+        for _l in sorted(set(_abandoned)):
+            self.abandon_reply_link(_l)  # 内部自取 _reply_gate_lock（单向嵌套安全）
+        try:
+            from utils.obs_stats import record_drop
+            record_drop("constant_replace")
+        except Exception:
+            pass
+        logger.info(
+            f"[恒定替换] {new_type} 新条目入队，清除未处理旧消息 "
+            f"{len(doomed_idx)} 条（链 abandon {len(set(_abandoned))} 条）——"
+            "设计口径：同类型未处理消息同时只保留一条（豁免：点歌/文案/编排）")
+        return ""
+
     def _mq_replace_same_priority(self) -> bool:
         """F1 开关读侧（filter.message_queue_replace_same_priority，缺省 True=
         开启顶替）：待合成消息队列队满同权重堆积时，新条目顶替最旧同权重
@@ -1135,6 +1353,25 @@ class QueueMixin:
                     except Exception:
                         pass
                     return {"code": 1, "msg": f"编排已撤销消息，丢弃迟到条目（step_id={_sid_msg}）"}
+
+                # 恒定同类型替换配套收口（2026-11-28 设计对齐批次）：被新链
+                # 替换的旧链（abandon 登记），其 LLM 在途回复迟到入队时自弃
+                _rl_msg = data_json.get("reply_link") if isinstance(data_json, dict) else None
+                if _rl_msg and str(_rl_msg) in QueueMixin._reply_gate_abandoned:
+                    logger.info(
+                        f"被替换链回复迟到入队拦截（link={_rl_msg}）："
+                        f"【{str(data_json.get('content', ''))[:40]}】——链已被恒定替换遗弃")
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("chain_replaced_late_reply")
+                    except Exception:
+                        pass
+                    return {"code": 1, "msg": f"被替换链回复迟到入队，丢弃（link={_rl_msg}）"}
+
+                # 恒定同类型替换（2026-11-28 设计对齐批次·关键点一）：新消息
+                # 入队即清除未处理的旧同类型消息（设计时间4 语义；豁免点歌/
+                # 文案/编排）。F1 队满同权重顶替保留为满载兜底。
+                self._replace_older_same_type_locked(data_json)
 
                 # 如果新数据没有 'type' 键或其类型不在 priority_mapping 中，直接插入到末尾
                 # R5b（2026-11-11 用户模型）：song 切片段不插队——追加队尾
@@ -1648,15 +1885,38 @@ class QueueMixin:
                                 inserted = True
                                 insert_msg = {"code": 200, "msg": "切分段满载同组保序接组尾（超限豁免）"}
                                 logger.info(f"voice_tmp_path_queue 已满，切分段同组保序接组尾（超限豁免，序列保真）：【{data_json['voice_path']}】{_split_group_note(data_json)}")
+                            elif isinstance(data_json.get("reply_link"), str) and data_json.get("reply_link"):
+                                # 规则4' 配对成员豁免（2026-11-28 log15 根修）：
+                                # 念白/配对回复/流式分句（reply_link 成员）满载
+                                # 超限接队尾（序列保真语义同规则4 例外）——念白
+                                # 音频被规则4 丢弃=回复段照播而念白消失，念白↔
+                                # 回复配对断裂（log15 L2186/L2687 实证：连产把
+                                # voice 塞满后念白被丢，"念白没有了，直接连续
+                                # 播报答复"）。配对成员丢一条=链残缺，宁可超限
+                                # 暂存由消费回落消化。
+                                insert_position = len(queue)
+                                _insert_and_notify(insert_position, data_json)
+                                inserted = True
+                                insert_msg = {"code": 200, "msg": "配对成员满载超限接队尾（豁免，序列保真）"}
+                                logger.info(f"voice_tmp_path_queue 已满，配对成员（reply_link）超限接队尾（豁免，序列保真）：【{data_json['voice_path']}】{_split_group_note(data_json)}")
                             else:
-                                # 规则4：满且新权重更低 → 舍弃
-                                logger.warning(f"voice_tmp_path_queue 已满，音频丢弃：【{data_json['voice_path']}】{_split_group_note(data_json)}")
+                                # 规则4 全量豁免（2026-11-28 设计规格 G4）：
+                                # 设计原文「播放队列正常情况下不设遗弃机制，
+                                # 队满时暂停处理消息」——段间滞回背压（G3）已
+                                # 在产端保证满载罕见，此处满载=背压竞态窗口，
+                                # 一律超限接队尾由消费回落消化，不再丢弃。
+                                # （旧规则4 丢弃独立条目=念白/短音频消失，
+                                # log15「念白没有了」的残留成因。）
+                                insert_position = len(queue)
+                                _insert_and_notify(insert_position, data_json)
+                                inserted = True
+                                insert_msg = {"code": 200, "msg": "满载超限接队尾（全量豁免，不遗弃）"}
+                                logger.info(f"voice_tmp_path_queue 已满，超限接队尾（全量豁免）：【{data_json['voice_path']}】{_split_group_note(data_json)}")
                                 try:
                                     from utils.obs_stats import record_drop
-                                    record_drop("audio_rule4_dropped")
+                                    record_drop("voice_full_bypass")
                                 except Exception:
                                     pass
-                                insert_msg = {"code": 1, "msg": f"voice_tmp_path_queue 已满，音频丢弃：【{data_json['voice_path']}】"}
 
             # 锁外收尾：D-22 待播舍弃通知与 barge-in/让位裁决（均不得持锁调用——前者内部
             # 自取本锁，后者触达播放器 yield/EDTalk 打断事件）。原实现 discard 在插入前

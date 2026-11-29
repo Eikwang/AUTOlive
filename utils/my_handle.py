@@ -376,6 +376,29 @@ class My_handle(metaclass=SingletonMeta):
                 audio.abandon_reply_link(link)
         except Exception:
             pass
+
+    def mark_llm_inflight(self, link=None):
+        """LLM 在途供给登记（2026-11-27 二期）。定义于 QueueMixin（宿主=
+        Audio 实例），此代理供 handlers 调用；Audio 未就绪/异常时返回 None
+        （登记失败退一期 S1 借道语义，不阻塞 LLM 调用）。"""
+        try:
+            audio = getattr(self, "audio", None)
+            if audio is not None:
+                return audio.mark_llm_inflight(link)
+        except Exception:
+            pass
+        return None
+
+    def clear_llm_inflight(self, link):
+        """LLM 在途解除（2026-11-27 二期）。定义于 QueueMixin（宿主=Audio
+        实例），此代理供 handlers 调用；Audio 未就绪/异常时静默忽略（解除
+        失败由 QueueMixin._LLM_INFLIGHT_TTL_S 120s 兜底自愈）。"""
+        try:
+            audio = getattr(self, "audio", None)
+            if audio is not None:
+                audio.clear_llm_inflight(link)
+        except Exception:
+            pass
     
     def get_audio_info(self):
         return self.audio_handler.get_audio_info()

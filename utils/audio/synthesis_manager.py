@@ -91,6 +91,36 @@ class SynthesisMixin:
                         # 仍有效），轮询兜底保证必然推进
                         await asyncio.sleep(self._SYNTH_IDLE_POLL_S)
                         continue
+                    # 链槽位阻塞与跳过（2026-11-28 设计规格 G1·编组完整性）：
+                    # 存在活跃链预留（念白已处理、链回复未收口）且队首不是本
+                    # 链成员 → 其它编组不得被 pop（设计重点1：链流程完成前更高
+                    # 权重消息不能进入处理流程）。队首被阻塞时锁内扫描优先 pop
+                    # 链回复条目（防双 worker 全阻塞死锁：两 worker 都拿到被阻
+                    # 塞条目时链回复无人 pop=永久等待——跳过逻辑保证链推进）；
+                    # 链回复未入队（LLM 生成中）→ 短轮询等链收口。TTL 120s 惰性
+                    # 清理兜底 LLM 挂起（退化允许插队，不永久阻塞）。
+                    if isinstance(message, dict) and QueueMixin._chain_slot:
+                        _now_ts = time.monotonic()
+                        for _k in [k for k, ts in QueueMixin._chain_slot.items()
+                                   if _now_ts - ts > QueueMixin._CHAIN_SLOT_TTL_S]:
+                            QueueMixin._chain_slot.pop(_k, None)
+                    if (isinstance(message, dict) and QueueMixin._chain_slot
+                            and message.get("reply_link") not in QueueMixin._chain_slot):
+                        _me_link = message.get("reply_link")
+                        with self.message_queue_lock:
+                            _chain_idx = next(
+                                (i for i, it in enumerate(self.message_queue)
+                                 if isinstance(it, dict)
+                                 and it.get("reply_link") in QueueMixin._chain_slot),
+                                None)
+                            if _chain_idx is not None:
+                                message = self.message_queue.pop(_chain_idx)
+                            else:
+                                message = None  # 链回复未入队（LLM 生成中）：等链收口
+                        if message is None:
+                            await asyncio.sleep(self._SYNTH_IDLE_POLL_S)
+                            continue
+                        break  # pop 到链回复条目：直接进入处理流程（编组完整性优先）
                     if self.synth_gate_wait_s(message) <= 0:
                         with self.message_queue_lock:
                             # #4 双 worker（2026-11-25）：锁外门控判定期间队首
@@ -109,6 +139,13 @@ class SynthesisMixin:
                 # 两队列满载豁免保护（完整处理并消费闭环，早于播放出口 pending）
                 if isinstance(message, dict) and message.get("reply_link"):
                     self.mark_reply_group_active(message["reply_link"])
+                    # 链槽位登记（2026-11-28 G1）：念白 pop 即预留链槽——合成
+                    # 窗口起其它编组即被阻塞（pop 前判定），链回复（LLM 完成后
+                    # 入队）被 peek 跳过逻辑优先推进。已 abandon 链不登记。
+                    if (message.get("type") == "read_comment"
+                            and message["reply_link"] not in QueueMixin._reply_gate_abandoned):
+                        QueueMixin._chain_slot.setdefault(
+                            message["reply_link"], time.monotonic())
                 # S2 组完整性保护（2026-11-26）：切分组任一段出队（合成开始）
                 # 即登记组活跃——组剩余段在两队列满载路径不丢不驱逐、同组段
                 # 永不互逐（不依赖 reply_link，聊天源长回复切分组同覆盖；
@@ -136,9 +173,26 @@ class SynthesisMixin:
                 # flush「无在途合成」判定；单事件循环内自增自减无竞态）
                 QueueMixin._synth_inflight += 1
                 try:
-                    await self.my_play_voice(message)
+                    # 编组占位内联切分（2026-11-28 设计对齐批次）：带标记的全文
+                    # 条目在编组内部逐段合成（每段 synth_gate 背压），音频段直接
+                    # 进待播放队列——待处理队列不再被切分段回填占位
+                    if isinstance(message, dict) and message.get("_inline_split"):
+                        message.pop("_inline_split", None)
+                        await self._inline_split_synth(message)
+                    else:
+                        await self.my_play_voice(message)
                 finally:
                     QueueMixin._synth_inflight -= 1
+
+                # 链槽位收口（2026-11-28 G1）：回复类条目（comment/流式分句）
+                # 处理完成→链预留续期（流式多分句逐条续，链保持到 TTL 或
+                # abandon）；念白（read_comment）已 pop 即登记，此处不动。
+                try:
+                    if (isinstance(message, dict) and message.get("reply_link")
+                            and message.get("type") != "read_comment"):
+                        QueueMixin._chain_slot[message["reply_link"]] = time.monotonic()
+                except Exception:
+                    pass
 
                 # E2 饥饿路径 flush：突发结束（待合成队列空且无在途合成）时，
                 # 若待播放队列积压未达首次播放阈值，立即放行——规则见
@@ -154,6 +208,188 @@ class SynthesisMixin:
                 # await asyncio.sleep(0.5)
             except Exception as e:
                 logger.error(traceback.format_exc())
+
+    async def _inline_split_synth(self, message):
+        """编组内联切分合成（2026-11-28 设计对齐批次·关键点二）。
+
+        语义：全文条目在合成 worker 内切分逐段合成，音频段带 split_group
+        直接进待播放队列（seq 有序插入与组原子门消费语义不变）——待处理
+        队列只承载编组级占位（设计：弹幕+LLM 答复作为编组占 1 个位置）。
+
+        背压口径（2026-11-28 两轮根修）：背压只在编组边界检查（worker pop
+        门，synth_gate_wait_s）；段间不设硬背压——设计时间3语义「编组全部
+        处理完成后待播放队列小于压力值才处理下一编组」，且段间硬等待×组原
+        子门构成循环等待死锁（log14 实测 60s 静默）。段间设软限（2026-11-28
+        log15 根修）：voice 深度≥max_len×2 时段间让路（消费追进），累计 8s
+        强制继续——防连产把 voice 豁免超限无限推高挤丢普通条目（log15 实证
+        念白音频被 voice 满载规则4 丢弃=配对断裂）。
+
+        内联在产登记（2026-11-28 死锁根修）：组生成即登记
+        QueueMixin._inline_groups_inflight——组原子门供给判定据此识别「下
+        一段正在产出」（内联化后 message_queue 无 split_group 条目，原扫描
+        对内联编组永远落空的供给盲区）。finally 保证清除（异常不残留）。
+        单段合成失败续行（与原回填模式下丢段语义一致）。"""
+        _gid_registered = None
+        try:
+            sentences = self.common.split_sentences(message.get('content', ''))
+            _total = len(sentences)
+            if _total <= 0:
+                return
+            # B2 段数峰值观测（自 audio_synthesis 迁入）：S2 TTL 定标数据源
+            try:
+                from utils.obs_stats import record_split_total
+                record_split_total(_total)
+            except Exception:
+                pass
+            _group_id = f"{message['type']}_{time.time_ns()}"
+            # 编组产段槽位串行化（2026-11-28 审查验证批次）：CAS 抢占，抢不
+            # 到则轮询等待在产编组收口——voice 内同时最多一个编组的段，跨
+            # 组交错从产端根治（双 worker 跨类型并发是审查症状②-1 插队根
+            # 因）。等待期间本编组停在 worker 手里、不登记 S2/inflight 任何
+            # 供给信号——消费端无感知，无死锁面。300s 保险丝：在产编组异
+            # 常滞留（极端背压累积）时强制接管，退回两态门放行兜底行为。
+            _slot_acquired = False
+            _slot_deadline = time.monotonic() + 300.0
+
+            def _try_acquire_slot():
+                """CAS 抢槽（锁内调用）。成功返回 True 并占用槽位。"""
+                if QueueMixin._inline_produce_slot is None:
+                    QueueMixin._inline_produce_slot = _group_id
+                    return True
+                return False
+
+            while True:
+                with QueueMixin._inline_produce_slot_lock:
+                    if _try_acquire_slot():
+                        _slot_acquired = True
+                        break
+                    # 等槽计数（G2 文案让位感知依据）：持锁递增，抢到后递减
+                    QueueMixin._inline_produce_waiters += 1
+                if time.monotonic() > _slot_deadline:
+                    with QueueMixin._inline_produce_slot_lock:
+                        QueueMixin._inline_produce_slot = _group_id
+                        _slot_acquired = True
+                        QueueMixin._inline_produce_waiters = max(
+                            0, QueueMixin._inline_produce_waiters - 1)
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("inline_produce_slot_takeover")
+                    except Exception:
+                        pass
+                    logger.warning(f"[编组占位] 产段槽位等待超 300s 强制接管（在产编组异常滞留）：{_group_id}")
+                    break
+                await asyncio.sleep(0.3)
+                with QueueMixin._inline_produce_slot_lock:
+                    if _try_acquire_slot():
+                        _slot_acquired = True
+                        QueueMixin._inline_produce_waiters = max(
+                            0, QueueMixin._inline_produce_waiters - 1)
+                        break
+            # S2 组完整性保护登记提前到组生成点（原 worker pop 点对全文条目
+            # 无 split_group 不触发）——组段在两队列满载路径不丢不驱逐。
+            # 登记在抢到槽位之后：等待中的编组不产生任何供给信号。
+            self._mark_split_group_active(_group_id)
+            # 内联在产登记：组原子门供给判定信号（见方法 docstring 死锁根修）
+            _gid_registered = _group_id
+            QueueMixin._inline_groups_inflight.add(_group_id)
+            # 对账指标（2026-11-28 审查验证批次）：expected=有效段（排除空
+            # 符号段，与入队口径一致），produced=实际合成入队段数，缺口按
+            # 原因归因——症状③「播放不完整」的量化基础
+            _expected = 0
+            _produced = 0
+            for _seq, s in enumerate(sentences):
+                if self.common.is_all_space_and_punct(s):
+                    continue  # 空段/纯符号段跳过（与原回填分支同口径）
+                _expected += 1
+                seg = deepcopy(message)
+                seg["content"] = s
+                seg["split_group"] = {"id": _group_id, "seq": _seq, "total": _total}
+                seg.pop("_inline_split", None)
+                # 段间滞回背压（2026-11-28 设计规格对齐 G3）：双线滞回——
+                # voice ≥ max_len(6) 停产；**降到压力值(synth_gate_depth=2)
+                # 才恢复**（设计原文「消费4个后只有2个达到了设定值，再继续
+                # 处理…直到队列有6个音频满了为止」）。滞回带 [压力线,满线]
+                # 吸收合成毛刺——根治审查症状①「bang-bang 阈值振荡」
+                #（旧实现 <max_len 即复产，voice 在临界深度抖动=非线性）。
+                # 60s 保险丝：消费端异常死亡时强制续产交由满载豁免兜底；
+                # 触发记观测（segment_backpressure_timeout）。压力值 ≤0
+                #（禁用）退回无滞回单线（<max_len 即复产）。
+                try:
+                    _vmax = max(2, int(self.config.get("filter", "voice_tmp_path_queue_max_len")))
+                    try:
+                        _resume = int(self.config.get("play_audio", "synth_gate_depth"))
+                    except Exception:
+                        _resume = 2
+                    if _resume <= 0:
+                        _resume = _vmax - 1  # 禁用压力背压：无滞回旧行为
+                    if len(self.voice_tmp_path_queue) >= _vmax:
+                        _hard_wait = 0.0
+                        while len(self.voice_tmp_path_queue) > _resume and _hard_wait < 60.0:
+                            await asyncio.sleep(0.3)
+                            _hard_wait += 0.3
+                        if _hard_wait >= 60.0:
+                            try:
+                                from utils.obs_stats import record_drop
+                                record_drop("segment_backpressure_timeout")
+                            except Exception:
+                                pass
+                except Exception:
+                    pass  # 深度快照失败不阻塞产段
+                try:
+                    await self.my_play_voice(seg)
+                    _produced += 1
+                    # S2 按段续期（2026-11-28 审查验证批次）：超长编组（37 段
+                    # 级）×段间背压等待可能跨 300s TTL——原仅组生成时登记一次
+                    # 会中途过期（组保护失效面），每段产出续期刷新
+                    self._mark_split_group_active(_group_id)
+                    # 文案让位轮转（2026-11-28 设计规格 G2·特殊规则动态文案）：
+                    # 设计原文「文案处理中其它消息进来就立刻处理，完成后继续
+                    # 文案」——产段中每段后感知等槽编组，有则主动释放槽位，
+                    # 等待编组依次产出，再抢回槽从断点 seq 续产。挂起期间
+                    # inflight/S2 保留（剩余段确将续产=真实供给信号），60s
+                    # 等待保险丝防等待编组异常残留计数导致永久挂起。
+                    if (message.get("type") == "trends_copywriting"
+                            and QueueMixin._inline_produce_waiters > 0):
+                        with QueueMixin._inline_produce_slot_lock:
+                            if QueueMixin._inline_produce_slot == _group_id:
+                                QueueMixin._inline_produce_slot = None
+                        _yield_wait = 0.0
+                        while (QueueMixin._inline_produce_waiters > 0
+                               and _yield_wait < 60.0):
+                            await asyncio.sleep(0.3)
+                            _yield_wait += 0.3
+                            self._mark_split_group_active(_group_id)  # 挂起期 S2 续期
+                        # 重新抢槽续产（等待者清零后 CAS；超时保险丝则照常竞争）
+                        while True:
+                            with QueueMixin._inline_produce_slot_lock:
+                                if QueueMixin._inline_produce_slot is None:
+                                    QueueMixin._inline_produce_slot = _group_id
+                                    break
+                            await asyncio.sleep(0.3)
+                        self._mark_split_group_active(_group_id)
+                except Exception:
+                    logger.error(f"[编组占位] 段 {_seq + 1}/{_total} 合成失败续行："
+                                 + traceback.format_exc())
+        except Exception:
+            logger.error(f"[编组占位] 内联切分异常（编组放弃）：{message.get('type')} "
+                         + traceback.format_exc())
+        finally:
+            if _gid_registered is not None:
+                QueueMixin._inline_groups_inflight.discard(_gid_registered)
+            # 释放产段槽位（先清内联在产登记再放槽——消费端供给信号先收敛，
+            # 后续编组才接管产段，窗口内门等待不误判）
+            if _slot_acquired:
+                with QueueMixin._inline_produce_slot_lock:
+                    if QueueMixin._inline_produce_slot == _group_id:
+                        QueueMixin._inline_produce_slot = None
+            # 组收口对账（缺口=合成失败段；本实现背压不弃段故无其它归因）
+            try:
+                from utils.obs_stats import record_split_account
+                record_split_account(_group_id, _expected, _produced,
+                                     _expected - _produced,
+                                     "tts_fail" if _expected > _produced else "ok")
+            except Exception:
+                pass
 
     # so_vits_svc_api 已随主流程变声退役（/autoplan 2026-10-22 批次 A-6：
     # 变声=独立 rvc-vc 流程，不参与系统主流程；外部 so-vits-svc 服务依赖解除）
@@ -614,46 +850,22 @@ class SynthesisMixin:
                     self.data_priority_insert("等待合成消息", data_json)
                 return
 
-            # 是否语句切分
+            # 是否语句切分——编组占位改造（2026-11-28 设计对齐批次）：切分不再
+            # 在生产侧逐段回填 message_queue（一条 23 段回复曾占 23 位撑爆
+            # message_queue_max_len=20，引发满载驱逐潮与整组丢弃，log13 实证），
+            # 改为全文单条目入队（编组占 1 位）+ _inline_split 标记，由合成
+            # worker pop 后在编组内部逐段合成（_inline_split_synth，每段经
+            # synth_gate 背压）。待处理队列由此只承载编组级占位（设计关键点二）。
             if self.config.get("play_audio", "text_split_enable"):
                 sentences = self.common.split_sentences(message['content'])
-                # 任务 12 根修（TODOS 2026-10-22 音频批次节：UI-16 R7 免责段删除后
-                # 失效模式失去用户可见面）：切分段带组绑定标记（split_group），
-                # 队满丢段时 queue_manager 据此输出组上下文 warning（第几段/共几段），
-                # 丢数据从静默 info 升级为可定位的可见告警；入队前容量预检提前暴露
-                # 丢弃风险（log warning，不打断切分——防丢优先于防提示）。
-                _group_id = f"{message['type']}_{time.time_ns()}"
-                _total = len(sentences)
-                # B2 段数峰值观测（2026-11-26 二期）：S2 TTL 定标数据源
-                try:
-                    from utils.obs_stats import record_split_total
-                    record_split_total(_total)
-                except Exception:
-                    pass
-                # 2026-11-21 动态文案审查批次：动态文案分段=分账编组（queue_manager
-                # 满载豁免+容量分账），无丢弃面——容量预检告警不适用
-                if message['type'] != "trends_copywriting":
-                    try:
-                        _mq_max = int(self.config.get("filter", "message_queue_max_len"))
-                        # E3 口径对齐（2026-11-21 队列优化批次）：改用分账口径
-                        # （不含 song 切片段/动态文案分段）——与满载判定同源，
-                        # 消除点歌/文案在场时的虚报
-                        _mq_now = self.message_queue_normal_len()
-                        if _total > max(0, _mq_max - _mq_now):
-                            logger.warning(
-                                f"[长回复切分] {message['type']} 共 {_total} 段，消息队列普通容量余量 "
-                                f"{max(0, _mq_max - _mq_now)}（分账口径，不含点歌/文案切片）——"
-                                f"超容部分将被顶替或丢弃（filter.message_queue_max_len={_mq_max}）；"
-                                f"fix=调大队列上限或关闭 play_audio.text_split_enable")
-                    except Exception:
-                        pass
-                for _seq, s in enumerate(sentences):
-                    message_copy = deepcopy(message)  # 创建 message 的副本
-                    message_copy["content"] = s  # 修改副本的 content
-                    message_copy["split_group"] = {"id": _group_id, "seq": _seq, "total": _total}
-                    logger.debug(f"s={s}")
-                    if not self.common.is_all_space_and_punct(s):
-                        self.data_priority_insert("等待合成消息", message_copy)  # 将副本放入队列中
+                # 任务 12 根修遗留观测：段数峰值统计迁至 worker 内联切分处
+                #（record_split_total），此处仅记录编组占位信息
+                if len(sentences) > 1:
+                    logger.info(
+                        f"[编组占位] {message['type']} 全文单条目入队，将内联切分 "
+                        f"{len(sentences)} 段（不再回填待处理队列占位）")
+                    message["_inline_split"] = True
+                self.data_priority_insert("等待合成消息", message)
             else:
                 self.data_priority_insert("等待合成消息", message)
             
@@ -704,6 +916,14 @@ class SynthesisMixin:
         # 任务 12 根修：切分段组绑定透传（音频队列丢段可见面，queue_manager 消费）
         if message.get("split_group"):
             data_json["split_group"] = message["split_group"]
+
+        # 配对链绑定透传（2026-11-28 审查验证批次根修）：voice 条目此前不带
+        # reply_link——①voice 满载规则4'（配对成员豁免）判定恒 None=死代码，
+        # 念白满载仍被规则4 丢弃（log15 念白丢失修复实际无效）；②消费出队
+        # 回执 reply_gate_track_popped 取 link 恒 None 提前 return，念白 pending
+        # 登记/解除链级语义全失效（配对门退化为 type 级近似）。补透传救活两处。
+        if message.get("reply_link"):
+            data_json["reply_link"] = message["reply_link"]
 
         # D-22：流式回复分句标记透传（queue_manager 连续对话待播舍弃豁免判定）
         if message.get("talk_stream"):

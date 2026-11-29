@@ -91,6 +91,41 @@ def record_split_total(total: int):
         pass
 
 
+# 编组段数对账（2026-11-28 审查验证批次·对账指标）：应播/实播缺口按原因
+# 归因——症状③「播放不完整」的量化基础。_split_account 保留最近 20 个
+# 缺口组快照（FIFO 淘汰），summary 为累计口径。
+_split_account = {}            # gid -> {"expected","produced","missing","reason"}
+_split_account_summary = {"groups": 0, "ok": 0, "incomplete": 0,
+                          "missing_max": 0, "missing_sum": 0,
+                          "missing_by_reason": {}}
+
+
+def record_split_account(gid, expected: int, produced: int, missing: int, reason: str):
+    """编组段数对账（内联切分编组收口时调用）：expected=切分有效段数（排除
+    空符号段），produced=实际合成入待播放段数，missing=缺口，reason=归因
+    （tts_fail=段合成失败 / unknown）。缺口>0 记快照；全对齐计数 ok。
+    观测失败不外抛。"""
+    try:
+        with _lock:
+            s = _split_account_summary
+            s["groups"] += 1
+            if missing > 0:
+                s["incomplete"] += 1
+                s["missing_sum"] += int(missing)
+                s["missing_max"] = max(s["missing_max"], int(missing))
+                rb = s["missing_by_reason"]
+                rb[reason] = rb.get(reason, 0) + int(missing)
+                _split_account[str(gid)] = {
+                    "expected": int(expected), "produced": int(produced),
+                    "missing": int(missing), "reason": reason}
+                if len(_split_account) > 20:
+                    _split_account.pop(next(iter(_split_account)))
+            else:
+                s["ok"] += 1
+    except Exception:
+        pass
+
+
 def record_queue_depth(bucket: str, real: int, normal: int):
     """队列深度峰值（2026-11-26 二期 B4 越界观测）：真实列表长度 vs 分账口径
     长度——背景流切片（song 切片段/文案分段）不占分账容量但占真实列表长度，
@@ -170,6 +205,9 @@ def snapshot(include_gpu: bool = False) -> dict:
             lock_wait = {b: dict(v) for b, v in _lock_wait_stats.items()}
             queue_depth = {b: dict(v) for b, v in _queue_depth_stats.items()}
             split_total_max = _split_total_max
+            split_account_summary = {k: (dict(v) if isinstance(v, dict) else v)
+                                     for k, v in _split_account_summary.items()}
+            split_account_recent = {k: dict(v) for k, v in list(_split_account.items())[-20:]}
         info = {
             "drops": drops,
             "drop_total": sum(drops.values()),
@@ -192,6 +230,10 @@ def snapshot(include_gpu: bool = False) -> dict:
                 "p95_s": _pctl([x.get("s", 0) for x in llm], 0.95),
             },
             "split_total_max": split_total_max,
+            "split_account": {
+                "summary": split_account_summary,
+                "recent_missing": split_account_recent,
+            },
             "queue_depth": queue_depth,
             "choreo_mute_over_60s": len(mute),
             "choreo_mute_last": (mute[-1] if mute else None),

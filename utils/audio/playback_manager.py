@@ -280,9 +280,18 @@ class PlaybackMixin:
             # （id+type）；非切分段不清 ctx——组完成判定由组原子门扫描驱动
             # （队列无同组剩余段=组完成，门内清除），song 锚/借位等旁路出队不
             # 丢组上下文（歌毕恢复组原子续消费）。
+            # 2026-11-27 交错消费根修（修复点1）：增记 seq/total——落空 ≠ 组
+            # 完成，组内未到 total 时扫描落空=供给空窗（等待判定见
+            # _group_supply_wait_or_complete_locked）。ctx 整体重建=供给等待
+            # 保险丝计时随每段出队自然重置。
             sg = data_json.get("split_group") if isinstance(data_json, dict) else None
             if isinstance(sg, dict) and sg.get("id"):
-                self._atomic_group_ctx = {"id": sg["id"], "type": data_json.get("type", "")}
+                self._atomic_group_ctx = {
+                    "id": sg["id"],
+                    "type": data_json.get("type", ""),
+                    "seq": sg.get("seq"),
+                    "total": sg.get("total"),
+                }
             return data_json, gate_wait, borrowed
 
     def _choreo_step_orphan(self, step_id: str) -> bool:
@@ -369,12 +378,199 @@ class PlaybackMixin:
                 _best_idx, _best_seq = i, _sq
         idx = _best_idx if _best_idx is not None else _first_idx
         if idx is None:
-            self._atomic_group_ctx = None  # 组完成（无同组剩余段）→ 正常权重 pop
-            return None
+            # 2026-11-27 交错消费根修（修复点1）：扫描落空 ≠ 组完成——长回复
+            # 切分段经 LLM+TTS 流水线逐段入队（TTS P95≈23.7s），段间存在
+            # 「播放队列瞬时无同组段」的供给空窗，此前直接清 ctx 宣告组完成
+            # →文案让位分支趁隙消费文案段（log12.txt 17:59:41-52 实测交错：
+            # 回复 5/10 出队→文案→回复 6/10→文案×2→回复 7/10）。供给判定
+            # 与保险丝见 _group_supply_wait_or_complete_locked。
+            return self._group_supply_wait_or_complete_locked(ctx)
         entry = queue.pop(idx)
         logger.info(f"组原子续消费：无视插队条目续播同组下一段"
                     f"{_split_group_note(entry)}")
         return entry, 0.0, False
+
+    # S1 组活跃在飞窗口（2026-11-27 修复点2）：_reply_gate_active 登记随段
+    # 出队/合成侧取件刷新，TTL=300s——但「供给在途」只覆盖合成链路延迟
+    # 量级（LLM+TTS P95 合计 <60s），超窗的陈旧登记不再算供给（防安静期
+    # 文案被陈旧活跃登记系统性推迟）。
+    _REPLY_GROUP_INFLIGHT_WINDOW_S = 60.0
+
+    _GROUP_SUPPLY_WAIT_DEFAULT_S = 60.0
+
+    def _group_supply_wait_s(self):
+        """组原子门供给空窗保险丝读侧（2026-11-27 修复点1）：config 键
+        play_audio.group_supply_wait_s，缺省/非法=60.0。定标依据：TTS P95
+        23.7s（utils/threshold_calibration.py 实测）×2.5 余量=单段供给空窗
+        上界；超时=段丢失宣告组完成防消费链卡死。0/负值回退默认（不允许
+        禁用——禁用即上游断流时永久卡死消费链）。"""
+        try:
+            v = float(self.config.get("play_audio", "group_supply_wait_s"))
+        except (TypeError, ValueError, AttributeError):
+            return self._GROUP_SUPPLY_WAIT_DEFAULT_S
+        return v if v > 0 else self._GROUP_SUPPLY_WAIT_DEFAULT_S
+
+    _COPY_YIELD_TIMEOUT_DEFAULT_S = 30.0
+
+    def _copy_yield_timeout_s(self):
+        """文案上游供给暂缓保险丝读侧（2026-11-27 修复点2）：config 键
+        play_audio.copy_yield_timeout_s，缺省/非法=30.0（TTS P95×1.3 余量
+        ——单条消息 LLM+TTS 在途上界）；0=严格不超时（持续弹幕流下文案
+        饿死，不推荐）；负值/非法回退默认。"""
+        try:
+            v = float(self.config.get("play_audio", "copy_yield_timeout_s"))
+        except (TypeError, ValueError, AttributeError):
+            return self._COPY_YIELD_TIMEOUT_DEFAULT_S
+        if v == 0:
+            return 0.0  # 严格模式：始终让位（无保险丝）
+        return v if v > 0 else self._COPY_YIELD_TIMEOUT_DEFAULT_S
+
+    def _group_supply_wait_or_complete_locked(self, ctx):
+        """组原子门落空收口（2026-11-27 修复点1，须在 voice_tmp_path_queue_lock
+        持有内调用）。
+
+        语义：ctx 末段 seq+1 < total（组内还有后续段）且上游仍有供给
+        （message_queue 同组条目快照=待合成，或 S2 组活跃 TTL 内=合成在飞）
+        → 保留 ctx 返回 (None, 0.5, False) 轮询等待，组原子续消费横跨供给
+        空窗；等待累计超 group_supply_wait_s 保险丝 → 视为段丢失宣告组完成
+        （观测键 group_supply_timeout）。末段（seq+1>=total）、旧条目缺
+        total/seq、或上游无供给 → 维持原语义立即宣告组完成。
+
+        安全性：点歌锚存在时本门 fail-open（上游已判）；voice 满=背压缺货
+        放行消费其它条目（不静默优先），voice 未满=临时缺货等待（组原子
+        保持，段在 TTS 产出中）——等待窗为秒级且产端未被卡，无死锁面。
+        组被放行条目隔断由 seq 有序插入自动衔接（供给恢复后同组段插在
+        同组段后）。"""
+        gid = str(ctx.get("id"))
+        seq = ctx.get("seq")
+        total = ctx.get("total")
+        has_more = (isinstance(seq, int) and isinstance(total, int)
+                    and total > 0 and seq + 1 < total)
+        if not has_more:
+            self._atomic_group_ctx = None  # 末段/旧条目（缺 total 防御）：组完成（原语义）
+            return None
+        # 背压缺货放行（2026-11-28 设计对齐·两轮修正）：扫描无同组段时区分
+        # 两种缺货——①voice 满（≥max_len）=产端被段间硬背压卡住、段供不上，
+        # 门等待必死锁（log14 循环等待 60s 静默实证）→ 放行消费其它条目
+        #（唯一打破死锁的出路，组被隔断一次换取不静默；ctx 保留，供给恢复
+        # 后 seq 有序插入衔接）；②voice 未满=段正在 TTS（1-2s 临时缺货），
+        # 产端未被卡、段很快供上 → 门等待，组原子保持——其它条目不得插入
+        # 组段之间（log16 用户实测：临时缺货放行导致入场欢迎插进礼物答谢
+        # 组段之间、礼物答谢插进弹幕答复组段之间）。
+        try:
+            _vmax = max(2, int(self.config.get("filter", "voice_tmp_path_queue_max_len")))
+            if len(self.voice_tmp_path_queue) >= _vmax:
+                return None  # 背压缺货：放行其它条目（ctx 保留，不静默优先）
+        except Exception:
+            pass
+        now = time.monotonic()
+        wait_t0 = ctx.get("supply_wait_t0")
+        if wait_t0 is None:
+            wait_t0 = now
+            ctx["supply_wait_t0"] = now
+        # 上游供给快照（message_queue 惯例锁外 [:] 快照，见
+        # _reply_group_visible_locked；S2 活跃=同组段在合成在飞/待取件）。
+        # 2026-11-28 内联化盲区修复：编组占位后 message_queue 无 split_group
+        # 条目，同组扫描对内联编组永远落空——补「内联在产」硬信号
+        #（synthesis 侧组生成登记/finally 清除，QueueMixin._inline_groups_
+        # inflight）；S2 活跃单独为真不足以证明供给在途（孤儿组场景
+        # log14 实测 60s 静默）
+        upstream = any(
+            isinstance(e, dict)
+            and isinstance(e.get("split_group"), dict)
+            and str(e["split_group"].get("id")) == gid
+            for e in list(self.message_queue))
+        inflight_inline = gid in self._inline_groups_inflight
+        try:
+            with QueueMixin._reply_gate_lock:
+                ts = QueueMixin._split_group_active.get(gid)
+                inflight = (ts is not None
+                            and (now - ts) <= self._group_active_ttl_s())
+        except Exception:
+            inflight = False
+        if upstream or inflight_inline or inflight:
+            if now - wait_t0 <= self._group_supply_wait_s():
+                return None, 0.5, False  # 供给空窗：轮询等待下一段入队
+            # 保险丝：供给长期未至=段丢失（合成失败路径漏登记等）——
+            # 宣告组完成防消费链卡死，观测可见
+            self._atomic_group_ctx = None
+            try:
+                from utils.obs_stats import record_drop
+                record_drop("group_supply_timeout")
+            except Exception:
+                pass
+            logger.warning(
+                f"[group-atomic] 组供给等待超时（gid={gid} 已等 "
+                f"{now - wait_t0:.1f}s > {self._group_supply_wait_s():.0f}s）："
+                "problem=组内后续段未按期入队，宣告组完成防消费链卡死；"
+                "cause=合成失败/入队遗漏等供给断流；"
+                "fix=核查合成失败路径（观测键 group_supply_timeout）")
+            return None
+        self._atomic_group_ctx = None  # 无后续段且上游无供给=真完成
+        return None
+
+    def _copy_defer_if_upstream_supply_locked(self):
+        """文案上游供给暂缓判定（2026-11-27 修复点2，须在
+        voice_tmp_path_queue_lock 持有内调用；仅「队列仅剩文案段、即将消费
+        文案」时调用——队列存在非文案条目时让位扫描已优先放行，不进本判定）。
+
+        语义：上游存在非 song 切片、非文案的待合成消息（message_queue 快照）
+        或活跃回复组（S1 _reply_gate_active 在飞窗口内=回复在 LLM/合成链路，
+        聊天源无 reply_link 组不覆盖）→ 暂缓文案返回 (None, 0.5, False)
+        轮询等待；等待累计超 copy_yield_timeout_s 保险丝（0=严格始终让位）
+        → 放行文案防持续弹幕流饿死（观测键 copy_yield_timeout）。
+
+        Returns: None=放行文案（无供给/保险丝放行）；
+                 (None, wait, False)=暂缓文案。"""
+        has_supply = False
+        for e in list(self.message_queue):
+            if not isinstance(e, dict):
+                continue
+            if e.get("type") == "song" and e.get("song_segment"):
+                continue  # 歌段走锚时间轴（②a/②b/②c 管），不算普通供给
+            if (e.get("type") == "trends_copywriting"
+                    and isinstance(e.get("split_group"), dict)):
+                continue  # 文案自身供给不阻塞文案消费
+            has_supply = True
+            break
+        if not has_supply:
+            try:
+                now0 = time.monotonic()
+                with QueueMixin._reply_gate_lock:
+                    has_supply = any(
+                        now0 - ts <= self._REPLY_GROUP_INFLIGHT_WINDOW_S
+                        for ts in QueueMixin._reply_gate_active.values())
+            except Exception:
+                pass
+        if not has_supply and self._llm_supply_active():
+            # LLM 在途供给登记（2026-11-27 二期）：合成取件后至回复入队前的
+            # LLM 生成窗——message_queue 扫描与 S1 在飞窗口均不可见的最后一段
+            # 空窗（comment 源此前靠 S1 借道勉强覆盖 ≤60s，chatbox/voice 源
+            # 无 reply_link 零覆盖）；登记与 LLM 调用同起同终（120s TTL 兜底）
+            has_supply = True
+        if not has_supply:
+            self._copy_yield_t0 = None
+            return None
+        now = time.monotonic()
+        if getattr(self, "_copy_yield_t0", None) is None:
+            self._copy_yield_t0 = now
+        timeout = self._copy_yield_timeout_s()
+        if timeout <= 0 or now - self._copy_yield_t0 <= timeout:
+            return None, 0.5, False  # 暂缓文案：等上游消息合成入队
+        # 保险丝：上游供给持续在途，防文案饿死——放行一段并复位计时
+        _elapsed = now - self._copy_yield_t0
+        self._copy_yield_t0 = None
+        try:
+            from utils.obs_stats import record_drop
+            record_drop("copy_yield_timeout")
+        except Exception:
+            pass
+        logger.warning(
+            f"[copy-yield] 文案让位等待超时（已等 {_elapsed:.1f}s "
+            f"≈ 上限 {timeout:.0f}s）：problem=上游消息持续在途，文案消费被"
+            "长期暂缓；fix=放行一段文案防饿死（观测键 copy_yield_timeout，"
+            "调大 play_audio.copy_yield_timeout_s 或设 0 改严格）")
+        return None
 
     def _pop_select_locked(self):
         """出队选择（2026-11-10 R4 窗口预算模型——用户实测反馈重构，须在
@@ -618,6 +814,14 @@ class PlaybackMixin:
                         and isinstance(e.get("split_group"), dict)):
                     continue  # 跳过后续文案段（文案间 FIFO，各组 seq 保序）
                 return queue.pop(i), 0.0, False
+            # 队列仅剩文案段（2026-11-27 交错消费根修·修复点2）：消费前查
+            # 上游供给——回复组间空窗（A 组消费完、B 组在 LLM/合成链路）时
+            # 播放队列瞬时仅剩文案段，此前直接消费=「回复→文案→回复」混合
+            # 播报（log12.txt 实测）。上游有非文案待合成消息/活跃回复组 →
+            # 暂缓文案（copy_yield_timeout_s 保险丝防持续弹幕流饿死）。
+            _defer = self._copy_defer_if_upstream_supply_locked()
+            if _defer is not None:
+                return _defer
         return queue.pop(0), 0.0, False
 
     def _read_reply_gate_locked(self, queue):

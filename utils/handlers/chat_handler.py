@@ -489,6 +489,12 @@ class ChatHandler:
                     "ori_content": data.get("ori_content", content)
                 }
 
+                # LLM 在途供给登记（2026-11-27 二期·残留收口）：chatbox/voice
+                # 无 reply_link——一期 S1 在飞窗口不覆盖本链路（消息被合成
+                # 取件后至回复入队前 message_queue 不可见，文案可趁隙）。
+                # 窗口=LLM 调用起止，键自动生成（不参与念白配对语义）
+                _llm_key = self.my_handle.mark_llm_inflight()
+
                 # ① 流式回复链路（2026-10-27，与 comment 链同构）：保守门通过时
                 # 增量分句合成；返回 None 自动回退下方全文链路
                 if self.stream_reply_gate(chat_type):
@@ -518,6 +524,9 @@ class ChatHandler:
                         self.my_handle.webui_show_chat_log_callback(
                             "语音对话", dict(data, chat_source=data.get("chat_source", "voice")),
                             _streamed, content_type="answer")
+                        # 流式分句已在生成期间入队（队列扫描可见供给）——
+                        # 登记使命完成，解除（2026-11-27 二期）
+                        self.my_handle.clear_llm_inflight(_llm_key)
                         return None
 
                 # LLM处理（失败→托底→熔断在 llm_handle 单点实现）
@@ -527,6 +536,9 @@ class ChatHandler:
                     logger.info(f"[AI回复{username}]：{resp_content}")
                 else:
                     resp_content = ""
+                # LLM 在途解除（2026-11-27 二期）：全文/托底产出即将入队，
+                # 登记使命完成（异常路径由 120s TTL 兜底）
+                self.my_handle.clear_llm_inflight(_llm_key)
             elif chat_type == "game":
                 # 游戏控制实现已随拆分移除（GameControl 不在现行代码）——明示不可用而非
                 # None.parse_keys AttributeError（T4）

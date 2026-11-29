@@ -668,6 +668,7 @@ class CommentHandler:
 
             # 5、LLM处理
             chat_type = self.my_handle.config.get("chat_type")
+            _llm_key = None  # LLM 在途供给登记键（2026-11-27 二期，LLM 分支内赋值）
             if chat_type in self.my_handle.chat_type_list:
                 # 用户名数字转文字已提升到写库后、全部播报分派之前（2026-11-14
                 # 平台听感差异修复）——本处原转换删除，此处 username 已为转换后
@@ -681,6 +682,13 @@ class CommentHandler:
                     "ori_username": data.get("ori_username", username),
                     "ori_content": data.get("ori_content", content)
                 }
+
+                # LLM 在途供给登记（2026-11-27 二期·残留收口）：窗口=LLM 调用
+                # 起止——此窗口内念白已被合成取件、回复尚未入 message_queue，
+                # 消费侧文案暂缓判定据此识别「回复正在生成」（一期仅 S1 60s
+                # 借道覆盖本链路，chatbox 源零覆盖）。解除点：流式产出/回复
+                # 入队（下方）/无回复路径（abandon_reply_link 内顺带）
+                _llm_key = self.my_handle.mark_llm_inflight(_reply_link)
 
                 # ① 流式回复链路（2026-10-27）：保守门通过时增量分句合成，首句
                 # 音频延迟从「全文生成完」缩短为「首句生成完」；不可流式/熔断/
@@ -718,6 +726,9 @@ class CommentHandler:
                             "聊天发送" if _is_chatbox else "弹幕信息",
                             dict(data, chat_source=_chat_src),
                             _streamed, content_type="answer")
+                        # 流式分句已在生成期间入 message_queue（扫描可见供给）
+                        # ——登记使命完成，解除（2026-11-27 二期）
+                        self.my_handle.clear_llm_inflight(_llm_key)
                         return
 
                 # LLM处理（失败→托底→熔断在 llm_handle 单点实现）
@@ -811,6 +822,11 @@ class CommentHandler:
                 message["reply_link"] = _reply_link
 
             self.my_handle.audio_synthesis_handle(message)
+
+            # LLM 在途解除（2026-11-27 二期）：回复全文已入 message_queue，
+            # 供给判定改由队列扫描直接可见（违禁/空回复等无回复路径已在
+            # abandon_reply_link 内顺带解除；异常路径由 120s TTL 兜底）
+            self.my_handle.clear_llm_inflight(_llm_key)
 
             # 聊天记录（2026-10-25 重构）：回复侧 answer（输入侧 question 在本函数
             # 头部；弹幕与聊天框均记录，开关已退役固定记录）
