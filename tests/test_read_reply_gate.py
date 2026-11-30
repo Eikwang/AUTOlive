@@ -16,6 +16,7 @@ pending、回复出队解除；门控期仅放行非念白条目（等待中的�
 - 门控：pending 在途放行非念白、念白留队、全念白轮询、无 pending 直通
 - 兜底：超时强制放行转 abandoned
 """
+import asyncio
 import threading
 import time
 
@@ -258,3 +259,127 @@ def _copy_seg(seq, total=2):
     return {"type": "trends_copywriting", "voice_path": f"copy_{seq}.mp3",
             "content": f"文案第{seq + 1}段",
             "split_group": {"id": "g1", "seq": seq, "total": total}}
+
+
+# ------------------------------------------------- H6：wrapping 期配对门贯通
+# （2026-11-30 病症①④残留孔根修）
+# 歌毕 wrapping 自由消费分支此前直接 pop 首个非文案条目，绕过念白↔回复
+# 配对门 → 唱歌期间排在旧答复前的新念白会先播出。修复后 wrapping 须先过
+# 配对门：pending（旧念白答复在途）时跳过念白、先出旧答复。
+
+class _PopFixture(QueueMixin):
+    """可直接驱动 _pop_select_locked 的最小宿主（隔离 wrapping 分支）。"""
+
+    def __init__(self):
+        self.voice_tmp_path_queue = []
+        self.voice_tmp_path_queue_lock = threading.Lock()
+        self.voice_tmp_path_queue_not_empty = threading.Condition(
+            lock=self.voice_tmp_path_queue_lock)
+        self.voice_tmp_path_queue_not_empty_flag = False
+        self.config = None
+        self._song_anchor = None
+        self._backing_proc = None  # None → wrapping 分支判定 backing_alive=True
+
+    # 绑定 PlaybackMixin：wrapping 分支仅依赖 _pop_select_locked + 门方法
+    pop_select_locked = PlaybackMixin._pop_select_locked
+    _read_reply_gate_locked = PlaybackMixin._read_reply_gate_locked
+    read_reply_gate_locked = PlaybackMixin._read_reply_gate_locked
+    _reply_gate_timeout_s = PlaybackMixin._reply_gate_timeout_s
+    _reply_gate_extend_s = PlaybackMixin._reply_gate_extend_s
+    _reply_group_visible_locked = PlaybackMixin._reply_group_visible_locked
+    _alarm_reply_gate_timeout = PlaybackMixin._alarm_reply_gate_timeout
+
+
+def _wrapping_anchor():
+    return {"t0": 1000.0, "wrapping": True, "last_end": 0.0}
+
+
+def test_wrapping_pending_reply_preempts_newer_read_comment():
+    """核心回归：wrapping 期队列=[新念白, 旧答复] 且旧答复 pending → 应先
+    出旧答复（配对语义），不得先出新念白（修复前 bug=病症④）。"""
+    q = _PopFixture()
+    q._song_anchor = _wrapping_anchor()
+    q.reply_gate_track_popped(_rc("rc-old"))  # 旧念白已消费 → 旧答复 pending
+    q.voice_tmp_path_queue = [_rc("rc-new"), _reply("rc-old")]
+    entry, gate, _ = q.pop_select_locked()
+    assert entry is not None
+    assert entry["reply_link"] == "rc-old"  # 旧答复先出，而非 rc-new
+    assert gate == 0.0
+
+
+def test_wrapping_no_pending_free_consume_first_non_copy():
+    """无 pending 时 wrapping 自由消费语义不变：首个非文案条目出队。"""
+    q = _PopFixture()
+    q._song_anchor = _wrapping_anchor()
+    q.voice_tmp_path_queue = [_copy_seg(0), _rc("rc-new")]
+    entry, gate, _ = q.pop_select_locked()
+    assert entry is not None and entry["reply_link"] == "rc-new"
+    assert gate == 0.0
+    # 文案段延后留队
+    assert len(q.voice_tmp_path_queue) == 1
+    assert q.voice_tmp_path_queue[0]["type"] == "trends_copywriting"
+
+
+def test_wrapping_only_read_comments_with_pending_waits():
+    """pending 在途但队列全是念白 → 门控轮询等待（不得错序出念白）。"""
+    q = _PopFixture()
+    q._song_anchor = _wrapping_anchor()
+    q.reply_gate_track_popped(_rc("rc-old"))
+    q.voice_tmp_path_queue = [_rc("rc-new")]
+    entry, gate, _ = q.pop_select_locked()
+    assert entry is None
+    assert gate > 0  # 轮询等待旧答复合成入队
+    assert len(q.voice_tmp_path_queue) == 1  # 念白留队
+
+
+# ------------------------------------------------- H7：前奏借位旁路簿记贯通
+# （2026-11-30 病症④残留孔根修）
+# 前奏借位 _intro_borrow_consume 是旁路消费循环，此前只调 _consume_edtalk_entry，
+# 绕过主循环的 reply_gate_track_popped → 借位消费的 read_comment 不登记 pending，
+# 配对门漏保护。修复后借位消费必须与主循环一致地登记/解除 pending。
+
+class _BorrowFixture(QueueMixin):
+    """驱动 _intro_borrow_consume 的最小宿主：stub 掉 EDTalk push 与伴奏闪避。"""
+
+    def __init__(self):
+        self.voice_tmp_path_queue = []
+        self.voice_tmp_path_queue_lock = threading.Lock()
+        self.voice_tmp_path_queue_not_empty = threading.Condition(
+            lock=self.voice_tmp_path_queue_lock)
+        self.voice_tmp_path_queue_not_empty_flag = False
+        self.config = None
+
+    _intro_borrow_consume = PlaybackMixin._intro_borrow_consume
+
+    async def _consume_edtalk_entry(self, data_json, voice_tmp_path):
+        return  # stub：不发起 HTTP push
+
+    def _backing_duck_hold(self):
+        pass
+
+    def _backing_duck_release_later(self, entry):
+        pass
+
+
+def test_intro_borrow_read_comment_registers_pending():
+    """核心回归：借位消费 read_comment → 必须登记 pending（修复前旁路漏登）。"""
+    q = _BorrowFixture()
+    asyncio.run(q._intro_borrow_consume(_rc("rc-borrow")))
+    assert "rc-borrow" in QueueMixin._reply_gate_pending
+
+
+def test_intro_borrow_reply_clears_pending():
+    """借位消费 reply → 解除对应 pending（配对落地，下一条念白放行）。"""
+    q = _BorrowFixture()
+    q.reply_gate_track_popped(_rc("rc-borrow"))  # 先消费念白 → pending 登记
+    assert "rc-borrow" in QueueMixin._reply_gate_pending
+    asyncio.run(q._intro_borrow_consume(_reply("rc-borrow")))
+    assert "rc-borrow" not in QueueMixin._reply_gate_pending
+
+
+def test_intro_borrow_abandoned_link_not_tracked():
+    """已 abandon 链的借位条目不登记不解除（与主循环 track_popped 同口径）。"""
+    q = _BorrowFixture()
+    QueueMixin._reply_gate_abandoned["rc-x"] = time.monotonic()
+    asyncio.run(q._intro_borrow_consume(_rc("rc-x")))
+    assert "rc-x" not in QueueMixin._reply_gate_pending

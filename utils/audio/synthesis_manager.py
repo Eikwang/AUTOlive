@@ -104,6 +104,29 @@ class SynthesisMixin:
                         for _k in [k for k, ts in QueueMixin._chain_slot.items()
                                    if _now_ts - ts > QueueMixin._CHAIN_SLOT_TTL_S]:
                             QueueMixin._chain_slot.pop(_k, None)
+                        # 死链即时清理（2026-11-29 log20 实证修复）：链收口续期
+                        # 为流式多分句设计（分句间链保持），但编组占位化后链
+                        # 回复单条收口即完结——死链槽阻塞所有后续编组 pop 长达
+                        # _CHAIN_SLOT_TTL_S=120s（log20 铁证：19:16:44 链收口 →
+                        # 19:18:44 TTL 到期才恢复，期间 gift/念白/回复/entrance
+                        # 全部堆积零消费；连续弹幕链叠加多个 120s 窗口=用户感知
+                        # 「静默超 5 分钟」）。活链判定：队列存在同链成员 ∨ 同
+                        # 链 LLM 在途（mark_llm_inflight 键=reply_link，流式
+                        # 分句产出中链保持）；死链（两者皆无）即时清理，不等
+                        # TTL。TTL 兜底保留——LLM 挂起场景在途键仍在=活链，
+                        # 挂死由 TTL 强制清理。
+                        try:
+                            with self.message_queue_lock:
+                                _mq_links = {it.get("reply_link")
+                                             for it in self.message_queue
+                                             if isinstance(it, dict)
+                                             and it.get("reply_link")}
+                        except Exception:
+                            _mq_links = set()
+                        for _k in list(QueueMixin._chain_slot.keys()):
+                            if (_k not in _mq_links
+                                    and _k not in QueueMixin._llm_inflight):
+                                QueueMixin._chain_slot.pop(_k, None)
                     if (isinstance(message, dict) and QueueMixin._chain_slot
                             and message.get("reply_link") not in QueueMixin._chain_slot):
                         _me_link = message.get("reply_link")
@@ -229,7 +252,13 @@ class SynthesisMixin:
         一段正在产出」（内联化后 message_queue 无 split_group 条目，原扫描
         对内联编组永远落空的供给盲区）。finally 保证清除（异常不残留）。
         单段合成失败续行（与原回填模式下丢段语义一致）。"""
+        # P2-5（2026-11-29 健全审查）：变量 try 前预初始化——split_sentences
+        # 等先期异常时 finally 引用未绑定会抛 UnboundLocalError 掩盖原异常
         _gid_registered = None
+        _slot_acquired = False
+        _waiter_registered = False
+        _expected = 0
+        _produced = 0
         try:
             sentences = self.common.split_sentences(message.get('content', ''))
             _total = len(sentences)
@@ -258,32 +287,63 @@ class SynthesisMixin:
                     return True
                 return False
 
+            # 等槽计数修复（2026-11-29 log21 实证）：原实现每轮轮询 +1、
+            # 抢到才 -1——每次等槽泄漏（轮数-1）个计数，累积后永久 >0，
+            # 文案让位轮转据此误判「有等待者」→ 每段让位 60s 保险丝抢回
+            # =空闲期每段精确卡 60s（log21：20:11:30/20:12:35/20:13:39，
+            # 期间 4 分钟无弹幕仍每段 65s）。改为一次性登记语义：进入等待
+            # 时 +1，退出（抢到/超时接管）统一 -1。
+            _waiter_registered = False
             while True:
                 with QueueMixin._inline_produce_slot_lock:
                     if _try_acquire_slot():
+                        if _waiter_registered:
+                            QueueMixin._inline_produce_waiters = max(
+                                0, QueueMixin._inline_produce_waiters - 1)
+                            _waiter_registered = False
                         _slot_acquired = True
                         break
-                    # 等槽计数（G2 文案让位感知依据）：持锁递增，抢到后递减
-                    QueueMixin._inline_produce_waiters += 1
+                    if not _waiter_registered:
+                        QueueMixin._inline_produce_waiters += 1
+                        _waiter_registered = True
+                # P1-2（2026-11-29 健全审查）：takeover 心跳校验——原实现 300s
+                # 到期即夺槽，合法长编组（37 段×背压累积）可超 300s 被误夺 →
+                # 双编组并发产段交错（槽位机制要根治的症状回归）。持有者每段
+                # 产出刷新心跳（_inline_produce_beat），心跳新鲜（≤300s）= 合
+                # 法在产 → 不夺、deadline 顺延；心跳过期（真滞留）才强制接管。
                 if time.monotonic() > _slot_deadline:
+                    _takeover = False
                     with QueueMixin._inline_produce_slot_lock:
-                        QueueMixin._inline_produce_slot = _group_id
+                        _holder = QueueMixin._inline_produce_slot
+                        _holder_beat = QueueMixin._inline_produce_beat.get(
+                            _holder, 0.0) if _holder else 0.0
+                        if (not _holder
+                                or time.monotonic() - _holder_beat > 300.0):
+                            QueueMixin._inline_produce_slot = _group_id
+                            _takeover = True
+                            if _waiter_registered:
+                                QueueMixin._inline_produce_waiters = max(
+                                    0, QueueMixin._inline_produce_waiters - 1)
+                                _waiter_registered = False
+                    if _takeover:
                         _slot_acquired = True
-                        QueueMixin._inline_produce_waiters = max(
-                            0, QueueMixin._inline_produce_waiters - 1)
-                    try:
-                        from utils.obs_stats import record_drop
-                        record_drop("inline_produce_slot_takeover")
-                    except Exception:
-                        pass
-                    logger.warning(f"[编组占位] 产段槽位等待超 300s 强制接管（在产编组异常滞留）：{_group_id}")
-                    break
+                        try:
+                            from utils.obs_stats import record_drop
+                            record_drop("inline_produce_slot_takeover")
+                        except Exception:
+                            pass
+                        logger.warning(f"[编组占位] 产段槽位等待超 300s 强制接管（在产编组异常滞留）：{_group_id}")
+                        break
+                    # 合法长编组在产：顺延等待 deadline 继续等（不夺槽）
+                    _slot_deadline = time.monotonic() + 300.0
                 await asyncio.sleep(0.3)
                 with QueueMixin._inline_produce_slot_lock:
                     if _try_acquire_slot():
+                        if _waiter_registered:
+                            QueueMixin._inline_produce_waiters = max(
+                                0, QueueMixin._inline_produce_waiters - 1)
+                            _waiter_registered = False
                         _slot_acquired = True
-                        QueueMixin._inline_produce_waiters = max(
-                            0, QueueMixin._inline_produce_waiters - 1)
                         break
             # S2 组完整性保护登记提前到组生成点（原 worker pop 点对全文条目
             # 无 split_group 不触发）——组段在两队列满载路径不丢不驱逐。
@@ -336,8 +396,27 @@ class SynthesisMixin:
                 except Exception:
                     pass  # 深度快照失败不阻塞产段
                 try:
-                    await self.my_play_voice(seg)
+                    # P1-4（2026-11-29 健全审查）：TTS 挂死超时——my_play_voice
+                    # 内部 to_thread 合成若服务端无响应挂死（非异常），协程永久
+                    # await → finally 不执行 → inflight/S2/槽位永久残留 → 触发
+                    # 门永久卡停。120s 超时（GSV P95 23s 的 5 倍）保险丝，超时
+                    # 跳段续行（与单段失败同语义），线程泄漏可观测（观测键
+                    # tts_hang_timeout）。
+                    try:
+                        await asyncio.wait_for(self.my_play_voice(seg),
+                                               timeout=120.0)
+                    except asyncio.TimeoutError:
+                        try:
+                            from utils.obs_stats import record_drop
+                            record_drop("tts_hang_timeout")
+                        except Exception:
+                            pass
+                        logger.error(f"[编组占位] TTS 挂死超时（120s）跳段续行 "
+                                     f"段 {_seq + 1}/{_total}：{_group_id}")
+                        continue
                     _produced += 1
+                    # P1-2 心跳刷新：每段产出刷新槽位持有者心跳（takeover 校验依据）
+                    QueueMixin._inline_produce_beat[_group_id] = time.monotonic()
                     # S2 按段续期（2026-11-28 审查验证批次）：超长编组（37 段
                     # 级）×段间背压等待可能跨 300s TTL——原仅组生成时登记一次
                     # 会中途过期（组保护失效面），每段产出续期刷新
@@ -350,6 +429,8 @@ class SynthesisMixin:
                     # 等待保险丝防等待编组异常残留计数导致永久挂起。
                     if (message.get("type") == "trends_copywriting"
                             and QueueMixin._inline_produce_waiters > 0):
+                        logger.info(f"[编组占位] 文案让位（{QueueMixin._inline_produce_waiters}"
+                                    f" 个编组等待槽位）：{_group_id} 断点 seq={_seq}")
                         with QueueMixin._inline_produce_slot_lock:
                             if QueueMixin._inline_produce_slot == _group_id:
                                 QueueMixin._inline_produce_slot = None
@@ -359,10 +440,23 @@ class SynthesisMixin:
                             await asyncio.sleep(0.3)
                             _yield_wait += 0.3
                             self._mark_split_group_active(_group_id)  # 挂起期 S2 续期
-                        # 重新抢槽续产（等待者清零后 CAS；超时保险丝则照常竞争）
+                        # 重新抢槽续产（等待者清零后 CAS）。P1-3（2026-11-29
+                        # 健全审查）：加 300s deadline 保险丝——原 while True
+                        # 无上限，槽被异常滞留者占住时让位组永久挂起且
+                        # inflight/S2 恒真（消费端误判在产静默）。心跳校验与
+                        # 初抢 takeover 同语义：持有者心跳过期才强制接管。
+                        _reacq_deadline = time.monotonic() + 300.0
                         while True:
                             with QueueMixin._inline_produce_slot_lock:
                                 if QueueMixin._inline_produce_slot is None:
+                                    QueueMixin._inline_produce_slot = _group_id
+                                    break
+                                _holder = QueueMixin._inline_produce_slot
+                                _holder_beat = QueueMixin._inline_produce_beat.get(
+                                    _holder, 0.0) if _holder else 0.0
+                                if (time.monotonic() > _reacq_deadline
+                                        and (not _holder or time.monotonic()
+                                             - _holder_beat > 300.0)):
                                     QueueMixin._inline_produce_slot = _group_id
                                     break
                             await asyncio.sleep(0.3)
@@ -374,8 +468,16 @@ class SynthesisMixin:
             logger.error(f"[编组占位] 内联切分异常（编组放弃）：{message.get('type')} "
                          + traceback.format_exc())
         finally:
+            # 等槽登记兜底清理（异常/取消路径防 waiters 泄漏——log21 同源）
+            if _waiter_registered:
+                with QueueMixin._inline_produce_slot_lock:
+                    QueueMixin._inline_produce_waiters = max(
+                        0, QueueMixin._inline_produce_waiters - 1)
+                _waiter_registered = False
             if _gid_registered is not None:
                 QueueMixin._inline_groups_inflight.discard(_gid_registered)
+            # P1-2 心跳清理：编组收口移除心跳（防 _inline_produce_beat 无限增长）
+            QueueMixin._inline_produce_beat.pop(_group_id, None)
             # 释放产段槽位（先清内联在产登记再放槽——消费端供给信号先收敛，
             # 后续编组才接管产段，窗口内门等待不误判）
             if _slot_acquired:

@@ -190,6 +190,17 @@ class RenderLoop:
         # ——保证不存在「idx 已按 flush 前基线算好、帧却被 flush」或反过来的
         # 竞态，显示序位置与实际显示严格一致。见 _flush_buffer/_do_frame_flush。
         self._pending_frame_flush = False
+        # T11（2026-11-30）：flush 是否需重置 displayed。仅音频段切换/打断
+        # 激活（_activate_segment 非 cont、immediate 先断后续激活）传 True；
+        # 纯画面素材切换（switch_segment）传 False——画面切换不换音频段，
+        # 当前段 displayed 必须继续累计，否则客户端等不到 seg_done 超时放行、
+        # 下段 flush 丢上段尾音（T5 把 reset 放通用路径曾误伤此场景）。
+        self._pending_flush_reset_displayed = False
+        # T12（2026-11-30）：flush 是否保留语音帧（meta 'seg'）。画面素材
+        # 切换（switch_segment）传 True——不换音频段，当前段 seg 帧须继续
+        # 播完，仅清 hold/idle 尾帧（flush_keep_seg），否则丢尾音。音频段
+        # 切换/打断激活传 False（默认），走 flush_for_new_audio 全清。
+        self._pending_flush_keep_seg = False
 
         # Segment scheduling (None = legacy single-segment loop)
         self._scheduler: Optional[SegmentScheduler] = None
@@ -374,7 +385,9 @@ class RenderLoop:
                     # 2026-11-23 显示序时钟：flush 改为帧头 staged 执行（见
                     # _pending_frame_flush）——与 _flushed_frames 记账原子地
                     # 发生在渲染线程两帧之间，消除 in-flight 帧 idx 竞态。
-                    self._flush_buffer()
+                    # T12：画面切换不换音频段，keep_seg=True 保留当前段语音
+                    # 帧继续播（仅清 idle 尾帧），避免丢尾音（病症②）。
+                    self._flush_buffer(keep_seg=True)
                     if self.output_streamer is not None:
                         self.output_streamer.reset_preroll()
                     # 段首视线修正宽限（深度重建前放行，见 _gaze_allowed 注释）
@@ -778,7 +791,8 @@ class RenderLoop:
             # 发生在渲染线程两帧之间，消除 in-flight 帧 idx 竞态；新段首帧
             # 体态位置自动接续最后显示帧（零跳变）。在此之前的 1-2 tick 由
             # OutputStreamer 中流 re-arm 非阻塞路径（underrun 重发）垫画面。
-            self._flush_buffer()
+            # reset_displayed=True：音频段切换，flush 后须清零上段 displayed。
+            self._flush_buffer(reset_displayed=True)
         # 2026-11-23 拖音修复 + 显示序时钟：段切换同步清空音频预缓冲 FIFO，防
         # 旧段垫底音频在新段激活后外泄。清空动作并入帧头 staged flush（见
         # _do_frame_flush）——与 frame_buffer flush、_flushed_frames 记账原子
@@ -824,9 +838,14 @@ class RenderLoop:
                 if cont:
                     _disp = self.output_streamer.seg_displayed_count()
                     _left = max(0, prev_total - int(_disp))
-                else:
-                    _left = 0
-                self.output_streamer.reset_seg_displayed(leftover=_left)
+                    self.output_streamer.reset_seg_displayed(leftover=_left)
+                # 非 cont 模式：reset 延迟到 _do_frame_flush 的 flush 之后执行
+                # （T5 2026-11-30 截断根修）。此处 _flush_buffer() 仅置 staged
+                # 标志，真正 flush 在渲染帧头；若在此立即 reset，flush 前的窗口
+                # 内 OutputStreamer 消费上段残留帧会错误递增下段 _seg_displayed
+                # （leftover=0 不扣）→ 下段 displayed 虚高 → 客户端误判 seg_done
+                # → 提前推下段 → flush 丢上段残留有效语音（每次 ~8 帧=0.3s 缺
+                # 字）。延迟 reset 让 flush 先清空 buffer 再清零，消除竞态窗口。
         if (not self._seamless()
                 and self.output_streamer is not None
                 and self.audio_prebuffer is not None
@@ -1496,8 +1515,22 @@ class RenderLoop:
         self._gaze_grace = 1
         self._gaze_grace_max = 150
 
-    def _flush_buffer(self) -> None:
+    def _flush_buffer(self, reset_displayed: bool = False,
+                      keep_seg: bool = False) -> None:
         """Stage a frame-buffer drain for execution at the next frame head.
+
+        Args:
+            reset_displayed: True 时帧头 flush 后一并 reset_seg_displayed
+                (leftover=0)。仅音频段切换/打断激活应传 True（段换了，上段
+                displayed 须清零）；纯画面素材切换（switch_segment）传 False
+                （音频段未换，displayed 须继续累计）。T11 修复 T5 回归：T5
+                曾把 reset 无条件放在通用 flush 路径，导致画面切换误清当前
+                段 displayed → 客户端 seg_done 超时 → 下段 flush 丢尾音。
+            keep_seg: True 时帧头 flush 走 flush_keep_seg（仅清 hold/idle 尾
+                帧，保留 seg 语音帧继续播）。仅画面素材切换（switch_segment）
+                传 True——不换音频段，当前段尾音不能丢（T12 B 类截断根修）。
+                音频段切换/打断激活传 False（默认），走 flush_for_new_audio
+                全清（让位语义）。
 
         2026-11-23 显示序时钟：flush 必须与 _flushed_frames 记账原子地发生在
         渲染线程两帧之间。若在 API/HTTP 线程直接 flush：正处于渲染中的帧
@@ -1509,6 +1542,8 @@ class RenderLoop:
         cont）不经过此路径——不 flush，位置自然连续。
         """
         self._pending_frame_flush = True
+        self._pending_flush_reset_displayed = bool(reset_displayed)
+        self._pending_flush_keep_seg = bool(keep_seg)
 
     def _do_frame_flush(self) -> None:
         """Execute the staged frame-buffer drain (render thread, frame head).
@@ -1519,13 +1554,44 @@ class RenderLoop:
         if not self._pending_frame_flush:
             return
         self._pending_frame_flush = False
+        # T11：消费 reset 标志（仅段切换/打断激活为真），画面切换为假。
+        _do_reset = self._pending_flush_reset_displayed
+        self._pending_flush_reset_displayed = False
+        # T12：消费 keep_seg 标志（画面切换为真，保留 seg 语音帧）。
+        _keep_seg = self._pending_flush_keep_seg
+        self._pending_flush_keep_seg = False
         if self.frame_buffer is not None:
-            dropped = self.frame_buffer.flush_for_new_audio()
+            # 诊断（2026-11-30 截断根因定位）：flush 前后快照 buffer 深度与
+            # 段完成度，判定 dropped>0 时是 displayed 虚高（报告播完但 buf
+            # 仍有 seg 帧）还是 total/produced 偏小。仅 dropped>0 打印。
+            _pre_buf = getattr(self.frame_buffer, '_size', -1)
+            # T12：画面切换(keep_seg)走 flush_keep_seg 保留语音帧不丢尾音；
+            # 段切换/打断走 flush_for_new_audio 全清（让位语义）。
+            if _keep_seg:
+                dropped = self.frame_buffer.flush_keep_seg()
+            else:
+                dropped = self.frame_buffer.flush_for_new_audio()
             # 显示序时钟记账：被丢弃的帧永不显示，计入累计丢弃，使下一帧
             # 体态位置严格接续最后显示帧（零跳变）。
             self._flushed_frames += self.frame_buffer.last_flush_total
             if dropped:
-                print(f"[RenderLoop] Flushed {dropped} unplayed speech frames")
+                _os = self.output_streamer
+                _disp = (_os.seg_displayed_count()
+                         if _os is not None else -1)
+                _leftover = (getattr(_os, '_seg_displayed_leftover', -1)
+                             if _os is not None else -1)
+                _post_buf = getattr(self.frame_buffer, '_size', -1)
+                print(f"[RenderLoop] Flushed {dropped} unplayed speech frames | "
+                      f"seg#{self._seg_id} displayed={_disp}/{self._seg_chunk_total} "
+                      f"produced={self._seg_chunk_produced} leftover={_leftover} "
+                      f"pre_buf={_pre_buf} post_buf={_post_buf}")
+            # T5（2026-11-30 截断根修）+ T11（2026-11-30 回归修复）：flush 后
+            # 仅当 reset 标志为真（音频段切换/打断激活）才 reset displayed；
+            # 纯画面切换（switch_segment）标志为假，当前段 displayed 继续累计。
+            # reset 与 flush 原子化执行，消除 reset→帧头 flush 窗口内
+            # OutputStreamer 消费上段残留帧导致的下段 displayed 虚高竞态。
+            if _do_reset and self.output_streamer is not None:
+                self.output_streamer.reset_seg_displayed(leftover=0)
         # 拖音修复语义：段切换同步排空音频预缓冲 FIFO，防旧段垫底音频在新段
         # 激活后外泄；新段首帧 chunk 在本帧头之后才入队（_next_lip_frame 消费
         # 在 flush 之后）。

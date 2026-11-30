@@ -222,6 +222,31 @@ class My_handle(metaclass=SingletonMeta):
                 f.write('')
                 logger.info(f'{self.log_file_path} 日志文件已创建')
 
+        # 挂载 loguru 文件 sink（2026-11-30 调试可观测性根修）：
+        # 此前应用不写持久化客户端日志——utils/my_log.configure_logger 从未被调用，
+        # 队列决策/飞行时序/编组让位等关键日志（含 [debug-point flight]、
+        # [reply-gate]、[copy-yield] 插桩）只输出到控制台窗口，进程结束即丢失，
+        # 导致每轮调查无证据可查。这里在创建文件后追加 loguru 文件 sink（只用
+        # add、不 remove 现有 handler，避免影响其它模块已挂的 sink），使
+        # log/log-YYYY-MM-DD.txt 真实写入。仅挂载一次防重复行。
+        if not getattr(My_handle, "_log_file_sink_attached", False):
+            try:
+                from loguru import logger as _loguru_logger
+                _lvl = "INFO"
+                try:
+                    if My_handle.config:
+                        _lvl = My_handle.config.get("system", "log_level") or _lvl
+                except Exception:
+                    pass
+                _loguru_logger.add(
+                    self.log_file_path, level=str(_lvl).upper(),
+                    rotation="200 MB", encoding="utf-8")
+                My_handle._log_file_sink_attached = True
+                _loguru_logger.info(
+                    f"[log] 文件日志 sink 已挂载 → {self.log_file_path}（level={_lvl}）")
+            except Exception as _e:
+                logger.warning(f"[log] 文件日志 sink 挂载失败（不影响运行）：{_e}")
+
         try:
             # 数据库
             self.db = SQLiteDB(My_handle.config.get("database", "path"))

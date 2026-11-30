@@ -274,6 +274,28 @@ class PlaybackMixin:
                     "cause=打断/覆盖/收尾时该音轨已越过撤销窗口；"
                     "fix=音频随画面取消（C3 裁决 2026-11-27），静默丢弃不错配")
                 continue
+            # H1（2026-11-30 反复复发病症根修）：被 abandon 链的孤儿 reply 段
+            # 最后一公里丢弃——abandon_reply_link 只清门状态表、不清 voice 队列
+            # （多调用方持队列锁，锁序禁止回取），已合成/在合成的同链段滞留队列，
+            # 歌毕后乱序漏出（病症①④）。出队校验：链已 abandon 则静默丢弃（与
+            # 编排孤儿守卫同位置；入队拦截覆盖不到的已滞留段由此收口）。
+            if isinstance(data_json, dict):
+                _ab_link = data_json.get("reply_link")
+                if _ab_link and self._is_reply_link_abandoned(str(_ab_link)):
+                    self._reply_orphan_dropped = getattr(self, "_reply_orphan_dropped", 0) + 1
+                    logger.warning(
+                        f"[reply-gate] 已 abandon 链孤儿段出队丢弃（link={_ab_link}，"
+                        f"累计 {self._reply_orphan_dropped}）："
+                        f"【{str(data_json.get('content', ''))[:40]}】"
+                        "problem=链被替换/遗弃但已合成段滞留 voice 队列；"
+                        "cause=abandon 只清门状态不清 voice 队列（锁序约束）；"
+                        "fix=出队最后一公里丢弃守卫（H1 根修）")
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("reply_link_abandoned_dropped")
+                    except Exception:
+                        pass
+                    continue
             if dropped:
                 self._choreo_orphan_dropped = getattr(self, "_choreo_orphan_dropped", 0) + dropped
             # 组上下文登记（2026-11-17 组原子消费批次）：切分段出队即登记组绑定
@@ -306,6 +328,19 @@ class PlaybackMixin:
             return False
         try:
             return not ch.is_active_step(step_id)
+        except Exception:
+            return False
+
+    def _is_reply_link_abandoned(self, link: str) -> bool:
+        """H1（2026-11-30）：reply_link 是否已被 abandon。供出队最后一公里
+        守卫调用——调用方持 voice_tmp_path_queue_lock，此处取 _reply_gate_lock
+        =队列锁→登记锁，符合既有锁序（对齐 message_queue 入队侧同款判定）。
+        查询异常 fail-open False（照播，不吞音频）。"""
+        if not link:
+            return False
+        try:
+            with QueueMixin._reply_gate_lock:
+                return str(link) in QueueMixin._reply_gate_abandoned
         except Exception:
             return False
 
@@ -352,8 +387,14 @@ class PlaybackMixin:
         if not isinstance(ctx, dict) or not ctx.get("id"):
             return None
         anchor = getattr(self, "_song_anchor", None)
-        if anchor and anchor.get("t0") is not None:
-            return None  # 点歌时间轴优先（fail-open，不破坏间奏插播语义）
+        # H4（2026-11-30 反复复发病症根修）：仅当人声实际进行中（锚 t0 存在
+        # 且非 wrapping=前奏/人声/间奏）时 fail-open 关闭组原子——保护间奏
+        # 插播与编排插队语义。歌毕 wrapping 垃圾时间（t0 仍在但人声已结束）
+        # 须恢复组原子续消费，否则新高权条目插入回复组段间=病症①「唱歌后消息
+        # 混乱」与病症④「念白组未完整处理就被下一组插入」。口径与
+        # _song_state_active（L1493）一致：wrapping=非唱歌时间。
+        if anchor and anchor.get("t0") is not None and not anchor.get("wrapping"):
+            return None  # 人声进行中：点歌时间轴优先，不破坏间奏插播语义
         if ctx.get("type") == "trends_copywriting":
             return None  # 动态文案组：维持段边界插队现状（2026-11-16 批次设计）
         queue = self.voice_tmp_path_queue
@@ -462,7 +503,11 @@ class PlaybackMixin:
             if len(self.voice_tmp_path_queue) >= _vmax:
                 return None  # 背压缺货：放行其它条目（ctx 保留，不静默优先）
         except Exception:
-            pass
+            # P2-10（2026-11-29 健全审查）：config 读异常时 fail-open 到放行
+            # 分支——原 except pass 落入门等待 = 回到「门等待 vs 产端背压」
+            # 死锁面（log14 事故形态）；放行仅致组被隔断一次（seq 有序衔接），
+            # 防死锁优先于防插队
+            return None
         now = time.monotonic()
         wait_t0 = ctx.get("supply_wait_t0")
         if wait_t0 is None:
@@ -514,38 +559,34 @@ class PlaybackMixin:
         voice_tmp_path_queue_lock 持有内调用；仅「队列仅剩文案段、即将消费
         文案」时调用——队列存在非文案条目时让位扫描已优先放行，不进本判定）。
 
-        语义：上游存在非 song 切片、非文案的待合成消息（message_queue 快照）
-        或活跃回复组（S1 _reply_gate_active 在飞窗口内=回复在 LLM/合成链路，
-        聊天源无 reply_link 组不覆盖）→ 暂缓文案返回 (None, 0.5, False)
-        轮询等待；等待累计超 copy_yield_timeout_s 保险丝（0=严格始终让位）
-        → 放行文案防持续弹幕流饿死（观测键 copy_yield_timeout）。
+        语义（2026-11-29 log18 设计口径收窄）：暂缓供给=**合成链路在飞**
+        ——①活跃回复组（S1 _reply_gate_active 在飞窗口内=回复段在
+        LLM/合成流水线，组间空窗防文案穿插——log12/13 原始 bug 场景）；
+        ②LLM 在途登记（念白取件后至回复入队前的生成窗，chatbox/voice 源
+        覆盖）。**不再扫描 message_queue**：设计原文「待礼物消息和弹幕处理
+        完成后，继续处理动态文案」=编组边界让位——message_queue 的待合成
+        条目次序由产端 G2 让位轮转管（编组产完文案续产），voice 已合成条目
+        由让位扫描 pop 顺序管（权重降序插入保证高权先出）；粗粒度全量扫描
+        把让位扩大为「弹幕流不断=文案永久暂缓」（log18 实证：16 段文案尾段
+        每 60-70s 靠 copy_yield_timeout 保险丝挤一段，12 次「上一文案未消费
+        完成」跳过，第二次文案 11 分钟未触发）。等待累计超
+        copy_yield_timeout_s 保险丝（0=严格始终让位）→ 放行文案防饿死
+        （观测键 copy_yield_timeout，保留兜底 S1/LLM 泄漏场景）。
 
         Returns: None=放行文案（无供给/保险丝放行）；
                  (None, wait, False)=暂缓文案。"""
         has_supply = False
-        for e in list(self.message_queue):
-            if not isinstance(e, dict):
-                continue
-            if e.get("type") == "song" and e.get("song_segment"):
-                continue  # 歌段走锚时间轴（②a/②b/②c 管），不算普通供给
-            if (e.get("type") == "trends_copywriting"
-                    and isinstance(e.get("split_group"), dict)):
-                continue  # 文案自身供给不阻塞文案消费
-            has_supply = True
-            break
-        if not has_supply:
-            try:
-                now0 = time.monotonic()
-                with QueueMixin._reply_gate_lock:
-                    has_supply = any(
-                        now0 - ts <= self._REPLY_GROUP_INFLIGHT_WINDOW_S
-                        for ts in QueueMixin._reply_gate_active.values())
-            except Exception:
-                pass
+        try:
+            now0 = time.monotonic()
+            with QueueMixin._reply_gate_lock:
+                has_supply = any(
+                    now0 - ts <= self._REPLY_GROUP_INFLIGHT_WINDOW_S
+                    for ts in QueueMixin._reply_gate_active.values())
+        except Exception:
+            pass
         if not has_supply and self._llm_supply_active():
             # LLM 在途供给登记（2026-11-27 二期）：合成取件后至回复入队前的
-            # LLM 生成窗——message_queue 扫描与 S1 在飞窗口均不可见的最后一段
-            # 空窗（comment 源此前靠 S1 借道勉强覆盖 ≤60s，chatbox/voice 源
+            # LLM 生成窗——S1 在飞窗口不可见的最后一段空窗（chatbox/voice 源
             # 无 reply_link 零覆盖）；登记与 LLM 调用同起同终（120s TTL 兜底）
             has_supply = True
         if not has_supply:
@@ -622,6 +663,11 @@ class PlaybackMixin:
                 if not _has_new_song and not backing_alive:
                     # 伴奏播完且无新歌=垃圾时间结束 → 清锚回 IDLE
                     self._song_anchor = None
+                    # 2026-11-30 H6（病症①④残留孔）：清锚后本轮仍须过配对门
+                    # ——见下 wrapping 分支同根因注释。
+                    _rc = self._read_reply_gate_locked(queue)
+                    if _rc[0] is not None or _rc[1] > 0:
+                        return _rc
                     return queue.pop(0), 0.0, False
                 if not _has_new_song:
                     # 垃圾时间=伴奏自由消费期（用户 2026-11-25 确认为刻意
@@ -629,6 +675,19 @@ class PlaybackMixin:
                     # 口径补齐：其它消息优先于文案——队列存在非文案条目时
                     # 先消费其它消息（段边界让位语义同无锚态），仅剩文案
                     # 时 pop(0) 续播文案
+                    # 2026-11-30 H6（病症①④残留孔·根修）：此前直接 pop 首个
+                    # 非文案条目即返回，**绕过 L839 念白↔回复配对门**。唱歌
+                    # 期间新念白（read_comment 权重60）可被排到旧答复（comment
+                    # 权重50）之前入队；歌毕进入 wrapping 后本分支按队序先弹
+                    # 出最新念白 → 旧答复后播 = 病症④「处理了最新弹幕念白，
+                    # 然后才播放上上个答复」。wrapping 非人声进行中（H4 已恢复
+                    # 组原子），同样应恢复配对语义：有 pending（旧念白答复在途）
+                    # 时跳过念白、先出旧答复；pending 空才自由消费首个非文案条目。
+                    # 锁序安全：此处持 voice_tmp_path_queue_lock，门内取
+                    # _reply_gate_lock = 队列锁→登记锁（合规方向）。
+                    _rc = self._read_reply_gate_locked(queue)
+                    if _rc[0] is not None or _rc[1] > 0:
+                        return _rc
                     _pop_i = 0
                     for _i, _e in enumerate(queue):
                         if (isinstance(_e, dict)
@@ -1230,6 +1289,20 @@ class PlaybackMixin:
         等待期不抢当前音频——前奏场景当条=点歌应答，同理）。
         异常吞掉记日志（不阻塞 due 竞速）；due 硬切取消发生在受理前=未出声
         不压伴奏，无残留（CancelledError 原样上抛交取消方）。"""
+        # H7（2026-11-30 病症④残留孔）：前奏借位是旁路消费循环，此前只调
+        # _consume_edtalk_entry，绕过主循环（only_play_audio L2013/L2018）
+        # 的消费侧簿记——reply_gate_track_popped（念白登记 pending / 回复
+        # 解除 pending，配对门唯一登记点）与 notify_synth_gate（合成背压
+        # 出队回执）。借位若消费了 read_comment，pending 不登记 → 配对门
+        # 漏保护 → 歌毕后最新念白可插到该旧答复前（病症④）；合成回执缺失
+        # 也可能推迟在途合成（H2）。entry 已在 _pick_intro_borrow_locked 锁
+        # 内弹出，此处锁外调用，与主循环同口径；track_popped 内部自取
+        # _reply_gate_lock（队列锁→登记锁，合规）。异常吞掉不阻塞借位。
+        try:
+            self.reply_gate_track_popped(entry)
+            self.notify_synth_gate()
+        except Exception:
+            pass
         try:
             await self._consume_edtalk_entry(entry, entry.get("voice_path", ""))
         except asyncio.CancelledError:
@@ -1619,15 +1692,28 @@ class PlaybackMixin:
                 _choreo_guard.set_song_alive_provider(self.song_hold_alive)
             except Exception:
                 pass
-        if _choreo_guard is not None and _choreo_guard.in_mute_window():
-            _mute_remaining = _choreo_guard.mute_window_remaining_s()
+        def _safe_in_mute_window():
+            # P2-9（2026-11-29 健全审查批次）：编排守卫查询异常不外泄——本段
+            # 位于伴奏门创建之后、push finally 放行之前，查询异常外泄会跳过
+            # 门放行（伴奏子进程悬挂至 360s 超时）且歌曲条目被消费循环丢弃。
+            # 查询失败按「不在窗口」处理（fail-open 照推，与防呆兜底同向）。
+            try:
+                return _choreo_guard.in_mute_window()
+            except Exception:
+                return False
+
+        if _choreo_guard is not None and _safe_in_mute_window():
+            try:
+                _mute_remaining = _choreo_guard.mute_window_remaining_s()
+            except Exception:
+                _mute_remaining = None
             logger.info(
                 f"[EDTalk] 编排纯画面窗口内，音频延迟推送"
                 f"（剩余约 {_mute_remaining if _mute_remaining is not None else '?'}s）："
                 f"{data_json.get('content', '')[:20]}")
             _waited = 0.0
             _mute_punch_done = False
-            while _choreo_guard.in_mute_window() and _waited < _CHOREO_MUTE_MAX_WAIT:
+            while _safe_in_mute_window() and _waited < _CHOREO_MUTE_MAX_WAIT:
                 await asyncio.sleep(0.2)
                 _waited += 0.2
                 # T1 观测面补齐包（F6a）：等待 >60s 打点一次+计数（量化观测，
@@ -1649,7 +1735,7 @@ class PlaybackMixin:
                     record_choreo_mute(_waited)
                 except Exception:
                     pass
-            if _choreo_guard.in_mute_window():
+            if _safe_in_mute_window():
                 # 防呆上限兜底：仍处窗口也照推（宁可口型出现不丢语音）
                 logger.warning(
                     f"[EDTalk] 纯画面窗口等待超 {_CHOREO_MUTE_MAX_WAIT}s，降级照推"
@@ -1705,14 +1791,27 @@ class PlaybackMixin:
             except Exception:
                 _song_choreo = None
             if _song_choreo is not None:
-                # 2026-11-24 画面漂移根修：剩余时长按真实切片文件计算（含间奏，
-                # _song_choreo_remaining_s 单源）——旧 (total-seq)×seg_seconds
-                # 等长近似低估，间奏中 hold 到期画面回默认（log3.txt 实测）。
-                _remaining = self._song_choreo_remaining_s(
-                    data_json, voice_tmp_path)
-                if _remaining and _remaining > 0:
-                    _song_choreo.on_song_started(
-                        str(data_json.get("content", ""))[:40], _remaining)
+                # P2-9（2026-11-29 健全审查批次）：通知-only 步骤 fail-open——
+                # 异常外泄会跳过 push finally 的伴奏门放行（伴奏子进程悬挂至
+                # 360s 超时）且歌曲本体不播（消费循环丢弃本条目）。剩余时长
+                # 通知失败只损失画面 hold 精度，不损失音频链稳定性。
+                try:
+                    # 2026-11-24 画面漂移根修：剩余时长按真实切片文件计算（含间奏，
+                    # _song_choreo_remaining_s 单源）——旧 (total-seq)×seg_seconds
+                    # 等长近似低估，间奏中 hold 到期画面回默认（log3.txt 实测）。
+                    _remaining = self._song_choreo_remaining_s(
+                        data_json, voice_tmp_path)
+                    if _remaining and _remaining > 0:
+                        _song_choreo.on_song_started(
+                            str(data_json.get("content", ""))[:40], _remaining)
+                except Exception as _notify_e:
+                    logger.warning(
+                        f"[song] 编排起播锚点通知失败（fail-open 照推）：{_notify_e}")
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("song_choreo_notify_fail")
+                    except Exception:
+                        pass
         # 在飞条目登记（2026-11-16 段间让位批次）：push 受理前登记当前消费
         # 条目——EDTalk 消费时序锚（组原子门/窗口机制依赖）；push 返回后由
         # finally 统一清理。（2026-11-21 动态文案触发门改为只看待合成消息
@@ -1738,6 +1837,30 @@ class PlaybackMixin:
                 # 伴奏线程悬挂至超时）。push_full 内部全捕获不抛，finally
                 # 兜底 CancelledError 等 BaseException 穿透场景。
                 _backing_gate.set()
+        # #region debug-point flight-timing（H2/H3 取证：只读日志，不改业务）
+        # H2：验证 trends 段间距修复后是否仍 60s+/段；H3：验证 push 间隔
+        # 是否 ≥ 上段时长（若间隔 < 上段时长 = 飞行提前返回导致尾字截断）。
+        try:
+            _dur = float(getattr(self.edtalk_client, "last_duration_s", 0.0) or 0.0)
+            _now_m = time.monotonic()
+            _prev = getattr(self, "_dbg_prev_push_accept", None)
+            _prev_dur = getattr(self, "_dbg_prev_push_dur", None)
+            _gap = (_now_m - _prev) if _prev is not None else None
+            _trunc_risk = (_prev_dur is not None and _gap is not None
+                           and _prev_dur > 0 and _gap < _prev_dur)
+            logger.info(
+                f"[debug-point flight] type={data_json.get('type')} "
+                f"link={data_json.get('reply_link')} wait_flight={_wait_flight} "
+                f"dur_s={_dur:.2f} gap_to_prev_s="
+                f"{(f'{_gap:.2f}' if _gap is not None else 'NA')} "
+                f"prev_dur_s={(f'{_prev_dur:.2f}' if _prev_dur is not None else 'NA')} "
+                f"trunc_risk={_trunc_risk} "
+                f"content={str(data_json.get('content', ''))[:24]!r}")
+            self._dbg_prev_push_accept = _now_m
+            self._dbg_prev_push_dur = _dur
+        except Exception:
+            pass
+        # #endregion
         # 序列锚更新（2026-11-09 失步根修）：受理时刻=段起播锚（帧锁定出声
         # preroll ~0.3s）；last_end=受理+段时长×margin（播完保底——服务端
         # 渐进推理慢于实时时窗口门取 max(due, last_end)，宁可人声延后不
@@ -1857,8 +1980,11 @@ class PlaybackMixin:
 
     async def only_play_audio(self):
         """只进行普通音频播放"""
-        try:
-            while True:
+        # P1-1（2026-11-29 健全审查）：while True 提到最外层——外层异常面
+        # （内层兜底体再抛等）可被 except 捕获后 continue 自愈，消费协程
+        # 不再被静默杀死（原实现外层 except 后函数终结 = 24h 全音频停摆）
+        while True:
+            try:
                 try:
                     # 出队选择（2026-11-10 R3 到期优先+上批窗口门，见
                     # _pop_next_entry_locked）：①song 序列内到期段优先——
@@ -1872,7 +1998,10 @@ class PlaybackMixin:
                         with self.voice_tmp_path_queue_lock:
                             while not self.voice_tmp_path_queue:
                                 # 消费者在消费完一个消息后，如果列表为空，则调用wait()方法阻塞自己，直到有新消息到来
-                                self.voice_tmp_path_queue_not_empty.wait()  # 阻塞直到列表非空
+                                # P2-8（2026-11-29 健全审查）：wait 加 5s 超时——
+                                # 原无超时阻塞占死线程，产端全体异常死亡时消费
+                                # 静默挂起无观测；超时重查兼作活性巡检
+                                self.voice_tmp_path_queue_not_empty.wait(timeout=5.0)
                             data_json, _gate_wait, _borrowed = (
                                 self._pop_next_entry_locked())
                         if _gate_wait <= 0:
@@ -2039,8 +2168,18 @@ class PlaybackMixin:
                     # 伴奏闪避兜底（2026-11-12 伴奏闪避批次，AC-006）：受理点
                     # 语义下异常=未压低，此处幂等清残留（定时器/状态归零）。
                     self._backing_duck_release_now()
-        except Exception as e:
-            logger.error(traceback.format_exc())
+            except Exception as e:
+                # P1-1（2026-11-29 健全审查）：原实现仅记日志不续跑——内层兜底
+                # 体再抛（如 duck 清理异常）会落此处静默杀死消费协程。改为记
+                # 录+观测+退避后重启循环（消费协程自愈），单点故障消除。
+                logger.error(traceback.format_exc())
+                try:
+                    from utils.obs_stats import record_drop
+                    record_drop("consume_loop_restart")
+                except Exception:
+                    pass
+                await asyncio.sleep(0.5)  # 异常风暴退避
+                continue  # 消费循环自愈
 
 
     def _notify_choreo_complete(self, data_json):
@@ -2092,6 +2231,17 @@ class PlaybackMixin:
                             and isinstance(d.get("split_group"), dict)
                             and d["split_group"].get("id")
                             and d["split_group"].get("id") != gid}
+                    # 内联在产供给信号（2026-11-29 log17 实证修复）：编组占位
+                    # 内联化后该组剩余段在 worker 产段中（TTS 合成里，不在任何
+                    # 队列）——第 1 段消费回执时两队列扫描恒空 → B1 判定「本组
+                    # 空」提前成立 → 主线在第 1 段后终结离场（log17：13 段文案
+                    # 18:29:05 即判完成，实际播到 18:30:01），且触发门提前放行
+                    # 新文案任务（旧任务未消费完=症状双证）。在产登记生命周期=
+                    # worker pop 编组→全部段产出收口（finally discard），精确
+                    # 覆盖该盲区；不接 S2（TTL 300s 收口后残留会把离场推迟到
+                    # TTL 过期）。+1 而非真实剩余段数——编排侧只判 >0。
+                    if gid in QueueMixin._inline_groups_inflight:
+                        _group_pending += 1
                 _choreo.on_audio_complete(
                     data_json.get("type", ""), data_json.get("content", ""),
                     data_json.get("choreo_step_id") or None,

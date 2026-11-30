@@ -205,6 +205,44 @@ class FrameBuffer:
             self._not_empty.notify_all()
             return dropped
 
+    def flush_keep_seg(self) -> int:
+        """Drop only non-speech frames (hold/idle tail), keep speech (seg)
+        frames in FIFO order — used by picture-only segment switches.
+
+        画面素材切换（switch_segment）语义（2026-11-30 B 类截断根修 T12）：
+        画面切换不换音频段，当前段未播完的语音帧（meta 'seg'）必须继续
+        播完，否则丢尾音（病症②「缺末尾几个字」）；仅排空 hold/idle 闭口
+        尾帧，让新画面素材的帧尽快跟上，避免排在深 idle 缓冲后。保留的 seg
+        帧仍是旧画面素材（已渲染固化），播完即接新画面——稳态 8 帧≈0.32s
+        内过渡，无跳变、无丢音。
+
+        显示序时钟：被丢弃的非 seg 帧永不显示，计入 last_flush_total 供
+        render_loop 累计丢弃；seg 帧保留，不计丢弃。返回丢弃的语音帧数
+        （恒为 0，诊断用：画面切换不应丢语音）。
+        """
+        with self._lock:
+            if self._closed:
+                return 0
+            items = []
+            while self._size > 0:
+                items.append(self._slots[self._head])
+                self._slots[self._head] = None
+                self._head = (self._head + 1) % self.capacity
+                self._size -= 1
+            dropped = 0
+            for item in items:
+                _, meta = item if item is not None else (None, None)
+                if meta is not None and meta.get('seg'):
+                    self._slots[self._tail] = item
+                    self._tail = (self._tail + 1) % self.capacity
+                    self._size += 1
+                else:
+                    dropped += 1
+            self.last_flush_total = dropped
+            self._not_full.notify_all()
+            self._not_empty.notify_all()
+            return 0
+
     def flush_for_new_audio(self) -> int:
         """New-audio push prep — drop the unplayed speech tail (meta 'seg')
         AND clear the remaining hold/idle tail, so the incoming sentence does

@@ -604,12 +604,26 @@ class TaskScheduler:
         audio = getattr(self.my_handle, "audio", None)
         if audio is None:
             return True
-        # ① 两队列文案残留检查
+        # ① 两队列文案残留检查 + 内联在产信号（2026-11-29 log17 实证修复）：
+        # 编组占位内联化后，文案编组剩余段在 worker 产段中（TTS 合成里，不在
+        # 任何队列）——两队列扫描恒空 → 判定 ① 在第 1 段合成期间即通过；判定
+        # ② 第 1 段回执即满足 → 触发门提前放行新文案任务（log17 第三次触发
+        # 18:31:29 时第二次 19 段文案仍在播，实证）。补在产信号：编组在产
+        # （worker pop→全部段产出收口的生命周期）=上一轮未消费完 → 不放行。
+        # 保守口径：在产编组可能是弹幕回复（gid 无类型信息）——回复在产期间
+        # 推迟文案触发符合触发门语义（文案最低权重，play_interval 节奏下
+        # 推迟秒级无感）；B1 主线判定已单独接同源信号（playback_manager）。
         for qname in ("message_queue", "voice_tmp_path_queue"):
             q = getattr(audio, qname, None) or []
             if any(isinstance(e, dict) and e.get("type") == "trends_copywriting"
                    for e in q):
                 return False
+        try:
+            from utils.audio.queue_manager import QueueMixin as _QM_gate
+            if _QM_gate._inline_groups_inflight:
+                return False
+        except Exception:
+            pass
         # ② 上一轮入队时刻之后的文案消费回执
         enq = self._trends_last_enqueue_mono()
         if enq <= 0.0:

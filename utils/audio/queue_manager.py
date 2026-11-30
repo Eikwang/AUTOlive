@@ -244,6 +244,10 @@ class QueueMixin:
     # 锁面；300s 保险丝强制接管防在产编组异常滞留（记录观测）。
     _inline_produce_slot = None
     _inline_produce_slot_lock = threading.Lock()
+    # P1-2（2026-11-29 健全审查）：槽位持有者心跳（gid→monotonic），每段产出
+    # 刷新、编组收口清除——takeover/重抢槽据此区分「合法长编组在产」与「真
+    # 滞留」，防止误夺合法编组导致产段交错
+    _inline_produce_beat = {}
     # 等槽编组计数（2026-11-28 设计规格 G2·文案让位轮转）：等待方在抢槽
     # 轮询前 +1（锁内），抢到/放弃后 -1——动态文案编组据此感知是否有编组
     # 等槽，段间主动让位（设计「文案处理中其它消息立刻处理，完成后继续
@@ -258,6 +262,21 @@ class QueueMixin:
     # 阻塞——超时后退化允许插队，编组完整性降级为尽力保证）。
     _chain_slot = {}
     _CHAIN_SLOT_TTL_S = 120.0
+
+    def _sweep_reply_gate_stale(self, now):
+        """P2-6（2026-11-29 健全审查）：配对门状态表 TTL 惰性扫描（须持
+        _reply_gate_lock 调用）——pending 表原本无任何清扫点（abandon 只清
+        本链、回复出队只清本链；LLM 失败且无放弃路径 / 回复被满载驱逐场景
+        条目永久残留，24h 海量消息下无界增长）；abandoned 清扫原本只在
+        abandon_reply_link 内触发（静默期不触发，同样残留）。统一挂在 S1
+        高频登记入口（mark_reply_group_active）惰性清理。TTL
+        _REPLY_GATE_TTL_S=120s 远大于配对门等待上限（15s+10s 续等），
+        在途条目不受影响。"""
+        for reg, ttl in (
+                (QueueMixin._reply_gate_pending, QueueMixin._REPLY_GATE_TTL_S),
+                (QueueMixin._reply_gate_abandoned, QueueMixin._REPLY_GATE_TTL_S)):
+            for k in [k for k, ts in reg.items() if now - ts > ttl]:
+                del reg[k]
 
     def abandon_reply_link(self, link):
         """生产端放弃配对：本条弹幕走无 LLM 回复路径（积分/按键映射/助播KB/
@@ -410,6 +429,8 @@ class QueueMixin:
         try:
             now = time.monotonic()
             with QueueMixin._reply_gate_lock:
+                # P2-6：顺带惰性清理 pending/abandoned 残留（见 sweep 注释）
+                self._sweep_reply_gate_stale(now)
                 gates = QueueMixin._reply_gate_active
                 for k in [k for k, ts in gates.items()
                           if now - ts > self._group_active_ttl_s()]:
@@ -1684,6 +1705,28 @@ class QueueMixin:
                     except Exception:
                         pass
                     return {"code": 1, "msg": f"编排已撤销音轨，丢弃迟到条目（step_id={_sid}）"}
+
+                # H1（2026-11-30 反复复发病症根修）：被 abandon 链的已合成音频
+                # 段迟到入队拦截——对齐 message_queue 分支同款守卫（L1378-1390 只
+                # 覆盖待合成侧，voice 侧原缺 → 孤儿段入库后歌毕乱序漏出，病症①④）。
+                # 持 voice 锁取 gate 锁=队列锁→登记锁，符合既有锁序。
+                _rl_voice = data_json.get("reply_link") if isinstance(data_json, dict) else None
+                if _rl_voice:
+                    try:
+                        with QueueMixin._reply_gate_lock:
+                            _abandoned_now = str(_rl_voice) in QueueMixin._reply_gate_abandoned
+                    except Exception:
+                        _abandoned_now = False
+                    if _abandoned_now:
+                        logger.info(
+                            f"被遗弃链音频迟到入队拦截（link={_rl_voice}）："
+                            f"【{data_json.get('voice_path')}】——链已 abandon，丢弃")
+                        try:
+                            from utils.obs_stats import record_drop
+                            record_drop("chain_abandoned_late_audio")
+                        except Exception:
+                            pass
+                        return {"code": 1, "msg": f"已 abandon 链音频丢弃（link={_rl_voice}）"}
 
                 # 快照化（2026-11-26 二期）：保护判定前置到未满/满载派发前——
                 # 未满路径提前 return 也必须冻结快照（候选过滤读条目字段）

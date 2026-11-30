@@ -151,3 +151,82 @@ def test_poll_no_depth_early_release_when_seg_pending(fake_time):
     asyncio.run(client._wait_flight_complete(object(), 3.0))
     # 若深度启发式误触发会在首轮 poll（<3.6s）即放行；修复后应白等到上限
     assert fake_time.t - client._flight_until >= 4.7  # min_flight 1.8 + deadline 3.0 (margin 0.6)
+
+
+# ------------------------------------------------- H3 截断根修（2026-11-30）
+# pending_early 默认关闭：即使 pending_supported=True 且 produced>=total，
+# 只要 displayed<produced（上段仍在播放），就不得提前放行——否则下段在上段
+# 尾音未播完时推送 → 缺末尾几个字。必须等到 displayed>=produced（完整显示）
+# 或轮询上限。仅当 pending_early 显式开启时才恢复提前放行（零间隙）。
+
+def _pending_incomplete_status():
+    """上段已激活、有效语音全部产出（produced>=total）但仍在显示
+    （displayed<produced）——pending_early 会命中的状态。"""
+    return {"buffer_depth": 100, "preroll_frames": 8,
+            "seg_id": 1, "pending_supported": True,
+            "seg_chunk_total": 75, "seg_chunk_produced": 75,
+            "seg_chunk_displayed": 30}
+
+
+def test_pending_early_disabled_does_not_truncate(fake_time):
+    """默认（pending_early 关）：pending 状态下不提前放行 → 等至轮询上限，
+    上段尾音不被下段截断（H3 根因：此前 pending_early 在 5.33s 放行 6.0s 段）。"""
+    client = _client_with_stuck_buffer(fake_time, duration_s=3.0)
+
+    async def _status(session):
+        return _pending_incomplete_status()
+
+    client._get_status = _status
+    asyncio.run(client._wait_flight_complete(object(), 3.0))
+    # 不提前：min_flight 1.8 + 轮询上限 3.0 = 4.8s 才强制放行
+    assert fake_time.t - client._flight_until >= 4.7
+
+
+def test_pending_early_disabled_waits_until_full_display(fake_time):
+    """默认：轮询中一旦 displayed>=produced（完整显示）即放行，无需等到上限。"""
+    client = _client_with_stuck_buffer(fake_time, duration_s=3.0)
+    calls = {'n': 0}
+
+    async def _status(session):
+        calls['n'] += 1
+        s = _pending_incomplete_status()
+        if calls['n'] >= 2:
+            s = dict(s)
+            s["seg_chunk_displayed"] = 75  # 上段完整显示
+        return s
+
+    client._get_status = _status
+    asyncio.run(client._wait_flight_complete(object(), 3.0))
+    # 第 2 次 poll 即 seg_done 放行（远早于 4.8s 上限）
+    assert fake_time.t - client._flight_until < 3.0
+
+
+def test_pending_early_enabled_returns_early(monkeypatch, fake_time):
+    """显式开启 pending_early（配置）：恢复旧的提前放行（零间隙）行为。"""
+    monkeypatch.delenv("EDTALK_PENDING_EARLY", raising=False)
+    client = EDTalkClient({"api_ip_port": "http://127.0.0.1:8000",
+                           "pending_early": True})
+    client._flight_until = fake_time.t
+    client.last_duration_s = 3.0
+
+    async def _status(session):
+        return _pending_incomplete_status()
+
+    client._get_status = _status
+    asyncio.run(client._wait_flight_complete(object(), 3.0))
+    # 首轮 poll 命中 pending_early 提前放行（min_flight 1.8 + 1×poll 0.05）
+    assert fake_time.t - client._flight_until < 2.5
+
+
+def test_pending_early_enabled_via_env(monkeypatch, fake_time):
+    """环境变量 EDTALK_PENDING_EARLY=1 也能开启提前放行。"""
+    monkeypatch.setenv("EDTALK_PENDING_EARLY", "1")
+    client = _client_with_stuck_buffer(fake_time, duration_s=3.0)
+
+    async def _status(session):
+        return _pending_incomplete_status()
+
+    client._get_status = _status
+    asyncio.run(client._wait_flight_complete(object(), 3.0))
+    assert fake_time.t - client._flight_until < 2.5
+    monkeypatch.delenv("EDTALK_PENDING_EARLY", raising=False)
