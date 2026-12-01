@@ -59,6 +59,15 @@ _INTERLUDE_MIN_CONSUME_S = 3.0
 # e13 失步声明兜底，与既有「人声照唱」降级语义对称）。
 _INTERLUDE_PRIORITY_BYPASS = 80
 
+# R-2（2026-12-01 用户实测反馈收窄）：方案A 高优借位豁免的时长上限——
+# 超长高优插播顺延人声过久（实测「插播音频长度超过静音区间导致人声延迟」），
+# 高优豁免仅限短音轨；超长高优回归窗口预算门（等下一合规窗口）。config 键
+# play_audio.borrow_exempt_max_s，缺省/非法/≤0=禁用豁免（全部走预算门，严格
+# 不顺延——用户 2026-12-01 反馈口径优先于 2026-11-25「宁顺延」裁决）。
+# 读侧方法在 PlaybackMixin._borrow_exempt_max_s（类方法——2026-12-01 修复：
+# 首版误写成模块级函数致 self. 调用 AttributeError，实测 log12-2 抓出）。
+_BORROW_EXEMPT_MAX_DEFAULT_S = 10.0
+
 # 念白单飞门超时（2026-11-16 弹幕↔回复配对批次）：念白消费后其配对回复
 # 超此秒数仍未出队（LLM 失败/流式熔断/登记竞态遗漏）→ 强制放行后续念白，
 # 防配对等待卡死消费链。LLM+TTS 正常 3-8s，15s 覆盖慢速模型冗余。
@@ -199,6 +208,47 @@ def _play_backing_local(backing_path: str, volume: float, start_event=None,
 class PlaybackMixin:
     """音频播放管理Mixin类"""
 
+    def _borrow_exempt_max_s(self):
+        """R-2（2026-12-01）方案A 高优借位豁免时长上限读侧：config 键
+        play_audio.borrow_exempt_max_s，缺省/非法=默认 10.0；≤0=禁用豁免
+        （全部走预算门，严格不顺延）。"""
+        try:
+            v = float(self.config.get("play_audio", "borrow_exempt_max_s"))
+        except (TypeError, ValueError, AttributeError):
+            return _BORROW_EXEMPT_MAX_DEFAULT_S
+        return v if v > 0 else _BORROW_EXEMPT_MAX_DEFAULT_S
+
+    def copy_pipeline_alive(self) -> bool:
+        """R-3（2026-12-01 用户实测二案例根修）文案消费管线活跃快照（编排
+        主线循环保险丝续期数据源，provider 模式同 song_hold_alive）：两队列
+        仍有动态文案段 或 内联编组在产含文案 gid → True。锁外快照（[:] 惯例），
+        异常 fail-open False（编排侧保险丝语义保底）。"""
+        try:
+            for e in list(self.voice_tmp_path_queue):
+                if isinstance(e, dict) and e.get("type") == "trends_copywriting":
+                    return True
+            for e in list(self.message_queue):
+                if isinstance(e, dict) and e.get("type") == "trends_copywriting":
+                    return True
+            for gid in QueueMixin._inline_groups_inflight:
+                if str(gid).startswith("trends_copywriting"):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _copy_state_machine(self):
+        """文案特殊态状态子机访问点（T2 门控收敛，2026-11-30）：惰性创建
+        被动持有者（无锁——读写发生在既有锁/消费单协程内，锁契约见模块头）。
+        单一状态所有者：唱歌冻结/让位暂停的状态判定一律经此读，禁止散落
+        if 特判另立口径。"""
+        h = getattr(self, "_copy_state_holder", None)
+        if h is None:
+            from utils.audio.copy_special_state import CopySpecialStateHolder
+            h = CopySpecialStateHolder()
+            self._copy_state_holder = h
+        return h
+
     def _cleanup_song_segment_if_last(self, data_json):
         """② 点歌切片末段清理（2026-10-27，尽力而为）：末段播放完 rmtree 切片
         目录；跳过/打断未触达的残留由合成侧 _purge_stale_song_segments（下次
@@ -313,6 +363,10 @@ class PlaybackMixin:
                     "type": data_json.get("type", ""),
                     "seq": sg.get("seq"),
                     "total": sg.get("total"),
+                    # T2d（2026-11-30）：组绑定 reply_link——供给超时宣告时
+                    # 需 abandon 同组链拦截迟到段（宣告时队列可能已无同组段
+                    # 可扫描，ctx 是唯一可靠的链绑定来源）
+                    "reply_link": data_json.get("reply_link"),
                 }
             return data_json, gate_wait, borrowed
 
@@ -500,7 +554,11 @@ class PlaybackMixin:
         # 组段之间、礼物答谢插进弹幕答复组段之间）。
         try:
             _vmax = max(2, int(self.config.get("filter", "voice_tmp_path_queue_max_len")))
-            if len(self.voice_tmp_path_queue) >= _vmax:
+            # T2c（2026-11-30 差距#5 根修）：voice 满判定改分账口径单源
+            # normal_queue_len——song 切片段不占普通容量（分账豁免），唱歌期
+            # 总长度被 song 段撑高时不再误判满载放行隔断组原子（E11 口径统一）。
+            from utils.audio.queue_manager import normal_queue_len as _nql
+            if _nql(self.voice_tmp_path_queue) >= _vmax:
                 return None  # 背压缺货：放行其它条目（ctx 保留，不静默优先）
         except Exception:
             # P2-10（2026-11-29 健全审查）：config 读异常时 fail-open 到放行
@@ -539,6 +597,40 @@ class PlaybackMixin:
             # 保险丝：供给长期未至=段丢失（合成失败路径漏登记等）——
             # 宣告组完成防消费链卡死，观测可见
             self._atomic_group_ctx = None
+            # T2d（2026-11-30 Eng finding1 CRITICAL 根修）：宣告组完成时同步
+            # 收口——①清 S2 活跃登记（保护窗随组终止结束）；②对同组
+            # reply_link 执行既有 abandon 语义，使**迟到的组段**入队走 H1 B 层
+            # 拦截（chain_abandoned_late_audio）、滞留段走出队守卫
+            # （reply_link_abandoned_dropped），不再作为普通条目在其它消息
+            # 之后乱序插播（用户病症「顺序错乱」的组域来源）。锁序：本方法
+            # 持 voice 锁，abandon_reply_link 仅取登记锁（队列锁→登记锁 ✓）。
+            try:
+                QueueMixin._split_group_active.pop(gid, None)
+            except Exception:
+                pass
+            try:
+                _rls = set()
+                # T2d 补强：ctx 绑定的 reply_link 是宣告时唯一可靠的链来源
+                #（供给断流=后续段未合成，队列/在途均无同组段可扫描）
+                _ctx_rl = ctx.get("reply_link")
+                if _ctx_rl:
+                    _rls.add(str(_ctx_rl))
+                _rls |= {str(e.get("reply_link"))
+                         for e in list(self.voice_tmp_path_queue) + list(self.message_queue)
+                         if isinstance(e, dict) and e.get("reply_link")
+                         and isinstance(e.get("split_group"), dict)
+                         and str((e.get("split_group") or {}).get("id")) == gid}
+                for _rl in _rls:
+                    try:
+                        self.abandon_reply_link(_rl)
+                    except Exception:
+                        pass
+                if _rls:
+                    logger.info(
+                        f"[group-atomic] 组供给超时收口：gid={gid} 同组链已 "
+                        f"abandon（{len(_rls)} 条，迟到段走 H1 拦截不乱序）")
+            except Exception:
+                pass
             try:
                 from utils.obs_stats import record_drop
                 record_drop("group_supply_timeout")
@@ -579,11 +671,26 @@ class PlaybackMixin:
         try:
             now0 = time.monotonic()
             with QueueMixin._reply_gate_lock:
-                has_supply = any(
-                    now0 - ts <= self._REPLY_GROUP_INFLIGHT_WINDOW_S
-                    for ts in QueueMixin._reply_gate_active.values())
+                _active_links = [str(k) for k, ts in QueueMixin._reply_gate_active.items()
+                                 if now0 - ts <= self._REPLY_GROUP_INFLIGHT_WINDOW_S]
         except Exception:
-            pass
+            _active_links = []
+        if _active_links:
+            # R-1b（2026-12-01 用户实测根修，log12-1）：活跃组必须仍有未出队
+            # 段（两队列可见同 link 段）才算供给在飞——组段全部消费完=收口，
+            # 不再靠 S1 窗口时间戳的收口后空窗误判「上游持续在途」→ 文案被
+            # 30s/段保险丝挤着走的实测根因（log12-1 09:25-09:27 三连超时：
+            # 答谢/欢迎组收口后文案隔 30-68s 才放行一段）。log12/13 原始
+            # 「组间空窗防穿插」语义由 LLM 在途登记（下方 _llm_supply_active）
+            # +组原子门/配对门继续承担；S1 窗口回归其满载保护本职。
+            try:
+                _q_links = {str(e.get("reply_link")) for e in self.voice_tmp_path_queue
+                            if isinstance(e, dict) and e.get("reply_link")}
+                _mq_links = {str(e.get("reply_link")) for e in list(self.message_queue)
+                             if isinstance(e, dict) and e.get("reply_link")}
+                has_supply = bool(set(_active_links) & (_q_links | _mq_links))
+            except Exception:
+                has_supply = True  # 快照异常保守维持旧判定（防穿插优先）
         if not has_supply and self._llm_supply_active():
             # LLM 在途供给登记（2026-11-27 二期）：合成取件后至回复入队前的
             # LLM 生成窗——S1 在飞窗口不可见的最后一段空窗（chatbox/voice 源
@@ -591,8 +698,20 @@ class PlaybackMixin:
             has_supply = True
         if not has_supply:
             self._copy_yield_t0 = None
+            # T2 门控收敛：供给清空=YIELD→NORMAL 转移（插队者消费完恢复文案）
+            try:
+                self._copy_state_machine().transition(
+                    "supply_clear", time.monotonic())
+            except Exception:
+                pass
             return None
         now = time.monotonic()
+        # T2 门控收敛：供给在飞=NORMAL/YIELD → YIELD 转移（幂等）
+        try:
+            self._copy_state_machine().transition(
+                "supply_inflight", now)
+        except Exception:
+            pass
         if getattr(self, "_copy_yield_t0", None) is None:
             self._copy_yield_t0 = now
         timeout = self._copy_yield_timeout_s()
@@ -601,6 +720,13 @@ class PlaybackMixin:
         # 保险丝：上游供给持续在途，防文案饿死——放行一段并复位计时
         _elapsed = now - self._copy_yield_t0
         self._copy_yield_t0 = None
+        # T2 保险丝收编：copy_yield 30s 超时放行=转移边 yield_timeout_release
+        # （YIELD→NORMAL，登记于状态子机转移表，不再是无名计时器）
+        try:
+            self._copy_state_machine().transition(
+                "yield_timeout_release", now)
+        except Exception:
+            pass
         try:
             from utils.obs_stats import record_drop
             record_drop("copy_yield_timeout")
@@ -663,6 +789,13 @@ class PlaybackMixin:
                 if not _has_new_song and not backing_alive:
                     # 伴奏播完且无新歌=垃圾时间结束 → 清锚回 IDLE
                     self._song_anchor = None
+                    # T2 门控收敛：锚清除=→NORMAL（歌毕文案续播；E12 解除
+                    # 事件单一来源——残留告警不抢锚生命周期）
+                    try:
+                        self._copy_state_machine().transition(
+                            "song_anchor_cleared", time.monotonic())
+                    except Exception:
+                        pass
                     # 2026-11-30 H6（病症①④残留孔）：清锚后本轮仍须过配对门
                     # ——见下 wrapping 分支同根因注释。
                     _rc = self._read_reply_gate_locked(queue)
@@ -698,8 +831,37 @@ class PlaybackMixin:
                             break
                     return queue.pop(_pop_i), 0.0, False
                 anchor["wrapping"] = False  # 新歌到来：回到唱歌时间机制
+                # T2 门控收敛：新歌重开=→FROZEN（新唱歌时间开始）
+                try:
+                    self._copy_state_machine().transition(
+                        "song_anchor_set", time.monotonic())
+                except Exception:
+                    pass
                 logger.info("[song] 垃圾时间结束（新点歌触发），进入新唱歌时间")
             now = time.monotonic()
+            # T2/E12 锚残留告警：FROZEN 持续超 600s（最长歌曲+余量）即伴奏
+            # 感知异常的强信号——打 warning+观测键（60s 冷却），不抢锚生命周期
+            # （解除仍由锚清除/垃圾时间事件驱动，单一状态所有者）。
+            try:
+                _csm = self._copy_state_machine()
+                if _csm.state.value == "song_frozen":
+                    _frozen_since = _csm.frozen_since
+                    if _frozen_since is None:
+                        _csm.transition("song_anchor_set", now)  # 补记基线
+                        _frozen_since = _csm.frozen_since
+                    if _csm.anchor_stuck_due(now):
+                        try:
+                            from utils.obs_stats import record_drop
+                            record_drop("song_anchor_stuck")
+                        except Exception:
+                            pass
+                        logger.warning(
+                            f"[copy-state] 唱歌冻结态持续超 "
+                            f"{now - _frozen_since:.0f}s：problem=song 锚存续"
+                            "异常（伴奏感知/清除事件未到）；fix=核查伴奏进程"
+                            "与锚清除路径（观测键 song_anchor_stuck）")
+            except Exception:
+                pass
             last_end = anchor.get("last_end") or 0.0
             # ②a 到期 song 段：间奏结束立刻切回人声（延后插播条目）。
             # 2026-11-25 用户裁决：连续跳过强制起播机制（原 _OVERDUE_SKIP_LIMIT
@@ -745,9 +907,16 @@ class PlaybackMixin:
                                    + self._song_timing("song_preroll_s"))
                 # 方案A（2026-11-25 问题2）：≥80 高优条目（点歌应答/答谢）借位
                 # 豁免窗口预算门——宁顺延人声起点（EDTalk 帧锁定等待+e13 兜底）
-                # 不把高优答谢积压到间奏
+                # 不把高优答谢积压到间奏。R-2（2026-12-01 用户实测反馈收窄）：
+                # 豁免加时长上限——超长高优（>borrow_exempt_max_s，如长回复）
+                # 顺延人声过久（实测「插播超长导致人声延迟」），回归预算门：
+                # 等下一合规窗口或让位，短音轨（应答/短答谢）保持豁免。
                 _p = self._entry_priority_of(head)
-                if not (_p is not None and _p >= _INTERLUDE_PRIORITY_BYPASS):
+                _bypass_ok = (_p is not None and _p >= _INTERLUDE_PRIORITY_BYPASS
+                              and self._borrow_exempt_max_s() > 0
+                              and self._entry_duration_s(head)
+                              <= self._borrow_exempt_max_s())
+                if not _bypass_ok:
                     if remaining < min_consume or window_total < min_consume:
                         # 硬性条件：剩余/窗口不足最小余量 → 不起音频（避免说
                         # 一半）——等到期推人声；队满则遗弃未插播普通条目
@@ -789,10 +958,15 @@ class PlaybackMixin:
                         continue  # 唱歌时间不插播文案（用户裁决）
                     # 方案A（2026-11-25 问题2）：≥80 高优音频豁免窗口预算门
                     # （前奏期间答谢不再被「时长>剩余」挤到间奏；人声顺延由
-                    # EDTalk 帧锁定等待+e13 失步声明兜底）
+                    # EDTalk 帧锁定等待+e13 失步声明兜底）。R-2（2026-12-01
+                    # 用户实测反馈收窄）：豁免加时长上限（borrow_exempt_max_s
+                    # 默认 10s）——超长高优顺延人声过久，回归预算门。
                     _p = self._entry_priority_of(entry)
                     _bypass = (_gated and _p is not None
-                               and _p >= _INTERLUDE_PRIORITY_BYPASS)
+                               and _p >= _INTERLUDE_PRIORITY_BYPASS
+                               and self._borrow_exempt_max_s() > 0
+                               and self._entry_duration_s(entry)
+                               <= self._borrow_exempt_max_s())
                     if _gated and not _bypass:
                         if (remaining < _min_consume
                                 or window_end - (
@@ -834,9 +1008,15 @@ class PlaybackMixin:
                     # 锚存续期间文案一律留队，歌毕锚清后续消费）
                 dur = self._entry_duration_s(entry)
                 min_consume = self._interlude_min_consume_s_locked()
-                # 方案A（2026-11-25 问题2）：≥80 高优借位豁免最小余量门
+                # 方案A（2026-11-25 问题2）：≥80 高优借位豁免最小余量门。
+                # R-2（2026-12-01 用户实测反馈收窄）：豁免加时长上限——
+                # 超长高优顺延人声过久（实测「插播超长导致人声延迟」），
+                # 回归预算门。
                 _p = self._entry_priority_of(entry)
-                if not (_p is not None and _p >= _INTERLUDE_PRIORITY_BYPASS):
+                _bypass_ok = (_p is not None and _p >= _INTERLUDE_PRIORITY_BYPASS
+                              and self._borrow_exempt_max_s() > 0
+                              and dur <= self._borrow_exempt_max_s())
+                if not _bypass_ok:
                     # B 校准（2026-11-27）：借位受理含在飞剩余播放时滞+preroll
                     _inflight_delay = (self._inflight_remaining_s()
                                        + self._song_timing("song_preroll_s"))
@@ -1692,6 +1872,13 @@ class PlaybackMixin:
                 _choreo_guard.set_song_alive_provider(self.song_hold_alive)
             except Exception:
                 pass
+            # R-3（2026-12-01 用户实测二案例根修）：注册文案消费管线活跃查询
+            # provider——主线循环保险丝到期时询问「文案任务是否仍活跃」，活跃
+            # =让位等待而非链路死亡，续期循环不离场。
+            try:
+                _choreo_guard.set_copy_pipeline_alive_provider(self.copy_pipeline_alive)
+            except Exception:
+                pass
         def _safe_in_mute_window():
             # P2-9（2026-11-29 健全审查批次）：编排守卫查询异常不外泄——本段
             # 位于伴奏门创建之后、push finally 放行之前，查询异常外泄会跳过
@@ -1776,6 +1963,12 @@ class PlaybackMixin:
                 self._song_anchor = {"t0": _t0, "last_end": 0.0,
                                      "name": str(data_json.get("content") or ""),
                                      "dir": str(_seg_meta.get("seg_dir") or "")}
+                # T2 门控收敛：song 锚建立=→FROZEN（唱歌冻结开始）
+                try:
+                    self._copy_state_machine().transition(
+                        "song_anchor_set", time.monotonic())
+                except Exception:
+                    pass
             else:
                 self._song_anchor = {"t0": None, "last_end": 0.0,
                                      "name": str(data_json.get("content") or ""),
@@ -1880,6 +2073,12 @@ class PlaybackMixin:
                                      "name": str(data_json.get("content") or ""),
                                      "dir": str(_seg_meta.get("seg_dir") or "")}
                 _anchor = self._song_anchor
+                # T2 门控收敛：防御建锚同=→FROZEN
+                try:
+                    self._copy_state_machine().transition(
+                        "song_anchor_set", time.monotonic())
+                except Exception:
+                    pass
                 logger.warning(
                     f"[song] 首段缺失防御：seq={_seg_meta.get('seq')} 受理时无锚，"
                     f"反推时间轴零点 t0=受理−start_s（伴奏轨可能随 seq0 丢失）")
@@ -1896,6 +2095,13 @@ class PlaybackMixin:
                         _pushed_at + self._song_timing("song_preroll_s") + _seg_dur)
                 if int(_seg_meta.get("seq", 0)) == int(_seg_meta.get("total", 0)) - 1:
                     _anchor["wrapping"] = True  # 垃圾时间（R4：替代清锚）
+                    # T2 门控收敛：垃圾时间开始=→NORMAL（伴奏未完不属于唱歌
+                    # 时间，文案恢复消费——差距#3「wrapping 语义」状态化）
+                    try:
+                        self._copy_state_machine().transition(
+                            "garbage_time_start", time.monotonic())
+                    except Exception:
+                        pass
             # 段推送诊断（2026-11-10 R4b 实测排障）：每段受理即打点——
             # seq/段在歌曲时间轴位置/时长，服务端无受理时对齐主进程侧
             logger.info(
@@ -2030,6 +2236,14 @@ class PlaybackMixin:
                     # =普通条目深度下降，唤醒门控中的合成线程（同一回执点覆盖
                     # 常规 pop/song 借位/念白门放行所有返回路径）
                     self.notify_synth_gate()
+
+                    # 消费出队间隔证据（2026-11-30 义务 8 测量缝）：阻塞/静默
+                    # 上限的行为守卫读此环形记录，不裸断言 wall-clock
+                    try:
+                        from utils.obs_stats import record_consume_interval
+                        record_consume_interval(time.monotonic())
+                    except Exception:
+                        pass
 
                     # 精简日志（2026-10-28）：整包 dict 倾倒退役——只留 type+content
                     # 摘要（完整字段可按需在合成/路由链路排查时临时加回）

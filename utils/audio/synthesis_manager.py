@@ -349,9 +349,10 @@ class SynthesisMixin:
             # 无 split_group 不触发）——组段在两队列满载路径不丢不驱逐。
             # 登记在抢到槽位之后：等待中的编组不产生任何供给信号。
             self._mark_split_group_active(_group_id)
-            # 内联在产登记：组原子门供给判定信号（见方法 docstring 死锁根修）
+            # 内联在产登记：组原子门供给判定信号（见方法 docstring 死锁根修）；
+            # T3 面板：dict 值=登记时刻（在产时长显示，in 判定与 set 兼容）
             _gid_registered = _group_id
-            QueueMixin._inline_groups_inflight.add(_group_id)
+            QueueMixin._inline_groups_inflight[_group_id] = time.monotonic()
             # 对账指标（2026-11-28 审查验证批次）：expected=有效段（排除空
             # 符号段，与入队口径一致），produced=实际合成入队段数，缺口按
             # 原因归因——症状③「播放不完整」的量化基础
@@ -382,9 +383,14 @@ class SynthesisMixin:
                         _resume = 2
                     if _resume <= 0:
                         _resume = _vmax - 1  # 禁用压力背压：无滞回旧行为
-                    if len(self.voice_tmp_path_queue) >= _vmax:
+                    # T2c（2026-11-30 差距#5 根修）：滞回判定改分账口径单源
+                    # normal_queue_len——唱歌期 song 切片段/文案分段撑高总长度
+                    # 会让正在产段的编组误判满载停产、空转 60s 保险丝；分账
+                    # 口径与满载判定/门控深度同源（E11 三处口径统一）。
+                    from utils.audio.queue_manager import normal_queue_len as _nql
+                    if _nql(self.voice_tmp_path_queue) >= _vmax:
                         _hard_wait = 0.0
-                        while len(self.voice_tmp_path_queue) > _resume and _hard_wait < 60.0:
+                        while _nql(self.voice_tmp_path_queue) > _resume and _hard_wait < 60.0:
                             await asyncio.sleep(0.3)
                             _hard_wait += 0.3
                         if _hard_wait >= 60.0:
@@ -475,7 +481,7 @@ class SynthesisMixin:
                         0, QueueMixin._inline_produce_waiters - 1)
                 _waiter_registered = False
             if _gid_registered is not None:
-                QueueMixin._inline_groups_inflight.discard(_gid_registered)
+                QueueMixin._inline_groups_inflight.pop(_gid_registered, None)
             # P1-2 心跳清理：编组收口移除心跳（防 _inline_produce_beat 无限增长）
             QueueMixin._inline_produce_beat.pop(_group_id, None)
             # 释放产段槽位（先清内联在产登记再放槽——消费端供给信号先收敛，

@@ -17,6 +17,39 @@ queue_manager。
 
 from __future__ import annotations
 
+# ---------------------------------------------------------------------------
+# 类型策略表（2026-11-30 队列规格对齐批次·义务：权重序与类型策略分层，
+# CEO voice 发现 6/8 + Eng A2/S2 表驱动收编）。
+#
+# 「类型策略」= 该类型在队列域的行为标志，与 filter.priority_mapping（权重
+# 序配置，用户可调）分立为两个显式结构——新类型接入只加表行不加 if 特判。
+# 首版为代码内静态常量（Eng S2 裁决）；若后续开放配置，仿
+# playback_manager._SONG_TIMING_SPECS 范围校验+回退默认+60s 冷却告警。
+#
+# 字段语义（计数域=message_queue 同型编组 + _inline_groups_inflight 同型
+# 并集——编组占位内联化后在产编组不在任何队列，仅数队列会双计/漏计）：
+#   replace_exempt   恒定同类型替换豁免（点歌=设计明确豁免保持队列；文案=
+#                    特殊队列语义；key_mapping=按键域）——queue_manager.
+#                    _replace_exempt_entry 读此标志
+#   song_slice       背景流切片（song 切片段/文案分段）分账豁免标记族，
+#                    满载/门控/让位三处经 _is_bg_slice_entry 单源判定
+#   preemptible      消费中允许段边界插队（文案=唯一 True——规格关键点三）
+#
+# 未登记类型 = 全 False 默认（普通消息语义：参与替换、占容量、不可插队）。
+# ---------------------------------------------------------------------------
+TYPE_POLICIES = {
+    "song":              {"replace_exempt": True,  "song_slice": True,  "preemptible": False},
+    "trends_copywriting": {"replace_exempt": True, "song_slice": True,  "preemptible": True},
+    "key_mapping":       {"replace_exempt": True,  "song_slice": False, "preemptible": False},
+}
+
+
+def type_policy(type_name):
+    """类型策略读侧（未登记类型返回全 False 默认 dict——不抛，热路径安全）。"""
+    return TYPE_POLICIES.get(type_name,
+                             {"replace_exempt": False, "song_slice": False,
+                              "preemptible": False})
+
 
 def entry_priority(item, priority_mapping):
     """条目有效权重：priority_override 优先于类型映射表；不可得返回 None。

@@ -404,6 +404,11 @@ class ChoreoEngine:
         # 注入）。None=未注册（测试/降级）→ 收尾防线静默跳过，既有语义零变化。
         # 引擎保持纯状态机（无 IO）——查询本体在音频侧（F-B 单点持有者同源）。
         self.song_alive_provider: Optional[Callable[[], Optional[dict]]] = None
+        # R-3（2026-12-01 用户实测二案例根修）：文案消费管线活跃查询 provider
+        # （PlaybackMixin.copy_pipeline_alive 经 facade set_copy_pipeline_alive_
+        # provider 注入）——主线循环 loop_deadline 保险丝到期时询问「文案任务
+        # 是否仍活跃」，活跃=让位等待而非链路死亡，续期循环不离场。
+        self.copy_pipeline_alive_provider: Optional[Callable[[], bool]] = None
         # C1（2026-11-27 挂起锚双栈批次，P0-2 根治）：挂起锚按 kind 分离双槽
         # ——resident 锚（文案挂起：让位/RC2 登记，恢复=切回文案画面）与
         # song 锚（点歌挂起：d9/e4 防御域）独立占用、互不覆写。旧单槽的
@@ -1898,6 +1903,21 @@ class ChoreoEngine:
         if (susp is not None and susp.get("kind") == "resident"
                 and susp.get("copy") and not susp.get("copy_done")
                 and qtype == "trends_copywriting"):
+            # R-1a（2026-12-01 用户实测根修，T2b 缺口补齐）：挂起锚 deadline
+            # 接文案回执续期——打断者（歌毕答谢/欢迎等）播放期间不进恢复判定，
+            # T2b 的恢复判定处延长没机会执行；resident 锚 deadline（F-B 刷新
+            # =歌曲结束+grace）在长打断者播放中过点 → 恢复判定走「挂起已结束
+            # 回默认」→ 文案画面提前消失+段滞留队列（实测「画面提前结束+还
+            # 处于冻结状态」）。回执推进=文案消费链存活的实质证明（与主线
+            # loop_deadline 续期 L1918 同语义）；回执停止（链路死亡）后
+            # step_timeout 到期照常过点收尾，防永挂起语义保持。
+            try:
+                _grace = float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
+                _new_dl = now + _grace
+                if _new_dl > float(susp.get("deadline") or 0.0):
+                    susp["deadline"] = _new_dl
+            except Exception:
+                pass
             rc = _completion_key(susp["copy"])
             cc = _completion_key(content)
             if (rc and cc and _copy_content_matched(rc, cc)
@@ -1997,6 +2017,19 @@ class ChoreoEngine:
             )
         return self._complete_step(now, timeout_degrade=timeout_degrade)
 
+    def _copy_pipeline_alive(self) -> bool:
+        """R-3（2026-12-01 用户实测二案例根修）文案消费管线活跃判定（引擎
+        层——主线循环保险丝续期数据源，形态同 _audio_song_alive 防御）：
+        provider 未注册/异常 → False（保险丝语义保底——管线不可知时按死亡
+        收尾，不永循环）。"""
+        _p = self.copy_pipeline_alive_provider
+        if _p is None:
+            return False
+        try:
+            return bool(_p())
+        except Exception:
+            return False
+
     def _complete_step(self, now: float, timeout_degrade: bool) -> List:
         """步完成推进：下一步 / 重排 / 回默认（条件1 + WP-9 重排 + D-4）。"""
         commands: List = []
@@ -2033,27 +2066,48 @@ class ChoreoEngine:
             # 308 万轮直至进程崩溃）；只有切换被接受且正常完成的 main 才循环。
             if (seq.get("resident") and not seq.get("copy_done")
                     and seq.get("step_accepted")
-                    and now < float(seq.get("loop_deadline") or 0.0)
                     and step.get("audio_mode") == "none"):
-                seq["loop_i"] = int(seq.get("loop_i") or 0) + 1
-                self.metrics["loop_rounds"] += 1  # A3 遥测
-                seq["inflight"] = None
-                # 2026-11-24 pingpong 批次：循环轮不再重发切段指令——主线切段
-                # 已带 loop_mode=pingpong（服务端帧级正放↔倒放无缝往返），每轮
-                # 重切段会重置为正放首帧（硬切回归）。改为仅延长 deadline：
-                # 步骤完成谓词=audio_mode none 计时，延 deadline 即续存，服务端
-                # 原段无缝往返直至 copy_done/保险丝到期/exit 切段到达。
-                # step_accepted 保持 True（无新切段，无回执等待）。
-                _loop_dur = float(step.get("duration_s") or 0.0)
-                if _loop_dur <= 0:
-                    _loop_dur = float(getattr(self.cfg, "step_timeout_s", 30.0))
-                seq["current_deadline"] = now + _loop_dur
-                commands.append(LogCmd(
-                    "info", f"[编排] resident 主线循环第 {seq['loop_i']} 轮"
-                            f"（{seq['rule_id']}，文案音频未消费完，deadline 延长"
-                            f"+{_loop_dur:.1f}s——服务端 pingpong 无缝往返，"
-                            "Gap B 2026-11-24 pingpong 批次）"))
-                return commands
+                # R-3（2026-12-01 用户实测二案例根修）：loop_deadline 保险丝
+                # 语义=「回执停止=链路死亡」——在让位等待场景失效（log1.txt
+                # 第二案例：文案消费让位给直播消息链 60s 无回执→保险丝到期
+                # exit→画面提前退出+文案未消费完；第一案例消费连续故正常 B1
+                # 终结）。到期时若文案消费管线仍活跃（两队列有文案段/内联
+                # 编组在产=让位等待）→ 续期循环不离场；管线真死（无段无在产）
+                # → 保险丝照常收尾，防永循环语义保持。
+                _dl_ok = now < float(seq.get("loop_deadline") or 0.0)
+                if not _dl_ok and not self._copy_pipeline_alive():
+                    pass  # 保险丝到期且管线死亡 → 落下方正常推进离场
+                else:
+                    if not _dl_ok:
+                        # 管线活跃续期：保险丝延一个 step_timeout（回执恢复
+                        # 后由 L1918 续期链接管）
+                        seq["loop_deadline"] = now + float(
+                            getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
+                        commands.append(LogCmd(
+                            "info", f"[编排] resident 主线循环保险丝续期"
+                                    f"（{seq['rule_id']}，文案消费管线活跃"
+                                    "=让位等待而非死亡，R-3）"))
+                    seq["loop_i"] = int(seq.get("loop_i") or 0) + 1
+                    self.metrics["loop_rounds"] += 1  # A3 遥测
+                    seq["inflight"] = None
+                    # 2026-11-24 pingpong 批次：循环轮不再重发切段指令——主线切段
+                    # 已带 loop_mode=pingpong（服务端帧级正放↔倒放无缝往返），每轮
+                    # 重切段会重置为正放首帧（硬切回归）。改为仅延长 deadline：
+                    # 步骤完成谓词=audio_mode none 计时，延 deadline 即续存，服务端
+                    # 原段无缝往返直至 copy_done/保险丝到期/exit 切段到达。
+                    # step_accepted 保持 True（无新切段，无回执等待）。
+                    _loop_dur = float(step.get("duration_s") or 0.0)
+                    if _loop_dur <= 0:
+                        _loop_dur = float(getattr(self.cfg, "step_timeout_s", 30.0))
+                    seq["current_deadline"] = now + _loop_dur
+                    commands.append(LogCmd(
+                        "info", f"[编排] resident 主线循环第 {seq['loop_i']} 轮"
+                                f"（{seq['rule_id']}，文案音频未消费完，deadline 延长"
+                                f"+{_loop_dur:.1f}s——服务端 pingpong 无缝往返，"
+                                "Gap B 2026-11-24 pingpong 批次）"))
+                    return commands
+                # 到期且管线死亡：pass 掉出外层 if → 走 main_done=True 正常
+                # 推进离场（保险丝收尾语义保持）
             seq["main_done"] = True
         seq["idx"] += 1
         seq["inflight"] = None
@@ -2107,6 +2161,33 @@ class ChoreoEngine:
             self._clear_suspend_kind(susp.get("kind") or "song")
             susp_rule = self.cfg.rule_by_id(susp.get("rule_id"))
             susp_deadline = susp.get("deadline")
+            # T2b（2026-11-30 差距#7 根修，Eng H2 接线方向）：resident 挂起
+            # deadline 接文案消费回执单调延长——原 step_timeout 固定保险丝与
+            # 文案音频实际播完解耦，打断者长播+文案持续推进时画面提前回默认
+            # （病症「动态文案画面提前结束」）。接线=轮询
+            # QueueMixin._consumed_mono_by_type["trends_copywriting"] 单源
+            # （零新增跨域回调，复用既有分类型回执），相对锚推进即延长，
+            # 延长只进不退；song 锚冻结期无新回执→deadline 不推进=计时冻结
+            # 自然成立（Eng E3），歌曲期由 on_song_started F-B 刷新覆盖。
+            if (susp.get("kind") == "resident" and susp_rule is not None):
+                try:
+                    from utils.audio.queue_manager import QueueMixin as _QM
+                    _last = float(_QM._consumed_mono_by_type.get(
+                        "trends_copywriting", 0.0) or 0.0)
+                    _anchor = float(susp.get("consumed_anchor") or 0.0)
+                    if _last > _anchor:
+                        susp["consumed_anchor"] = _last
+                        _grace = float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
+                        _new_dl = max(susp_deadline or 0.0, now + _grace)
+                        if _new_dl > (susp_deadline or 0.0):
+                            susp["deadline"] = _new_dl
+                            susp_deadline = _new_dl
+                            commands.append(LogCmd(
+                                "info", f"[编排] resident 挂起 deadline 接文案"
+                                        f"回执延长至 +{_new_dl - now:.0f}s"
+                                        f"（T2b 回执驱动，{susp['rule_id']}）"))
+                except Exception:
+                    pass
             # ⑦-B（2026-11-17 动作编排审查批次）：resident 文案在挂起期间已消费
             # 完成（trends_copywriting 完成回执登记 copy_done）——切回后无内容
             # 可播，hold 一闪即回=闪帧；直接回默认轮播（跳过恢复 hold）。
@@ -2513,6 +2594,15 @@ class ActionChoreographer:
         自愈；provider 异常由引擎侧规整兜底（静默跳过）。"""
         try:
             self.engine.song_alive_provider = provider
+        except Exception:
+            pass
+
+    def set_copy_pipeline_alive_provider(self, provider) -> None:
+        """R-3（2026-12-01 用户实测二案例根修）：注册文案消费管线活跃查询
+        （PlaybackMixin.copy_pipeline_alive 注入，provider 模式同上）。幂等
+        覆盖；provider 异常由引擎侧规整兜底。"""
+        try:
+            self.engine.copy_pipeline_alive_provider = provider
         except Exception:
             pass
 

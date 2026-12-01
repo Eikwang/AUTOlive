@@ -170,7 +170,78 @@ class QueueMixin:
             info["obs"] = _obs_snapshot()
         except Exception:
             pass
+        # T3 队列观测面板数据源（2026-11-30 义务 3+Eng E4 第三显示面）：两队列
+        # 实时内容（文本截断 [:80] 沿 report_consumed 先例）+内联在产编组登记
+        # 面（「队列全空却无声音」误报的消除面）+状态子机两态+参数生效值。
+        try:
+            info["queue_observation"] = self._queue_observation_snapshot()
+        except Exception:
+            pass
         return info
+
+    def _queue_observation_snapshot(self):
+        """队列观测面板快照（T3，义务 3/Eng E4）。只读锁外快照（[:] 惯例），
+        任意线程可调（webui 轮询）；观测失败不外抛（try 由调用方兜底）。"""
+        now = time.monotonic()
+        from utils.audio.queue_manager import normal_queue_len
+        msg = list(self.message_queue)
+        voice = list(self.voice_tmp_path_queue)
+        holder = getattr(self, "_copy_state_holder", None)
+        state_val = holder.state.value if holder is not None else "normal"
+        frozen_since = getattr(holder, "frozen_since", None) if holder else None
+        yield_since = getattr(holder, "yield_since", None) if holder else None
+        # 内联在产编组（Eng E4 第三显示面：gid 内嵌类型 type_time_ns，在产
+        # 时长=now-登记时刻——队列全空但编组在产=观测面不再误报静默）
+        inflight = []
+        try:
+            for gid, since in list(QueueMixin._inline_groups_inflight.items()):
+                inflight.append({
+                    "gid": str(gid),
+                    "type": str(gid).rsplit("_", 1)[0] if "_" in str(gid) else "",
+                    "producing_s": round(now - float(since), 1) if since else None,
+                })
+        except Exception:
+            pass
+        return {
+            "copy_special_state": state_val,
+            "frozen_since_s": (round(now - frozen_since, 1) if frozen_since else None),
+            "yield_since_s": (round(now - yield_since, 1) if yield_since else None),
+            "message_queue": {
+                "normal_len": normal_queue_len(msg),
+                "total_len": len(msg),
+                "items": [{"type": str(e.get("type", "")),
+                           "content": str(e.get("content", ""))[:80],
+                           "link": str(e.get("reply_link") or "")[:20]}
+                          for e in msg if isinstance(e, dict)][:20],
+            },
+            "voice_queue": {
+                "normal_len": normal_queue_len(voice),
+                "total_len": len(voice),
+                "items": [{"type": str(e.get("type", "")),
+                           "content": str(e.get("content", ""))[:80],
+                           "frozen": state_val == "song_frozen"
+                                     and e.get("type") == "trends_copywriting"}
+                          for e in voice if isinstance(e, dict)][:20],
+            },
+            "inflight_groups": inflight,
+            "params": {
+                "audio_player_queue_max": self._cfg_val("audio_player", "queue_max"),
+                "message_queue_max_len": self._cfg_val("filter", "message_queue_max_len"),
+                "voice_tmp_path_queue_max_len": self._cfg_val("filter", "voice_tmp_path_queue_max_len"),
+                "synth_gate_depth": self._cfg_val("play_audio", "synth_gate_depth"),
+                "synth_gate_budget_s": self._cfg_val("play_audio", "synth_gate_budget_s"),
+                "voice_tmp_path_queue_min_start_play": self._cfg_val("filter", "voice_tmp_path_queue_min_start_play"),
+                "trends_play_interval": self._cfg_val("trends_copywriting", "play_interval"),
+                "message_queue_replace_same_priority": self._cfg_val("filter", "message_queue_replace_same_priority"),
+            },
+        }
+
+    def _cfg_val(self, section, key):
+        """参数生效值读取（T3 面板；None=未配置走源码默认，面板明示）。"""
+        try:
+            return self.config.get(section, key)
+        except Exception:
+            return None
 
     # ------------------------------------------------------------------
     # G2（2026-10-28 消费回传批次）：音频条目消费完成回执（Sort 侧显式 API——
@@ -232,7 +303,7 @@ class QueueMixin:
     # 扫描对内联编组永远落空；「S2 活跃」单独为真时可能是孤儿组（log14
     # 实测 60s 静默），本集合=组段确实正在产出的硬信号（与 _synth_inflight
     # 同模式：GIL 原子操作，无锁）。由 synthesis_manager 侧读写。
-    _inline_groups_inflight = set()
+    _inline_groups_inflight = {}  # gid -> monotonic 在产登记时刻（T3 面板显示在产时长；in 判定与 set 兼容）
     # 编组产段槽位（2026-11-28 审查验证批次·串行化方案）：同一时刻只允许
     # 一个编组在产段——双 worker 跨类型编组并发产段会让 voice 队列里两编
     # 组段交错，消费端两态组原子门在 voice 满且无本组段时放行其它条目（防
@@ -868,11 +939,16 @@ class QueueMixin:
         budget = self._synth_gate_budget_s()
         if budget > 0:
             backlog_s = sum(self._entry_play_seconds(e) for e in entries)
-            return 0.0 if backlog_s < budget else QueueMixin._SYNTH_GATE_POLL_S
+            # uc1a（2026-11-30 终门裁决）：压力口径=<=（用户示例「剩 2 个=达到
+            # 设定值，再继续处理」）——积压 ≤ 预算即放行，与条数模式对称。
+            return 0.0 if backlog_s <= budget else QueueMixin._SYNTH_GATE_POLL_S
         limit = self._synth_gate_depth_limit()
         if limit <= 0:
             return 0.0
-        return 0.0 if len(entries) < limit else QueueMixin._SYNTH_GATE_POLL_S
+        # uc1a（2026-11-30 终门裁决）：条数模式口径=<=——待播放普通条目数
+        # ≤ 压力设定值即继续处理（用户示例「剩 2 个=达到设定值，再继续处理」
+        # 优先于规则文本「小于此值」字面）。
+        return 0.0 if len(entries) <= limit else QueueMixin._SYNTH_GATE_POLL_S
 
     def synth_gate_sleep(self, wait_s):
         """门控等待：消费出队回执（notify_synth_gate）提前唤醒；超时轮询兜底
@@ -1150,13 +1226,20 @@ class QueueMixin:
     _REPLACE_EXEMPT_TYPES = ("song", "trends_copywriting", "key_mapping")
 
     def _replace_exempt_entry(self, entry) -> bool:
-        """替换豁免判定：点歌（设计明确豁免——触发点歌的消息保持在队列）、
-        动态文案（闲时编组，特殊队列语义）、编排音轨（choreo 插队保真）、
-        非 dict 防御。"""
+        """替换豁免判定：读 audio_priority.TYPE_POLICIES 类型策略表
+        （2026-11-30 义务：类型策略表驱动单源——点歌=设计明确豁免（触发点歌
+        的消息保持在队列）、动态文案=特殊队列语义、key_mapping=按键域）；
+        编排插队音轨（priority_override/choreo_step_id）保真插队语义独立
+        豁免；非 dict 防御。"""
         if not isinstance(entry, dict):
             return True
-        if entry.get("type") in self._REPLACE_EXEMPT_TYPES:
-            return True
+        try:
+            from utils.audio.audio_priority import type_policy
+            if type_policy(entry.get("type")).get("replace_exempt"):
+                return True
+        except Exception:
+            if entry.get("type") in self._REPLACE_EXEMPT_TYPES:
+                return True  # 表读取异常回退既有常量（防御保真）
         if entry.get("priority_override") is not None or entry.get("choreo_step_id"):
             return True  # 编排插队音轨：保真插队语义，不参与替换
         return False

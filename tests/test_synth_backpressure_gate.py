@@ -117,10 +117,14 @@ def test_exempt_non_dict_defensive():
 # ------------------------------------------------- 门控判定
 
 def test_gate_closed_at_depth_limit():
-    """深度达门限（2）→ 门控等待（等待消费出队回执）。"""
+    """uc1a 终门裁决（2026-11-30 用户 rec 批准）：压力口径=<=——条目数
+    == 门限(2) 时放行（用户示例「剩 2 个=达到设定值，再继续处理」），
+    超过门限(3) 才门控等待。（旧口径 <：== 门限即等待——反向改写。）"""
     q = _GateFixture(_Cfg(gate_depth=2))
     q.voice_tmp_path_queue = _normal(2)
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # == 门限放行（<=）
+    q.voice_tmp_path_queue = _normal(3)
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # > 门限门控
 
 
 def test_gate_open_below_limit():
@@ -212,11 +216,14 @@ def test_gate_excludes_copy_segments_budget_mode():
 
 
 def test_gate_still_counts_normal_with_copy_present():
-    """文案段排除但普通条目仍计数：门控对普通积压的原语义保持。"""
+    """文案段排除但普通条目仍计数：门控对普通积压的原语义保持（口径随
+    uc1a 终门裁决改 <=——2 条==门限放行、3 条门控）。"""
     q = _GateFixture(_Cfg(gate_depth=2))
     q.voice_tmp_path_queue = [_copy_seg(0), {"type": "comment"},
                               {"type": "comment"}]
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 普通条目 2 条达门限
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 普通 2 条==门限放行
+    q.voice_tmp_path_queue.append({"type": "comment"})
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 普通 3 条>门限门控
 
 
 def test_gate_disabled_when_depth_zero():
@@ -227,20 +234,24 @@ def test_gate_disabled_when_depth_zero():
 
 
 def test_gate_default_when_config_missing():
-    """配置缺省 → 默认门限 2（当前生产 config 显式 2，此处守卫缺省语义）。"""
+    """配置缺省 → 默认门限 2（当前生产 config 显式 2，此处守卫缺省语义；
+    口径随 uc1a 终门裁决改 <=——== 门限放行、> 门限门控）。"""
     q = _GateFixture(_Cfg(gate_depth=None))
     q.voice_tmp_path_queue = _normal(2)
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # == 门限放行
+    q.voice_tmp_path_queue = _normal(3)
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # > 门限门控
 
 
 def test_min_start_play_interlock():
     """首播阈值可达性防御：min_start_play=4 > 门限 2 → 有效门限取 4（否则
-    高压下待合成队列永不清空 → E2 flush 不触发 → 永不开播）。"""
+    高压下待合成队列永不清空 → E2 flush 不触发 → 永不开播）。口径随 uc1a
+    终门裁决改 <=：条目数 ≤ 有效门限放行、> 有效门限门控。"""
     q = _GateFixture(_Cfg(gate_depth=2, min_start=4))
-    q.voice_tmp_path_queue = _normal(3)
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 3 < 有效门限 4
     q.voice_tmp_path_queue = _normal(4)
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 4 ≤ 有效门限 4 放行
+    q.voice_tmp_path_queue = _normal(5)
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 5 > 4 门控
 
 
 # ------------------------------------------------- 消费回执唤醒

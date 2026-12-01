@@ -38,6 +38,8 @@ _latency_samples = deque(maxlen=_LATENCY_WINDOW_MAX)   # 秒（float）
 _tts_samples = deque(maxlen=_TTS_WINDOW_MAX)           # {"s": 耗时秒, "ok": bool}
 _choreo_mute_events = deque(maxlen=50)                 # {"waited_s": ...}（超 60s 打点事件）
 _lip_switch_events: list = []  # X4：lip 联动切换事件（环形 50）
+_consume_intervals = deque(maxlen=64)                  # 消费出队间隔（义务 8 测量缝）
+_consume_last_mono = None                              # 上次成功出队时刻（monotonic）
 _started_at = time.time()
 
 
@@ -183,6 +185,23 @@ def record_lock_wait(bucket: str, seconds: float):
         pass
 
 
+def record_consume_interval(now_mono: float):
+    """消费出队间隔样本（2026-11-30 队列规格对齐批次·义务 8 测量缝）：消费
+    循环每次成功出队调用，间隔=上条出队至本条出队的真实阻塞时长环形窗——
+    阻塞/静默上限的行为守卫断言读此证据（构造受控阻塞后断言记录值），不裸
+    断言 wall-clock（防 CI 慢机 flaky）。观测失败不外抛。"""
+    global _consume_last_mono
+    try:
+        with _lock:
+            if _consume_last_mono is not None:
+                iv = float(now_mono) - _consume_last_mono
+                if iv >= 0:
+                    _consume_intervals.append(round(iv, 3))
+            _consume_last_mono = float(now_mono)
+    except Exception:
+        pass
+
+
 def _pctl(samples, q: float):
     """环形窗样本分位数（样本不足返回 None）。"""
     if not samples:
@@ -204,6 +223,13 @@ def snapshot(include_gpu: bool = False) -> dict:
             mute = list(_choreo_mute_events)
             lock_wait = {b: dict(v) for b, v in _lock_wait_stats.items()}
             queue_depth = {b: dict(v) for b, v in _queue_depth_stats.items()}
+            ci = list(_consume_intervals)
+            consume_iv = {
+                "n": len(ci),
+                "p50": _pctl(ci, 0.50),
+                "p95": _pctl(ci, 0.95),
+                "max": (max(ci) if ci else None),
+            }
             split_total_max = _split_total_max
             split_account_summary = {k: (dict(v) if isinstance(v, dict) else v)
                                      for k, v in _split_account_summary.items()}
@@ -235,6 +261,7 @@ def snapshot(include_gpu: bool = False) -> dict:
                 "recent_missing": split_account_recent,
             },
             "queue_depth": queue_depth,
+            "consume_block_interval_s": consume_iv,
             "choreo_mute_over_60s": len(mute),
             "choreo_mute_last": (mute[-1] if mute else None),
             "lock_wait": lock_wait,
