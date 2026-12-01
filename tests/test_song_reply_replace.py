@@ -121,7 +121,11 @@ def test_voice_layer_replace_drops_older_reply_groups():
         _reply("rc-3"),
         _reply("rc-4"),  # 新回复段（add 路径已插入）
     ])
-    fx.mark_reply_group_active("rc-3")  # S1：消费中组受保护
+    fx.mark_reply_group_active("rc-3")  # S1 满载面快照（synth-pop 登记，语义保留）
+    # R-A 口径（2026-12-01 终门裁决）：唱歌窗口豁免改读消费侧活表——
+    # synth-pop 不再授予替换豁免（点孵化竞态根修），消费中组以
+    # reply_gate_track_popped 登记消费侧（回复段出队=consume_active 续期）。
+    fx.reply_gate_track_popped(_reply("rc-3"))
     fx._discard_stale_replies_for_song(_reply("rc-4"))
 
     kept = [(e["type"], e.get("reply_link")) for e in fx.voice_tmp_path_queue]
@@ -188,21 +192,34 @@ def test_message_queue_layer_replace_drops_older_replies():
     assert "rc-2" in QueueMixin._reply_gate_abandoned
 
 
-def test_message_queue_layer_replace_inactive_outside_song():
-    """非歌曲窗口：待合成层不顶替（常态积压语义不变）。"""
+def test_message_queue_layer_replace_global_caliber():
+    """2026-12-01 二轮实测反馈（全局消费侧口径，用户裁决推翻旧「非歌曲
+    窗口不顶替」）：非歌曲窗口同样顶替——繁忙弹幕流下 synth-pop 链不再
+    积压（弹幕1 播完进最新链）。消费侧登记（track_popped）链仍豁免。"""
     fx = _mq_fixture()
     fx._song_anchor = None
     fx.message_queue.extend([_reply("rc-1")])
     fx.data_priority_insert("等待合成消息", _reply("rc-2"))
-    assert [e["reply_link"] for e in fx.message_queue if e.get("reply_link")] == ["rc-1", "rc-2"]
+    links = [e["reply_link"] for e in fx.message_queue if e.get("reply_link")]
+    assert "rc-1" not in links and "rc-2" in links, \
+        f"全局口径：未消费链 rc-1 应被 rc-2 顶替，实际={links}"
+    # 消费侧登记链豁免
+    fx.message_queue.extend([_reply("rc-3")])
+    fx.reply_gate_track_popped(_reply("rc-3"))
+    fx.data_priority_insert("等待合成消息", _reply("rc-4"))
+    links2 = [e["reply_link"] for e in fx.message_queue if e.get("reply_link")]
+    assert "rc-3" in links2 and "rc-4" in links2, \
+        f"消费侧登记链应豁免，实际={links2}"
 
 
 def test_message_queue_layer_protected_group_exempt():
-    """S1 受保护组（消费中）：待合成层顶替同样豁免。"""
+    """S1 受保护组（消费中）：待合成层顶替同样豁免（R-A 口径：消费侧登记
+    ——synth-pop 不再授予替换豁免，消费侧 track_popped 登记为准）。"""
     fx = _mq_fixture()
     fx._song_anchor = {"t0": 1.0}
     fx.message_queue.extend([_reply("rc-1")])
-    fx.mark_reply_group_active("rc-1")
+    fx.mark_reply_group_active("rc-1")  # S1 满载面快照（语义保留）
+    fx.reply_gate_track_popped(_reply("rc-1"))  # R-A：消费侧登记（回复出队续期）
     fx.data_priority_insert("等待合成消息", _reply("rc-2"))
     links = [e["reply_link"] for e in fx.message_queue if e.get("reply_link")]
     assert "rc-1" in links and "rc-2" in links

@@ -1,3 +1,7 @@
+## Deferred Items from /autoplan (2026-12-01) — 唱歌窗口弹幕积压根修批次（main-autoplan-20261201-150905，终门 rec 批准，T1-T5 实施中）
+
+1. **~~song-window-voice-residue（F-4 边界）~~（已随三轮实测反馈根修闭环 2026-12-01）**（P3, S）— 被 `_purge_links_from_voice` 实施闭环（全局消费侧口径配套：恒定替换/message 层顶替被清 links 出锁后同步出队 voice 滞留段，观测桶 replace_voice_purge；锁外调用无嵌套）。
+
 ## Deferred Items from /autoplan (2026-11-30) — 队列机制规格对齐批次（main-autoplan-20261130-191409，终门 rec 批准，**T1-T7 已实施 2026-12-01，待实播验收**）
 
 1. **X6 调度内核状态机化全量重写**（P3, XL）— 本批 T2 先落地「文案特殊态状态子机」（可平移独立模块，状态枚举 NORMAL/YIELD/FROZEN 即状态机草案）；X6=把该子机推广到全部消息类型的调度内核。触发条件：本轮收敛后实播仍出新型时序病症，或新增消息类型需特殊态时评估。依赖：本批六病症闭环验收。

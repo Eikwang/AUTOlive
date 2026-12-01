@@ -288,6 +288,15 @@ class QueueMixin:
     _reply_gate_lock = threading.Lock()
     _REPLY_GATE_TTL_S = 120.0   # abandoned/pending 惰性清理上限
     _REPLY_GATE_ACTIVE_TTL_S = 300.0  # active 惰性清理上限（覆盖最长组消费周期）
+    # R-A（2026-12-01 唱歌窗口批次 T1，G1 根修）：消费侧「已开始」登记表
+    # ——link -> monotonic。与 _reply_gate_active（synth-pop 污染面：合成侧
+    # pop 即登记，唱歌期点孵化链据此永久免替换）的关键差异=**写入点仅在
+    # 消费出口**（reply_gate_track_popped 念白出队+回复段出队两分支，均续
+    # 期）——「唱歌期已开始」从此=「已开始播出/消费」而非「合成已取件」。
+    # 消费者=恒定替换与 song_reply_replace 两层的豁免判定（唱歌窗口门控下
+    # 读本表；非唱歌期保持旧口径行为不变）。清扫：_sweep_reply_gate_stale
+    # +abandon_reply_link 六表联动+TTL 兜底（E3：防 P2-6 无界增长回归）。
+    _reply_gate_consume_active = {}
     # LLM 在途供给登记（2026-11-27 二期·残留收口）：link -> monotonic
     # （生产端 LLM 调用前登记、回复入队/LLM 返回/放弃路径清除）——覆盖
     # 「念白/聊天消息已被合成取件、回复尚未入 message_queue」的 LLM 生成窗：
@@ -345,7 +354,12 @@ class QueueMixin:
         在途条目不受影响。"""
         for reg, ttl in (
                 (QueueMixin._reply_gate_pending, QueueMixin._REPLY_GATE_TTL_S),
-                (QueueMixin._reply_gate_abandoned, QueueMixin._REPLY_GATE_TTL_S)):
+                (QueueMixin._reply_gate_abandoned, QueueMixin._REPLY_GATE_TTL_S),
+                # R-A（2026-12-01 E3）：消费侧登记表纳入统一清扫（TTL=组活跃
+                # 上限 300s——覆盖最长回复链消费周期，间奏间隔下界约束见
+                # threshold_calibration 定标说明）
+                (QueueMixin._reply_gate_consume_active,
+                 QueueMixin._REPLY_GATE_ACTIVE_TTL_S)):
             for k in [k for k, ts in reg.items() if now - ts > ttl]:
                 del reg[k]
 
@@ -372,6 +386,10 @@ class QueueMixin:
                 # LLM 在途登记同步解除（2026-11-27 二期）：放弃路径若已 mark
                 #（LLM 前挂钩后的 return 分支），零遗漏清回收音面
                 QueueMixin._llm_inflight.pop(str(link), None)
+                # R-A（2026-12-01 E3）：消费侧登记表六表联动——abandon 后死链
+                # 不得再被消费侧豁免（R-B 保留判定读本表 TTL 内会误保留死链
+                # 滞留条目，与「禁读污染面」意图自相矛盾）
+                QueueMixin._reply_gate_consume_active.pop(str(link), None)
                 # 链槽位同步解除（2026-11-28 G1）：放弃=链完结，其它编组不再
                 # 被本链预留阻塞（无回复路径念白 pop 时已因 abandon 不登记）
                 QueueMixin._chain_slot.pop(str(link), None)
@@ -473,6 +491,11 @@ class QueueMixin:
             with QueueMixin._reply_gate_lock:
                 if link in QueueMixin._reply_gate_abandoned:
                     return  # 已放弃路径：不登记不解除
+                # R-A（2026-12-01 T1）：消费侧「已开始」登记——两分支均写入/
+                # 续期（F-1：仅念白单点写入则长链回复消费期无续期，TTL 过期
+                # 被唱歌期恒定替换误顶替=预期①回归）。abandon 优先已在上方
+                # return 保证（死链不复活）。
+                QueueMixin._reply_gate_consume_active[link] = now
                 if is_rc:
                     QueueMixin._reply_gate_pending[link] = now
                 else:
@@ -714,6 +737,30 @@ class QueueMixin:
         """驱逐候选 S1 保护判定（快照单源）。"""
         return bool(entry.get("_guard_link_active")) if isinstance(entry, dict) else False
 
+    def _reply_consume_active_locked(self, link, now) -> bool:
+        """R-A（2026-12-01 T1）消费侧「已开始」活判定（须持 _reply_gate_lock）
+        ——唱歌窗口替换豁免的单源判定：pending（念白已播、回复未出队）∨
+        consume_active TTL 内（任一段已消费）。**不读 _reply_gate_active**
+        （synth-pop 污染面）与快照（_stamp 回填永真，F-3）。"""
+        link = str(link) if link else ""
+        if not link or link in QueueMixin._reply_gate_abandoned:
+            return False
+        if link in QueueMixin._reply_gate_pending:
+            return True
+        ts = QueueMixin._reply_gate_consume_active.get(link)
+        return ts is not None and (now - ts) <= self._group_active_ttl_s()
+
+    def _reply_consume_active(self, link) -> bool:
+        """R-A 消费侧活判定锁外版（自取 gate 锁，短查）。异常 fail-open
+        False（替换语义优先——判定失败宁可顶替不误保护）。"""
+        if not link:
+            return False
+        try:
+            with QueueMixin._reply_gate_lock:
+                return self._reply_consume_active_locked(link, time.monotonic())
+        except Exception:
+            return False
+
     def _candidate_sg_protected(self, entry, exclude_song_active=False) -> bool:
         """驱逐候选 S2 保护判定（快照单源；exclude_song_active 语义与
         _split_group_protected 一致——唱歌期活跃组不再作为不可驱逐候选，
@@ -803,7 +850,13 @@ class QueueMixin:
             for e in self.voice_tmp_path_queue:
                 if (self._is_reply_entry(e)
                         and str(e.get("reply_link")) != new_link
-                        and not self._candidate_reply_protected(e)):
+                        # R-A（2026-12-01 G3 根修）：豁免改读消费侧活表——旧
+                        # 快照 _candidate_reply_protected 被 synth-pop 回填永真
+                        # （G3：两层 0 次触发的 voice 层死因），唱歌期点孵化链
+                        # 不再豁免；链收口（pending 清+consume_active TTL 过）
+                        # 后恢复可顶替。本层仅在唱歌窗口运行（上方门控）。
+                        and not self._reply_consume_active(
+                            str(e.get("reply_link")))):
                     dropped_links.append(str(e.get("reply_link")))
                     continue
                 kept.append(e)
@@ -822,12 +875,150 @@ class QueueMixin:
             f"（links={sorted(set(dropped_links))}），保留最新"
             f"【{str(data_json.get('content', ''))[:30]}】")
 
+    def _purge_links_from_voice(self, links):
+        """2026-12-01 二轮实测反馈（全局消费侧口径配套）：被顶替链的 voice
+        已合成段同步出队——防已废弃回复照播（弹幕1 播完进最新链语义的必要
+        组成；F-4 TODOS 方向提前）。**锁外调用**（调用点在 message_queue_lock
+        释放后的收尾区；本方法自取 voice 锁，无嵌套）。观测桶
+        replace_voice_purge。"""
+        if not links:
+            return
+        _link_set = {str(_l) for _l in links}
+        try:
+            with self.voice_tmp_path_queue_lock:
+                _before = len(self.voice_tmp_path_queue)
+                self.voice_tmp_path_queue[:] = [
+                    e for e in self.voice_tmp_path_queue
+                    if not (isinstance(e, dict) and e.get("reply_link")
+                            and str(e.get("reply_link")) in _link_set)]
+                _purged = _before - len(self.voice_tmp_path_queue)
+            if _purged:
+                try:
+                    from utils.obs_stats import record_drop
+                    record_drop("replace_voice_purge", _purged)
+                except Exception:
+                    pass
+                logger.info(
+                    f"[替换联动] 被顶替链 voice 滞留段同步出队 "
+                    f"{_purged} 条（links={sorted(_link_set)}）——"
+                    "已废弃回复不照播（全局消费侧口径配套）")
+        except Exception:
+            logger.debug(f"[替换联动] voice 滞留段清理异常（忽略）："
+                         f"{traceback.format_exc()}")
+
     # ---------- 合成背压门（2026-11-16 消费回传背压批次，用户高压实测） ----------
     # 问题：合成线程无背压持续产音频，待播放队列不断增长（高压下打满 max_len
     # 触发满载驱逐——驱逐发生在 TTS 之后=成本白付）。门控：待播放队列深度
     # ≥门限时合成线程暂停 pop，消费出队回执（notify_synth_gate）后放行——
     # 供需速率匹配，溢出从"合成后驱逐"前移到待合成队列（drop-only，合成前）。
     _synth_gate_cond = threading.Condition()  # 消费出队回执唤醒（超时轮询兜底）
+
+    def _prune_song_window_chains(self):
+        """R-B（2026-12-01 唱歌窗口批次 T2，G4 根修）：人声结束（wrapping
+        置位点）两队列弹幕问答链收缩快照——保留「消费中链 + 最新一条未消
+        费链」，其余同链 abandon+出队（观测桶 song_window_prune）。
+
+        挂点语义（E7）：wrapping 置位=末段受理（≈末段起播），先于垃圾时间
+        自由消费开始——收缩先于倾泻，挂点不可挪到清锚点（那时垃圾时间 FIFO
+        已把滞留链全量放出）。宿主=消费协程（音频线程专用循环，非 NiceGUI
+        主循环，E4）：O(n) n≤10+豁免段微秒级 inline 安全；**须锁外调用**
+        （置位点无队列锁，守卫钉死）。
+
+        作用域（E2）：仅弹幕问答链（带 reply_link 的条目）；song 切片段/
+        文案分段/编排条目（priority_override/choreo_step_id）不在链域不触
+        碰——「锚存续期间文案一律留队」红线不受影响。
+
+        保留判定（E1）：成员保护（_reply_gate_pending ∨ consume_active(TTL
+        内) ∨ _llm_inflight，禁读 _reply_gate_active 污染面）∨ 扫描式最新
+        选择（message_queue 中仍有该链未消费念白的链里 _enqueued_at 最新
+        的一条整链保留——F-1/E1：成员测试在「最新链已孵化+LLM 完成」时序
+        下是盲区，扫描式判定按队列实况选最新）。"""
+        if not self._song_state_active():
+            return
+        try:
+            now = time.monotonic()
+            # ① 成员保护集合（gate 锁短查）+ 编排豁免集（无锁读条目字段）
+            with QueueMixin._reply_gate_lock:
+                _pending = set(QueueMixin._reply_gate_pending)
+                _consume = {k for k, ts in QueueMixin._reply_gate_consume_active.items()
+                            if (now - ts) <= self._group_active_ttl_s()}
+                _llm = set(QueueMixin._llm_inflight)
+            _member_kept = _pending | _consume | _llm  # E1：禁读 _reply_gate_active
+
+            # ② 链域收集（逐队列独立取锁）+ 扫描式最新未消费念白链（E1）：
+            # 「未消费念白」=message 占位（read_comment 在队）∨ voice 已合成
+            # 念白音频滞留（synth 孵化态——E1 反例：最新链已孵化+LLM 完成
+            # 时序下成员测试是盲区，扫描式按队列实况选最新）
+            _chain_links = set()
+            _latest_unconsumed_link = None
+            _latest_enq = -1.0
+            with self.voice_tmp_path_queue_lock:
+                _voice_snapshot = list(self.voice_tmp_path_queue)
+            for e in _voice_snapshot:
+                if not isinstance(e, dict) or not e.get("reply_link"):
+                    continue  # 链域外（song/文案/无链条目）不触碰
+                if e.get("priority_override") is not None or e.get("choreo_step_id"):
+                    continue  # E2 跳过集：编排插队音轨保真
+                _chain_links.add(str(e.get("reply_link")))
+            with self.message_queue_lock:
+                _msg_snapshot = list(self.message_queue)
+            for e in _msg_snapshot:
+                if not isinstance(e, dict) or not e.get("reply_link"):
+                    continue
+                if e.get("priority_override") is not None or e.get("choreo_step_id"):
+                    continue
+                _chain_links.add(str(e.get("reply_link")))
+            # 扫描式最新：两队列中仍有未消费念白的链（message 占位 read_comment
+            # ∨ voice 已合成念白音频滞留）且链未被成员保护覆盖
+            for e in _msg_snapshot + _voice_snapshot:
+                if not isinstance(e, dict):
+                    continue
+                _l = e.get("reply_link")
+                if not _l or str(_l) in _member_kept:
+                    continue
+                if (e.get("type") == "read_comment"
+                        or e.get("producer_type") == "read_comment"):
+                    try:
+                        _enq = float(e.get("_enqueued_at") or 0.0)
+                    except (TypeError, ValueError):
+                        _enq = 0.0
+                    if _enq > _latest_enq:
+                        _latest_enq = _enq
+                        _latest_unconsumed_link = str(_l)
+
+            # ③ 幸存集=成员保护 ∨ 扫描式最新；其余链弃
+            _keep_links = {_l for _l in _chain_links
+                           if _l in _member_kept or _l == _latest_unconsumed_link}
+            _drop_links = _chain_links - _keep_links
+            if not _drop_links:
+                return
+
+            # ④ 执行：逐队列独立取锁移除被弃链条目（R-A 唱歌期口径下被弃链
+            # 的 voice 滞留段由此同步出队——F-4 滞留窗口在收缩点终结）
+            with self.voice_tmp_path_queue_lock:
+                self.voice_tmp_path_queue[:] = [
+                    e for e in self.voice_tmp_path_queue
+                    if not (isinstance(e, dict) and e.get("reply_link")
+                            and str(e.get("reply_link")) in _drop_links)]
+            with self.message_queue_lock:
+                self.message_queue[:] = [
+                    e for e in self.message_queue
+                    if not (isinstance(e, dict) and e.get("reply_link")
+                            and str(e.get("reply_link")) in _drop_links)]
+            for _lk in sorted(_drop_links):
+                self.abandon_reply_link(_lk)
+            try:
+                from utils.obs_stats import record_drop
+                record_drop("song_window_prune", len(_drop_links))
+            except Exception:
+                pass
+            logger.info(
+                f"[song] 唱歌窗口收缩（R-B）：人声结束保留消费中+最新链，"
+                f"退役 {len(_drop_links)} 条（links={sorted(_drop_links)}，"
+                f"幸存={sorted(_keep_links)}）")
+        except Exception:
+            logger.debug(f"[song] 唱歌窗口收缩异常（忽略，不影响消费）："
+                         f"{traceback.format_exc()}")
     _SYNTH_GATE_BYPASS_PRIORITY = 500  # 高优豁免线（复读/编排 override=500）
     _SYNTH_GATE_POLL_S = 1.0  # 门控等待上限=轮询周期（覆盖漏通知路径）
     # #4 双 worker 在途合成计数（2026-11-25 用户裁决；单事件循环内自增自减
@@ -1298,15 +1489,20 @@ class QueueMixin:
             elif e_link is None and e.get("type") == new_type:
                 # 非链类型：同 type 即替换（弹幕链不入此分支）
                 doomed_idx.append(i)
-        # 链级「未开始」判定（2026-11-28 设计对齐批次）：链曾有任一条目被
-        # pop（S1 合成侧登记/消费侧 pending 登记）=已进入消费流程 → 剩余
-        # 条目保留（已处理部分完整消费闭环）；无任何 pop 登记（覆盖念白
-        # 关闭时无念白条目的链）=未开始 → 整链清除
+        # 链级「未开始」判定（2026-11-28 设计对齐批次；R-A 2026-12-01 口径
+        # 分轨；2026-12-01 二轮实测反馈【全局化】：繁忙弹幕流下非唱歌期旧口径
+        # （synth-pop 即保护）致播报落后恒定累积——用户裁决消费侧口径全局生
+        # 效，去掉 _song_state_active 门控）：豁免=消费侧活表（pending ∨
+        # consume_active）——synth-pop 的 _reply_gate_active 不再豁免（G1）；
+        # 被顶替链 voice 滞留段由调用方出锁后 _purge_links_from_voice 同步
+        # 出队（F-4 TODOS 方向提前，防已废弃回复照播）。
         _clearable_links = set(doomed_links)
         try:
             for _l in doomed_links:
-                if (str(_l) in QueueMixin._reply_gate_active
-                        or str(_l) in QueueMixin._reply_gate_pending):
+                with QueueMixin._reply_gate_lock:
+                    _protected = self._reply_consume_active_locked(
+                        str(_l), time.monotonic())
+                if _protected:
                     _clearable_links.discard(str(_l))  # 已开始：保留
         except Exception:
             pass  # 登记快照失败保守视为可清除（替换语义优先）
@@ -1318,7 +1514,7 @@ class QueueMixin:
                 if _l and str(_l) in _clearable_links:
                     doomed_idx.append(i)
         if not doomed_idx:
-            return ""  # 候选链全部已开始/无同类型条目：无可替换
+            return []
         # 执行清除（倒序删除保序）+ 链 abandon（配对门/在途登记解除）
         _abandoned = []
         for i in sorted(set(doomed_idx), reverse=True):
@@ -1338,7 +1534,10 @@ class QueueMixin:
             f"[恒定替换] {new_type} 新条目入队，清除未处理旧消息 "
             f"{len(doomed_idx)} 条（链 abandon {len(set(_abandoned))} 条）——"
             "设计口径：同类型未处理消息同时只保留一条（豁免：点歌/文案/编排）")
-        return ""
+        # 2026-12-01 二轮实测反馈（全局消费侧口径）：返回被清链给调用方——
+        # 出锁后 _purge_links_from_voice 同步出队 voice 滞留段（已废弃回复
+        # 不照播；F-4 TODOS 方向提前）
+        return sorted(set(_abandoned))
 
     def _mq_replace_same_priority(self) -> bool:
         """F1 开关读侧（filter.message_queue_replace_same_priority，缺省 True=
@@ -1475,7 +1674,10 @@ class QueueMixin:
                 # 恒定同类型替换（2026-11-28 设计对齐批次·关键点一）：新消息
                 # 入队即清除未处理的旧同类型消息（设计时间4 语义；豁免点歌/
                 # 文案/编排）。F1 队满同权重顶替保留为满载兜底。
-                self._replace_older_same_type_locked(data_json)
+                # 2026-12-01 二轮实测反馈：捕获被清链——出锁后 purge voice
+                # 滞留段（全局消费侧口径配套，防已废弃回复照播）
+                _replace_cleared_links = self._replace_older_same_type_locked(
+                    data_json)
 
                 # 如果新数据没有 'type' 键或其类型不在 priority_mapping 中，直接插入到末尾
                 # R5b（2026-11-11 用户模型）：song 切片段不插队——追加队尾
@@ -1680,14 +1882,23 @@ class QueueMixin:
                 # 唱歌结束后残留回复不再依次全量播报）；被舍弃组解除念白配对门
                 # （abandon_reply_link，gate 锁序与本锁内 _reply_group_protected
                 # 既有先例一致）。S1 受保护组豁免（消费中组原子性优先）。
-                if self._is_reply_entry(data_json) and self._song_state_active():
+                # 2026-12-01 二轮实测反馈（全局消费侧口径）：去掉 _song_state_
+                # active 门控——繁忙弹幕流下非唱歌期同样「只留最新」（弹幕1 播
+                # 完进最新链而非 FIFO 落后链）；被弃链 voice 滞留段出锁后同步
+                # purge（下方收尾区）。
+                _song_dropped_links = []
+                if self._is_reply_entry(data_json):
                     _new_link = str(data_json.get("reply_link"))
                     _song_dropped_links = []
                     _kept = []
                     for _e in self.message_queue:
                         if (self._is_reply_entry(_e)
                                 and str(_e.get("reply_link")) != _new_link
-                                and not self._candidate_reply_protected(_e)):
+                                # R-A（2026-12-01 G3 根修）：豁免改读消费侧活表
+                                # （同 voice 层）——旧快照被 synth-pop 回填永真
+                                # 为 message 层 0 次触发的豁免面死因。
+                                and not self._reply_consume_active(
+                                    str(_e.get("reply_link")))):
                             _song_dropped_links.append(str(_e.get("reply_link")))
                             continue
                         _kept.append(_e)
@@ -1704,6 +1915,17 @@ class QueueMixin:
                             f"[song] 唱歌期回复顶替（待合成层）：舍弃旧回复 "
                             f"{len(_song_dropped_links)} 条，保留最新"
                             f"【{str(data_json.get('content', ''))[:30]}】")
+                    # 2026-12-01 二轮实测反馈（全局消费侧口径配套）：message
+                    # 层被弃链的 voice 滞留段同步出队（锁外——此区已在
+                    # message_queue_lock 释放后，_purge 自取 voice 锁无嵌套）
+                    if _song_dropped_links:
+                        self._purge_links_from_voice(_song_dropped_links)
+
+            # 2026-12-01 二轮实测反馈（全局消费侧口径配套）：恒定替换被清链
+            # 的 voice 滞留段同步出队（繁忙弹幕流下 synth-pop 链被顶替后其
+            # 已合成回复不再照播——弹幕1 播完进最新链的用户语义）
+            if _replace_cleared_links:
+                self._purge_links_from_voice(_replace_cleared_links)
 
             if evicted is not None:
                 try:

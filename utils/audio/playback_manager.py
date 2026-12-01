@@ -2102,6 +2102,16 @@ class PlaybackMixin:
                             "garbage_time_start", time.monotonic())
                     except Exception:
                         pass
+                    # R-B（2026-12-01 唱歌窗口批次 T2，G4 根修）：人声结束
+                    # （末段受理=置位点，先于垃圾时间自由消费开始）两队列
+                    # 弹幕链收缩快照——保留消费中+最新一条，其余 abandon+出
+                    # 队（观测桶 song_window_prune）。锁外调用（置位点无队
+                    # 列锁，守卫钉死）；宿主=消费协程音频线程专用循环（非
+                    # NiceGUI 主循环，E4 inline 安全）。
+                    try:
+                        self._prune_song_window_chains()
+                    except Exception:
+                        pass
             # 段推送诊断（2026-11-10 R4b 实测排障）：每段受理即打点——
             # seq/段在歌曲时间轴位置/时长，服务端无受理时对齐主进程侧
             logger.info(
