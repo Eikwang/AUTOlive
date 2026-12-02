@@ -70,15 +70,15 @@ _BORROW_EXEMPT_MAX_DEFAULT_S = 10.0
 
 # 念白单飞门超时（2026-11-16 弹幕↔回复配对批次）：念白消费后其配对回复
 # 超此秒数仍未出队（LLM 失败/流式熔断/登记竞态遗漏）→ 强制放行后续念白，
-# 防配对等待卡死消费链。LLM+TTS 正常 3-8s，15s 覆盖慢速模型冗余。
-_READ_REPLY_GATE_TIMEOUT = 15.0
+# 防配对等待卡死消费链。S-3（2026-12-01 稳定性批次）：15→30——繁忙弹幕
+# 流下回复延迟实测 40-124s（产段槽位排队），15s 结构性必败（≥10 次弃链
+# 白跑根因）；弃链后 S-1 感知使白跑 ≤1 段，30s 窗保长延迟链存活。
+_READ_REPLY_GATE_TIMEOUT = 30.0
 
-# 配对门分级续等窗（2026-11-26 缺陷1 根修）：首次 15s 超时且组回复已在两队列
-# 可见（已入队、仍在合成/排队——满载洪峰下 LLM 生成+背压门+GPU 并发≤2 排队
-# 可能 >15s）→ 续等一轮此值再放弃（总上限 25s）；已续等过仍超时=真失败，
-# 放弃并计数。超时率告警口径：obs read_reply_gate_timeout 持续增长=阈值失效
-# 信号；read_reply_gate_extend=分级续等触发率（应远低于超时率）。
-_READ_REPLY_GATE_EXTEND_S = 10.0
+# 配对门分级续等窗（2026-11-26 缺陷1 根修）：首次超时且组回复已在两队列
+# 可见（已入队、仍在合成/排队）→ 续等一轮此值再放弃；已续等过仍超时=真
+# 失败，放弃并计数。S-3：10→15（与 30s 基础窗配比，总窗 45s）。
+_READ_REPLY_GATE_EXTEND_S = 15.0
 
 # 伴奏闪避（2026-11-12 伴奏闪避批次，用户需求）：前奏/间奏窗口借位消费其它
 # 音频（播报/答谢等非歌曲音频）时伴奏压低系数——保证播报可辨；歌曲人声不
@@ -389,12 +389,17 @@ class PlaybackMixin:
         """H1（2026-11-30）：reply_link 是否已被 abandon。供出队最后一公里
         守卫调用——调用方持 voice_tmp_path_queue_lock，此处取 _reply_gate_lock
         =队列锁→登记锁，符合既有锁序（对齐 message_queue 入队侧同款判定）。
-        查询异常 fail-open False（照播，不吞音频）。"""
+        查询异常 fail-open False（照播，不吞音频）。
+        S-4/T-1（2026-12-01 稳定性批次）：判定源扩展=abandoned 表 ∨ 门超时
+        双写长 TTL 表（_reply_gate_abandoned_long，覆盖 slot 等待全周期
+        ≥300s——abandoned 表 TTL 120s 被 sweep 清后弃链感知失效白跑复发）。"""
         if not link:
             return False
         try:
             with QueueMixin._reply_gate_lock:
-                return str(link) in QueueMixin._reply_gate_abandoned
+                if str(link) in QueueMixin._reply_gate_abandoned:
+                    return True
+                return str(link) in QueueMixin._reply_gate_abandoned_long
         except Exception:
             return False
 
@@ -1108,7 +1113,13 @@ class PlaybackMixin:
                     continue
                 del pending[lk]
                 QueueMixin._reply_gate_abandoned[lk] = now
+                # S-4/T-1（2026-12-01 稳定性批次）：门超时弃链双写长 TTL 表
+                # ——abandoned 表 120s 被 sweep 清后弃链感知（S-1 synthesis
+                # 侧）失效白跑复发；长表 TTL 300s 覆盖 slot 等待全周期。
+                QueueMixin._reply_gate_abandoned_long[lk] = now
                 QueueMixin._reply_gate_extended.pop(lk, None)
+                # S-4（G4）：门超时直写改走 abandon_reply_link 六表联动——
+                # 语义双轨维护陷阱消除（abandon 内含本行，保留幂等）
                 if record_drop:
                     record_drop("read_reply_gate_timeout")
                     # B4 越界告警（阈值失效信号，60s 冷却）
@@ -1230,6 +1241,14 @@ class PlaybackMixin:
         for e in voice_queue:
             if isinstance(e, dict) and str(e.get("reply_link") or "") == link:
                 return True
+        # S-2/A-3（2026-12-01 稳定性批次）：预登记表增读——worker pop 后等槽
+        # 期编组在两队列不可见（占位已 pop、段未产出），预登记表按 link 精确
+        # 匹配（键=link 值=gid）使配对门走续等不首轮弃（G2 可见性盲区根修）
+        try:
+            if link in QueueMixin._reply_group_preregistered:
+                return True
+        except Exception:
+            pass
         try:
             for e in list(self.message_queue):
                 if isinstance(e, dict) and str(e.get("reply_link") or "") == link:

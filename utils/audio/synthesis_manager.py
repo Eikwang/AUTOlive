@@ -201,7 +201,15 @@ class SynthesisMixin:
                     # 进待播放队列——待处理队列不再被切分段回填占位
                     if isinstance(message, dict) and message.get("_inline_split"):
                         message.pop("_inline_split", None)
-                        await self._inline_split_synth(message)
+                        # S-1a（2026-12-01 稳定性批次）：gid 生成上提到 pop 点
+                        # +预登记独立 link 键表（弃链感知+可见性配套）——
+                        # _reply_group_preregistered[link]=gid；_inline_groups_
+                        # inflight 保持 gid→monotonic 契约不动（4 个 gid 读者）
+                        _pre_gid = f"{message.get('type', 'msg')}_{time.time_ns()}"
+                        _pre_link = str(message.get("reply_link") or "")
+                        if _pre_link:
+                            QueueMixin._reply_group_preregistered[_pre_link] = _pre_gid
+                        await self._inline_split_synth(message, gid=_pre_gid)
                     else:
                         await self.my_play_voice(message)
                 finally:
@@ -232,7 +240,7 @@ class SynthesisMixin:
             except Exception as e:
                 logger.error(traceback.format_exc())
 
-    async def _inline_split_synth(self, message):
+    async def _inline_split_synth(self, message, gid=None):
         """编组内联切分合成（2026-11-28 设计对齐批次·关键点二）。
 
         语义：全文条目在合成 worker 内切分逐段合成，音频段带 split_group
@@ -247,22 +255,65 @@ class SynthesisMixin:
         强制继续——防连产把 voice 豁免超限无限推高挤丢普通条目（log15 实证
         念白音频被 voice 满载规则4 丢弃=配对断裂）。
 
-        内联在产登记（2026-11-28 死锁根修）：组生成即登记
-        QueueMixin._inline_groups_inflight——组原子门供给判定据此识别「下
-        一段正在产出」（内联化后 message_queue 无 split_group 条目，原扫描
-        对内联编组永远落空的供给盲区）。finally 保证清除（异常不残留）。
-        单段合成失败续行（与原回填模式下丢段语义一致）。"""
+        内联在产登记（2026-11-28 死锁根修；2026-12-01 稳定性批次 S-1a 修订）：
+        组生成即登记 QueueMixin._inline_groups_inflight（gid→monotonic）——
+        组原子门供给判定据此识别「下一段正在产出」。**pop 即预登记**
+        `_reply_group_preregistered[link]=gid`（S-2 可见性配套：pop 后等槽期
+        对配对门可见，走续等不首轮弃；S-1a：预登记独立 link 键表，
+        _inline_groups_inflight 保持 gid→monotonic 契约——两处成文不变量
+        「等待期间不登记任何供给信号」由此改写，A-2）。finally 保证清除（异
+        常不残留）。单段合成失败续行（与原回填模式下丢段语义一致）。
+
+        S-1 弃链感知（2026-12-01 稳定性批次主修）：**全部 await 轮询点**（入
+        口/等槽含 takeover/让位挂起+重抢槽/段间背压/每段 TTS 前）查弃链——
+        命中即终止产段收口（白跑 40-80s→≤1 段）；判定源=abandoned 表+门超
+        时双写长 TTL 表（T-1 定案，覆盖 slot 等待全周期 ≥300s）。"""
         # P2-5（2026-11-29 健全审查）：变量 try 前预初始化——split_sentences
         # 等先期异常时 finally 引用未绑定会抛 UnboundLocalError 掩盖原异常
         _gid_registered = None
+        _group_id = gid  # A-4：入预初始化清单（finally 心跳清理引用防未绑定）
         _slot_acquired = False
         _waiter_registered = False
         _expected = 0
         _produced = 0
+
+        def _reply_link_of():
+            return str(message.get("reply_link") or "")
+
+        def _chain_abandoned() -> bool:
+            """S-1 弃链感知（gate 锁外快照判 in——A-5 避免新增嵌套锁序）。
+            判定源=abandoned 表 ∨ 门超时双写长 TTL 表（覆盖 slot 等待全周期
+            ≥300s——abandoned TTL 120s 被 sweep 清后由长表承接，T-1）。"""
+            _l = _reply_link_of()
+            if not _l:
+                return False
+            if _l in QueueMixin._reply_gate_abandoned:
+                return True
+            return _l in QueueMixin._reply_gate_abandoned_long
+
+        def _cleanup_preregistered():
+            """S-1a 统一清理：预登记表 pop（S2 入口未登记无需 pop，统一
+            pop(None) 兜底无害）。"""
+            _l = _reply_link_of()
+            if _l:
+                QueueMixin._reply_group_preregistered.pop(_l, None)
         try:
+            # S-1 入口检查点：抢槽前查弃链——命中即收口 return（白跑 0 段）
+            if _chain_abandoned():
+                _cleanup_preregistered()
+                try:
+                    from utils.obs_stats import record_drop
+                    record_drop("abandoned_chain_skip_entry")
+                except Exception:
+                    pass
+                logger.info(
+                    f"[编组占位] 弃链感知（入口）：link={_reply_link_of()} 已 "
+                    f"abandon，跳过产段（S-1 白跑根治）")
+                return
             sentences = self.common.split_sentences(message.get('content', ''))
             _total = len(sentences)
             if _total <= 0:
+                _cleanup_preregistered()
                 return
             # B2 段数峰值观测（自 audio_synthesis 迁入）：S2 TTL 定标数据源
             try:
@@ -270,7 +321,9 @@ class SynthesisMixin:
                 record_split_total(_total)
             except Exception:
                 pass
-            _group_id = f"{message['type']}_{time.time_ns()}"
+            # S-1a：gid 由 pop 点上提传入（预登记已在该点完成）；无传入=
+            # 兼容路径（非弹幕链编组）内部生成
+            _group_id = gid or f"{message['type']}_{time.time_ns()}"
             # 编组产段槽位串行化（2026-11-28 审查验证批次）：CAS 抢占，抢不
             # 到则轮询等待在产编组收口——voice 内同时最多一个编组的段，跨
             # 组交错从产端根治（双 worker 跨类型并发是审查症状②-1 插队根
@@ -337,6 +390,24 @@ class SynthesisMixin:
                     # 合法长编组在产：顺延等待 deadline 继续等（不夺槽）
                     _slot_deadline = time.monotonic() + 300.0
                 await asyncio.sleep(0.3)
+                # S-1 弃链感知（等槽轮询点）：弃链编组终止等待收口——
+                # 白跑根治+槽位释放给活编组（链在等槽期被恒定替换/顶替弃）
+                if _chain_abandoned():
+                    _cleanup_preregistered()
+                    if _waiter_registered:
+                        with QueueMixin._inline_produce_slot_lock:
+                            QueueMixin._inline_produce_waiters = max(
+                                0, QueueMixin._inline_produce_waiters - 1)
+                        _waiter_registered = False
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("abandoned_chain_skip_waitslot")
+                    except Exception:
+                        pass
+                    logger.info(
+                        f"[编组占位] 弃链感知（等槽）：link={_reply_link_of()} "
+                        f"已 abandon，终止等槽收口（S-1）")
+                    return
                 with QueueMixin._inline_produce_slot_lock:
                     if _try_acquire_slot():
                         if _waiter_registered:
@@ -353,6 +424,9 @@ class SynthesisMixin:
             # T3 面板：dict 值=登记时刻（在产时长显示，in 判定与 set 兼容）
             _gid_registered = _group_id
             QueueMixin._inline_groups_inflight[_group_id] = time.monotonic()
+            # S-1a：inflight 正式登记后清预登记（可见性判定交接给
+            # _reply_group_visible 的 inflight 增读路径）
+            _cleanup_preregistered()
             # 对账指标（2026-11-28 审查验证批次）：expected=有效段（排除空
             # 符号段，与入队口径一致），produced=实际合成入队段数，缺口按
             # 原因归因——症状③「播放不完整」的量化基础
@@ -362,6 +436,19 @@ class SynthesisMixin:
                 if self.common.is_all_space_and_punct(s):
                     continue  # 空段/纯符号段跳过（与原回填分支同口径）
                 _expected += 1
+                # S-1 弃链感知（每段 TTS 前检查点）：命中即终止产段收口——
+                # 当前段最多损 1 段（正常 TTS 延迟内，E-2 修订不写死 5s）
+                if _chain_abandoned():
+                    _cleanup_preregistered()
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop("abandoned_chain_skip_segment")
+                    except Exception:
+                        pass
+                    logger.info(
+                        f"[编组占位] 弃链感知（段前）：link={_reply_link_of()} "
+                        f"已 abandon，终止剩余段产（S-1）")
+                    return
                 seg = deepcopy(message)
                 seg["content"] = s
                 seg["split_group"] = {"id": _group_id, "seq": _seq, "total": _total}
@@ -391,6 +478,21 @@ class SynthesisMixin:
                     if _nql(self.voice_tmp_path_queue) >= _vmax:
                         _hard_wait = 0.0
                         while _nql(self.voice_tmp_path_queue) > _resume and _hard_wait < 60.0:
+                            # S-1 弃链感知（段间背压等待点，E-1）：背压滞留
+                            # 最长 60s 恰为本批目标场景高发点——弃链 ≤0.6s
+                            # 释放槽位收口
+                            if _chain_abandoned():
+                                _cleanup_preregistered()
+                                try:
+                                    from utils.obs_stats import record_drop
+                                    record_drop("abandoned_chain_skip_backpressure")
+                                except Exception:
+                                    pass
+                                logger.info(
+                                    f"[编组占位] 弃链感知（背压滞留）："
+                                    f"link={_reply_link_of()} 已 abandon，"
+                                    f"终止产段收口（S-1）")
+                                return
                             await asyncio.sleep(0.3)
                             _hard_wait += 0.3
                         if _hard_wait >= 60.0:
@@ -443,6 +545,20 @@ class SynthesisMixin:
                         _yield_wait = 0.0
                         while (QueueMixin._inline_produce_waiters > 0
                                and _yield_wait < 60.0):
+                            # S-1 弃链感知（让位挂起点，A-2：漏查则超 abandoned
+                            # TTL 后感知永久失效白跑复发）
+                            if _chain_abandoned():
+                                _cleanup_preregistered()
+                                try:
+                                    from utils.obs_stats import record_drop
+                                    record_drop("abandoned_chain_skip_yield")
+                                except Exception:
+                                    pass
+                                logger.info(
+                                    f"[编组占位] 弃链感知（让位挂起）："
+                                    f"link={_reply_link_of()} 已 abandon，"
+                                    f"终止产段收口（S-1）")
+                                return
                             await asyncio.sleep(0.3)
                             _yield_wait += 0.3
                             self._mark_split_group_active(_group_id)  # 挂起期 S2 续期
@@ -482,6 +598,8 @@ class SynthesisMixin:
                 _waiter_registered = False
             if _gid_registered is not None:
                 QueueMixin._inline_groups_inflight.pop(_gid_registered, None)
+            # S-1a：finally 统一清预登记（入口 return/异常路径兜底）
+            _cleanup_preregistered()
             # P1-2 心跳清理：编组收口移除心跳（防 _inline_produce_beat 无限增长）
             QueueMixin._inline_produce_beat.pop(_group_id, None)
             # 释放产段槽位（先清内联在产登记再放槽——消费端供给信号先收敛，

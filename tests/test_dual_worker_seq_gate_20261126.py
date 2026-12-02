@@ -169,7 +169,7 @@ class TestReplyGateGradedTimeout:
         link = "L1"
         fx.message_queue.append({"type": "comment", "reply_link": link,
                                  "content": "回复"})
-        QueueMixin._reply_gate_pending[link] = time.monotonic() - 16.0
+        QueueMixin._reply_gate_pending[link] = time.monotonic() - 31.0
         entry, wait, _ = fx._read_reply_gate_locked(fx.voice_tmp_path_queue)
         assert entry is None and wait == 0.5  # 仍在门控等待（队列无放行条目）
         assert link in QueueMixin._reply_gate_pending  # 未放弃
@@ -184,7 +184,7 @@ class TestReplyGateGradedTimeout:
         fx.voice_tmp_path_queue.append({"type": "comment",
                                         "reply_link": link,
                                         "voice_path": "r.wav", "content": ""})
-        QueueMixin._reply_gate_pending[link] = time.monotonic() - 16.0
+        QueueMixin._reply_gate_pending[link] = time.monotonic() - 31.0
         fx._read_reply_gate_locked(fx.voice_tmp_path_queue)
         assert link in QueueMixin._reply_gate_extended
 
@@ -194,9 +194,9 @@ class TestReplyGateGradedTimeout:
         link = "L3"
         fx.message_queue.append({"type": "comment", "reply_link": link,
                                  "content": "回复"})
-        QueueMixin._reply_gate_pending[link] = time.monotonic() - 16.0
+        QueueMixin._reply_gate_pending[link] = time.monotonic() - 31.0
         fx._read_reply_gate_locked(fx.voice_tmp_path_queue)  # 第一次：续等
-        QueueMixin._reply_gate_pending[link] = time.monotonic() - 16.0
+        QueueMixin._reply_gate_pending[link] = time.monotonic() - 31.0
         entry, wait, _ = fx._read_reply_gate_locked(fx.voice_tmp_path_queue)
         assert link not in QueueMixin._reply_gate_pending  # 已放弃
         assert link in QueueMixin._reply_gate_abandoned
@@ -208,7 +208,7 @@ class TestReplyGateGradedTimeout:
         """回复完全不可见（两队列均无）→ 沿原 15s 口径立即放弃（不饿死消费链）"""
         fx = _Fixture(config=_FakeConfig())
         link = "L4"
-        QueueMixin._reply_gate_pending[link] = time.monotonic() - 16.0
+        QueueMixin._reply_gate_pending[link] = time.monotonic() - 31.0
         fx._read_reply_gate_locked(fx.voice_tmp_path_queue)
         assert link in QueueMixin._reply_gate_abandoned
         assert link not in QueueMixin._reply_gate_extended

@@ -297,6 +297,17 @@ class QueueMixin:
     # 读本表；非唱歌期保持旧口径行为不变）。清扫：_sweep_reply_gate_stale
     # +abandon_reply_link 六表联动+TTL 兜底（E3：防 P2-6 无界增长回归）。
     _reply_gate_consume_active = {}
+    # S-1a（2026-12-01 稳定性批次）：弹幕链预登记表——link -> gid（worker
+    # pop 即登记，可见性配套：pop 后等槽期对配对门可见走续等不首轮弃）。
+    # 独立 link 键表（_inline_groups_inflight 保持 gid→monotonic 契约，
+    # 4 个 gid 读者+测试 set-stub 契约不动）。清除：abandon 六表联动+
+    # inline 收口（_gid_registered 处）。
+    _reply_group_preregistered = {}
+    # S-4/T-1（2026-12-01 稳定性批次）：门超时弃链双写长 TTL 表——abandoned
+    # 表 TTL 120s 被 sweep 清除后感知失效（slot 等待全周期 ≥300s），长表
+    # TTL=组活跃上限 300s 保证弃链感知覆盖 slot 等待全周期。注册进
+    # _sweep_reply_gate_stale 元组（守卫打 sweep 路径）。
+    _reply_gate_abandoned_long = {}
     # LLM 在途供给登记（2026-11-27 二期·残留收口）：link -> monotonic
     # （生产端 LLM 调用前登记、回复入队/LLM 返回/放弃路径清除）——覆盖
     # 「念白/聊天消息已被合成取件、回复尚未入 message_queue」的 LLM 生成窗：
@@ -359,6 +370,10 @@ class QueueMixin:
                 # 上限 300s——覆盖最长回复链消费周期，间奏间隔下界约束见
                 # threshold_calibration 定标说明）
                 (QueueMixin._reply_gate_consume_active,
+                 QueueMixin._REPLY_GATE_ACTIVE_TTL_S),
+                # S-4/T-1（2026-12-01 稳定性批次）：门超时弃链长 TTL 表——
+                # 覆盖 slot 等待全周期（T-1 守卫打 sweep 路径）
+                (QueueMixin._reply_gate_abandoned_long,
                  QueueMixin._REPLY_GATE_ACTIVE_TTL_S)):
             for k in [k for k, ts in reg.items() if now - ts > ttl]:
                 del reg[k]
@@ -390,6 +405,12 @@ class QueueMixin:
                 # 不得再被消费侧豁免（R-B 保留判定读本表 TTL 内会误保留死链
                 # 滞留条目，与「禁读污染面」意图自相矛盾）
                 QueueMixin._reply_gate_consume_active.pop(str(link), None)
+                # S-4/T-1（2026-12-01 稳定性批次）：门超时双写长 TTL 表联动
+                # pop——abandon 清六表时同步清长表（弃链感知判定源统一收口）
+                QueueMixin._reply_gate_abandoned_long.pop(str(link), None)
+                # S-1a：预登记表联动 pop（弃链收口清理预登记，防死链预登记
+                # 残留被可见性判定误读为在产）
+                QueueMixin._reply_group_preregistered.pop(str(link), None)
                 # 链槽位同步解除（2026-11-28 G1）：放弃=链完结，其它编组不再
                 # 被本链预留阻塞（无回复路径念白 pop 时已因 abandon 不登记）
                 QueueMixin._chain_slot.pop(str(link), None)

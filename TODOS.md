@@ -1,3 +1,16 @@
+## Deferred Items from /autoplan (2026-12-02) — fastrag 生成参数映射缺口根修批次（main-autoplan-20261202-102252，CEO 阶段挂账）
+
+1. **温度/Top-p 全系统零生效键治理**（P2, M）— 口径（CEO 审查 Finding 3 修正）：前端"生成温度/Top-p"为**全系统零生效键**，非"kb 路由死参数"——`LLM_TEMPERATURE/LLM_TOP_P` 唯一消费分支 `if LLM_DO_SAMPLE:`（fastrag_native.py:1001-1003）永不激活（kb 恒贪心，config.py:104 且不在 override 六键），chat 路由恒内置 0.7/0.9，rewrite 路由借用 CHAT_LLM_TEMPERATURE/CHAT_LLM_TOP_P（fastrag_native.py:995-997）。本批根修仅映射长度两键（CHAT_LLM_MAX_NEW_TOKENS/CHAT_MAX_ANSWER_LENGTH）；温度映射被 spec 1 轮否决——会造成动态文案温度 0.7→前端值无验收渗透。**已核实解法路径（CEO 审查 Finding 6 沉淀）**：服务端新增 `REWRITE_LLM_TEMPERATURE=0.7`/`REWRITE_LLM_TOP_P=0.9` 两键替换 995-997 的借用（默认值不变，行为零变化）→ 前端四键全映射一步到位（约 6 行+守卫）。辅助止血：UI 对死参数加禁用标注（半小时级）。依赖：本批实播验收闭环。
+2. **fastrag 键集漂移守卫**（P2, S）— （CEO 审查 Finding 1/7）2026-11-20 上游同步加 CHAT_* 五键时前端写入链漏跟即本 bug 引入点；下次上游同步或新增第四路由会重演"服务端加参数套、前端孤岛→实播异常→排障"循环。守卫语义：断言"服务端 config.py 中被 fastrag_native 消费的 LLM 参数键 ⊆ 前端 override 可写键集 ∪ 系统自动设置白名单（DO_SAMPLE 族、REWRITE 族）"——项目已有 TestGraphSemanticDrift（语义漂移守卫）先例，约一个测试函数。同时覆盖上游同步失配风险。依赖：本批实播验收闭环。
+3. **前端 fastrag 默认值三处漂移统一 + 输入域校验**（P3, S）— UI 默认 256（frontend/ui/tabs/llm.py:486）、「应用并重启」空值回退 128（llm.py:554）、config.example.json 128 三处不一致；用户清空输入框时写入值与 UI 展示默认不符。**本批映射后波及面扩大（Eng F4）：清空 max_new_tokens 再应用，kb+chat 双路由同落 128（此前 chat 被 256 内置值绝缘）**——归一三处取一（建议全 128 对齐服务端 override 骨架，或全 256 对齐上游）。顺带（Eng F5）：`int(vals[...])` 无域校验（负数/极端值可入），apply 时 `max(16, ...)` 钳位（与流式 fastrag_native.py:1116 口径对齐）。依赖：本批实播验收闭环。
+
+## Deferred Items from /autoplan (2026-12-01) — 多机制共发稳定性批次（main-autoplan-20261201-181300，终门 rec 批准，T1-T5 实施中）
+
+1. **产能路线战略评审**（CEO F2/F10 登记触发条件）（P2, L）— 第五轮实播同类静默症状→触发产能路线评估（云端 TTS/并发池化/全局预算仲裁），不做第六轮同域补丁。依赖：S-1/S-2 实播稳定。
+2. **链生命周期状态机单对象化**（ENG H-2，X6 同域）（P3, L）— gate 族注册表达 11 张（本批+abandoned_long/preregistered），`_inline_split_synth` 正长成复合体——链生命周期轮询检查点收敛为单状态对象。依赖：与 X6 状态机化合并评估。
+3. **S-7 条件任务**（T-2）（P2, S）— 若实播日志 record_split_account 归因 tts_fail 命中丢分段→单段重试一次或 gap 告警升级。依赖：本批实播日志核对。
+4. **症状②错乱取证转下批**（CEO F4）（P2, M）— 本窗口无可取证样本；下一批扩大日志窗口/加取证埋点等待复现，未取证不盲修。
+
 ## Deferred Items from /autoplan (2026-12-01) — 唱歌窗口弹幕积压根修批次（main-autoplan-20261201-150905，终门 rec 批准，T1-T5 实施中）
 
 1. **~~song-window-voice-residue（F-4 边界）~~（已随三轮实测反馈根修闭环 2026-12-01）**（P3, S）— 被 `_purge_links_from_voice` 实施闭环（全局消费侧口径配套：恒定替换/message 层顶替被清 links 出锁后同步出队 voice 滞留段，观测桶 replace_voice_purge；锁外调用无嵌套）。
