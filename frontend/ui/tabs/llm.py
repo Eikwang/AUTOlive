@@ -553,6 +553,15 @@ def _create_fastrag_card(
                     lines.append(f"LLM_TOP_P = {float(vals['top_p'] or 0.9)}")
                     lines.append(f"LLM_MAX_NEW_TOKENS = {int(vals['max_new_tokens'] or 128)}")
                     lines.append(f"MAX_ANSWER_LENGTH = {int(vals['max_answer_length'] or 80)}")
+                    # 2026-12-02 fastrag 参数映射缺口根修（autoplan main-autoplan-20261202-102252 R2）：
+                    # chat 路由（弹幕闲聊 rerank<0.9 常态）此前无 override 通道，恒用内置
+                    # 256/120（config.py CHAT_*）——前端长度参数现同时覆盖 kb+chat 两路由。
+                    # 温度/Top-p 不映射（rewrite 分支借用 CHAT_ 温度键 fastrag_native.py:995-997，
+                    # 映射=动态文案温度无验收渗透，spec 1 轮裁决）；DO_SAMPLE 仍由服务端按
+                    # 路由自动设置；REWRITE 长度套保持内置（2026-11-21 用户裁决）。
+                    # 部署≠生效：改后须点本函数所属「应用并重启」写入 override（R7）。
+                    lines.append(f"CHAT_LLM_MAX_NEW_TOKENS = {int(vals['max_new_tokens'] or 128)}")
+                    lines.append(f"CHAT_MAX_ANSWER_LENGTH = {int(vals['max_answer_length'] or 80)}")
                     with open(override, "w", encoding="utf-8") as f:
                         f.write("\n".join(lines) + "\n")
                     # 同步写回 config（UI 重启后回显真源；_FASTRAG_DEFAULTS.template

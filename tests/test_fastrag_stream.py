@@ -574,6 +574,33 @@ class TestTemplateSaveChain:
             assert f'"template", "{key}"' in body, \
                 f"apply 未写回 config.fastrag.template.{key}——重启丢失回归"
 
+    def test_apply_writes_chat_route_override_keys(self):
+        """2026-12-02 fastrag 参数映射缺口根修（autoplan main-autoplan-20261202-102252
+        R4/R6）：override 生成段必须同时写 chat 路由两长度键——弹幕闲聊（rerank<0.9
+        常态）此前无 override 通道，恒用内置 256/120（config.py CHAT_*），前端参数
+        孤岛即"实播回复过长"根因。
+
+        正向断言钉**完整源码行**（val 绑定+回退值与 kb 行逐字一致）——防实施时
+        复制粘贴错 val（如 CHAT 行误绑 max_answer_length）或硬编码字面量，守卫
+        照常通过而主诉静默复发（Eng F1）。
+        负向断言锁死 spec 1 轮"仅长度两键"裁决——温度/Top-p/DO_SAMPLE/REWRITE_
+        不得进 override（rewrite 分支借用 CHAT_ 温度键 fastrag_native.py:995-997，
+        映射即动态文案温度无验收渗透）（Eng F2）。"""
+        src = (_REPO / "frontend" / "ui" / "tabs" / "llm.py").read_text(encoding="utf-8")
+        apply_pos = src.index("def _apply_template_and_restart")
+        end_pos = src.index("ui.button(\"应用并重启 fastrag 服务\"", apply_pos)
+        body = src[apply_pos:end_pos]
+        # 正向：完整源码行（防 val 绑定错/硬编码字面量——仅查键名存在不够）
+        assert "CHAT_LLM_MAX_NEW_TOKENS = {int(vals['max_new_tokens'] or 128)}" in body, \
+            "override 生成段缺 CHAT_LLM_MAX_NEW_TOKENS 映射行（或 val 绑定/回退值与 kb 行不一致）"
+        assert "CHAT_MAX_ANSWER_LENGTH = {int(vals['max_answer_length'] or 80)}" in body, \
+            "override 生成段缺 CHAT_MAX_ANSWER_LENGTH 映射行（或 val 绑定/回退值与 kb 行不一致）"
+        # 负向：温度/Top-p/DO_SAMPLE/REWRITE_ 不进 override（锁死"仅长度两键"裁决）
+        for forbidden in ("CHAT_LLM_TEMPERATURE", "CHAT_LLM_TOP_P",
+                          "CHAT_LLM_DO_SAMPLE", "REWRITE_"):
+            assert forbidden not in body, \
+                f"override 生成段出现 {forbidden}——温度/Top-p 不映射与 REWRITE 内置裁决被破坏"
+
     def test_settings_template_skeleton_exists(self):
         import frontend.config.settings as settings_module
         template = settings_module._FASTRAG_DEFAULTS["template"]
