@@ -170,78 +170,7 @@ class QueueMixin:
             info["obs"] = _obs_snapshot()
         except Exception:
             pass
-        # T3 队列观测面板数据源（2026-11-30 义务 3+Eng E4 第三显示面）：两队列
-        # 实时内容（文本截断 [:80] 沿 report_consumed 先例）+内联在产编组登记
-        # 面（「队列全空却无声音」误报的消除面）+状态子机两态+参数生效值。
-        try:
-            info["queue_observation"] = self._queue_observation_snapshot()
-        except Exception:
-            pass
         return info
-
-    def _queue_observation_snapshot(self):
-        """队列观测面板快照（T3，义务 3/Eng E4）。只读锁外快照（[:] 惯例），
-        任意线程可调（webui 轮询）；观测失败不外抛（try 由调用方兜底）。"""
-        now = time.monotonic()
-        from utils.audio.queue_manager import normal_queue_len
-        msg = list(self.message_queue)
-        voice = list(self.voice_tmp_path_queue)
-        holder = getattr(self, "_copy_state_holder", None)
-        state_val = holder.state.value if holder is not None else "normal"
-        frozen_since = getattr(holder, "frozen_since", None) if holder else None
-        yield_since = getattr(holder, "yield_since", None) if holder else None
-        # 内联在产编组（Eng E4 第三显示面：gid 内嵌类型 type_time_ns，在产
-        # 时长=now-登记时刻——队列全空但编组在产=观测面不再误报静默）
-        inflight = []
-        try:
-            for gid, since in list(QueueMixin._inline_groups_inflight.items()):
-                inflight.append({
-                    "gid": str(gid),
-                    "type": str(gid).rsplit("_", 1)[0] if "_" in str(gid) else "",
-                    "producing_s": round(now - float(since), 1) if since else None,
-                })
-        except Exception:
-            pass
-        return {
-            "copy_special_state": state_val,
-            "frozen_since_s": (round(now - frozen_since, 1) if frozen_since else None),
-            "yield_since_s": (round(now - yield_since, 1) if yield_since else None),
-            "message_queue": {
-                "normal_len": normal_queue_len(msg),
-                "total_len": len(msg),
-                "items": [{"type": str(e.get("type", "")),
-                           "content": str(e.get("content", ""))[:80],
-                           "link": str(e.get("reply_link") or "")[:20]}
-                          for e in msg if isinstance(e, dict)][:20],
-            },
-            "voice_queue": {
-                "normal_len": normal_queue_len(voice),
-                "total_len": len(voice),
-                "items": [{"type": str(e.get("type", "")),
-                           "content": str(e.get("content", ""))[:80],
-                           "frozen": state_val == "song_frozen"
-                                     and e.get("type") == "trends_copywriting"}
-                          for e in voice if isinstance(e, dict)][:20],
-            },
-            "inflight_groups": inflight,
-            "params": {
-                "audio_player_queue_max": self._cfg_val("audio_player", "queue_max"),
-                "message_queue_max_len": self._cfg_val("filter", "message_queue_max_len"),
-                "voice_tmp_path_queue_max_len": self._cfg_val("filter", "voice_tmp_path_queue_max_len"),
-                "synth_gate_depth": self._cfg_val("play_audio", "synth_gate_depth"),
-                "synth_gate_budget_s": self._cfg_val("play_audio", "synth_gate_budget_s"),
-                "voice_tmp_path_queue_min_start_play": self._cfg_val("filter", "voice_tmp_path_queue_min_start_play"),
-                "trends_play_interval": self._cfg_val("trends_copywriting", "play_interval"),
-                "message_queue_replace_same_priority": self._cfg_val("filter", "message_queue_replace_same_priority"),
-            },
-        }
-
-    def _cfg_val(self, section, key):
-        """参数生效值读取（T3 面板；None=未配置走源码默认，面板明示）。"""
-        try:
-            return self.config.get(section, key)
-        except Exception:
-            return None
 
     # ------------------------------------------------------------------
     # G2（2026-10-28 消费回传批次）：音频条目消费完成回执（Sort 侧显式 API——
