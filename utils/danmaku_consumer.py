@@ -1126,7 +1126,14 @@ class DanmakuListenerService:
                 res = await self._bridge.add_room(rid, p)
                 logger.info(f"[danmaku_listener] 注入房间 {p}:{rid} → {res.get('status', 'ok')}")
             except Exception as e:
-                logger.error(f"[danmaku_listener] 注入房间 {p}:{rid} 失败: {e}")
+                # 409「Room already exists」：对账/重注入路径的幂等成功——运行态即
+                # 事实，房间已 running 正是期望终态（前端房间开关先经窄端点 start_room
+                # 拉起，/danmaku/rooms-config 再触发 _inject_rooms 重注入时命中）。
+                # 记 INFO 而非 ERROR，避免每次开关房间都刷误导性错误日志（2026-12-02）。
+                if getattr(e, "status", None) == 409 or "Room already exists" in str(e):
+                    logger.info(f"[danmaku_listener] 注入房间 {p}:{rid} 跳过（已在监听中）")
+                else:
+                    logger.error(f"[danmaku_listener] 注入房间 {p}:{rid} 失败: {e}")
         # ghost 对账：组件注册表中不在 config 的条目清除
         for key in list(self._bridge._rooms.keys()):
             if key not in config_keys:
