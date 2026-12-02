@@ -52,8 +52,17 @@ class TaskScheduler:
         logger.info("任务调度器初始化完成")
     
     def _build_time_desc(self) -> str:
-        """当前时间文案描述（凌晨X点Y分…，全时段覆盖）"""
+        """当前时间文案描述（凌晨X点Y分…，全时段覆盖）
+
+        播报前瞻 +1 分钟：调用→TTS 合成→队列播报存在秒级延迟，等真正开口
+        播报时实际时间通常已推进 1 分钟，故生成文案时按「当前时间+1min」
+        对齐真实播报时刻，避免念出的时间落后于听众感知的当下（2026-12-02）。
+        """
         hour, min = self.common.get_bj_time(6)
+        min += 1
+        if min >= 60:
+            min = 0
+            hour = (hour + 1) % 24
         if 0 <= hour < 6:
             return f"凌晨{hour}点{min}分"
         if 6 <= hour < 9:
@@ -117,6 +126,9 @@ class TaskScheduler:
         if not isinstance(copy_list, list) or not copy_list:
             logger.warning(f"[{source_label}] 文案列表为空，本轮跳过")
             return None
+        if self._is_in_singing():
+            logger.info(f"[{source_label}] 唱歌进行中，跳过本轮定时任务播报（报时文案将过时）")
+            return None
         random_copy = random.choice(copy_list)
 
         content = self._replace_variables(random_copy, self._build_variables())
@@ -130,6 +142,26 @@ class TaskScheduler:
         if self.my_handle:
             self.my_handle.process_data(data, "schedule")
         return content
+
+    def _is_in_singing(self) -> bool:
+        """唱歌冻结态检测（点歌进入唱歌时间后，定时任务报时文案会过时）。
+
+        单一事实源 = CopySpecialStateHolder（宿主 My_handle.audio），
+        FROZEN=song_frozen 表示正在唱歌。状态转移只进不退、state 为单一
+        枚举引用（赋值原子），从调度线程无锁读符合状态机契约的兜底。
+        宿主未初始化 / 状态机未创建 → 视为不在唱歌（不阻断）。
+        """
+        audio = getattr(self.my_handle, "audio", None) if self.my_handle else None
+        if audio is None:
+            return False
+        holder = getattr(audio, "_copy_state_holder", None)
+        if holder is None:
+            return False
+        try:
+            from utils.audio.copy_special_state import CopySpecialState
+            return holder.state is CopySpecialState.FROZEN
+        except Exception:
+            return False
 
     def schedule_task(self, index: int):
         """
