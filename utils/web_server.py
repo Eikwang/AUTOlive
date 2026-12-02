@@ -375,6 +375,45 @@ class WebServer:
             except Exception as e:
                 return {"code": -1, "message": f"获取 EDTalk 状态失败：{e}"}
 
+        @self.app.get("/queue_observation")
+        def queue_observation():
+            """队列观测面板数据源（2026-12-02 跨进程根修批次 R1）。
+
+            面板在 webui 进程轮询此端点（queue_observation.py）——原实现
+            进程内直读 APP_HOLDER["app"].my_handle.audio，双进程拓扑下
+            my_handle 恒 None（webui 无播放链），面板恒显"系统未运行"。
+            快照发生在本进程（main.py 运行时），webui 经既有代理链路读取
+            （/edtalk_status 同位对齐模式）。
+
+            envelope 差异明示：本端点=顶层键（无 data 包裹），面板按顶层
+            解析；/edtalk_status 为 data 包裹——两契约并存勿混用。
+            def（非 async def）：get_audio_info 含锁外队列扫描，走 FastAPI
+            线程池执行，不占事件循环（有意偏差，非疏漏）。
+
+            监听面陈述：8082 绑 0.0.0.0（局域网可达）——本端点为 pre-filter
+            弹幕原文的新读取面（截断 [:80]×[:20] 条），在既有无鉴权已接受
+            姿态下接受并在风险台账单列（只读、无写面限定）。
+            """
+            try:
+                audio = getattr(self.my_handle, "audio", None)
+                if audio is None or not hasattr(audio, "get_audio_info"):
+                    return {"code": 200, "available": False,
+                            "reason": "主系统音频模块未初始化"}
+                info = audio.get_audio_info() or {}
+                # 快照键缺失=快照生成失败（get_audio_info 内部吞错——双层静默
+                # 防线：此处显式标记，面板显示警示而非"健康空队列"假绿）
+                obs = info.get("queue_observation")
+                snapshot_ok = obs is not None
+                return {"code": 200, "available": True,
+                        "snapshot_ok": snapshot_ok,
+                        "snapshot_reason": None if snapshot_ok else "快照生成失败（queue_observation 键缺失）",
+                        "queue_observation": obs or {},
+                        "obs": info.get("obs") or {},
+                        "wait_play_audio_num": info.get("wait_play_audio_num"),
+                        "wait_synthesis_msg_num": info.get("wait_synthesis_msg_num")}
+            except Exception as e:
+                return {"code": -1, "message": f"获取队列观测失败：{e}"}
+
         logger.info("API路由注册完成")
     
     def start_api_server(self, host: str = "0.0.0.0", port: int = 8000):
