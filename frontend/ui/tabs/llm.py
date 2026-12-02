@@ -433,7 +433,7 @@ def _create_fastrag_card(
                 "改后需重启系统生效。显存参考：INT4 约 -1.0GB/项；"
                 "1.5B 模型效果更好，但显存占用与推理耗时更高（首次启动冷加载更慢）。"
             ).style("color: var(--text-hint); font-size: var(--font-size-assist, 12px)")
-            with ui.grid(columns=3):
+            with ui.grid(columns=4):
                 ui.select(
                     options={"Qwen2.5-0.5B-Instruct": "千问2.5-0.5B（默认，性能开销低）",
                              "Qwen2.5-1.5B-Instruct": "千问2.5-1.5B（效果更好，开销更高）"},
