@@ -172,15 +172,15 @@ class TestInjectRoomsRunningIdempotent(unittest.TestCase):
 
     def test_running_room_reinject_logs_info_not_error(self):
         bridge = _InjectStubBridge({
-            "douyin:566272924133": {"platform": "douyin", "room_id": "566272924133",
+            "douyin:10001": {"platform": "douyin", "room_id": "10001",
                                     "status": "running", "engine_type": "webws:douyin"}})
         svc = _InjectStubService(bridge, [
-            {"platform": "douyin", "room_id": "566272924133", "enabled": True}])
+            {"platform": "douyin", "room_id": "10001", "enabled": True}])
         with patch.object(dc, "logger") as mock_logger:
             self._run(svc)
         # 监听不中断：房间仍在注册表且保持 running
-        self.assertIn("douyin:566272924133", bridge._rooms)
-        self.assertEqual(bridge._rooms["douyin:566272924133"]["status"], "running")
+        self.assertIn("douyin:10001", bridge._rooms)
+        self.assertEqual(bridge._rooms["douyin:10001"]["status"], "running")
         # 不应有任何「注入房间…失败」ERROR
         err_msgs = [str(c.args[0]) for c in mock_logger.error.call_args_list]
         self.assertFalse(any("注入房间" in m and "失败" in m for m in err_msgs),
