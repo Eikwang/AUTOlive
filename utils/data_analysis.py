@@ -235,12 +235,20 @@ class Data_Analysis:
             option = {
                 'title': {
                     'text': '积分表数据统计',
-                    'left': 'center'
+                    'left': 'center',
+                    'top': 8
                 },
                 'legend': {
                     'data': ['总积分', '观看数', '签到数', '总金额'],
-                    'top': 30,
-                    'bottom': 30
+                    'top': 38
+                },
+                # 绘图区整体下移：默认 top(60px) 会顶到标题/图例行造成重叠
+                'grid': {
+                    'left': 16,
+                    'right': 24,
+                    'top': 110,
+                    'bottom': 30,
+                    'containLabel': True
                 },
                 'dataset': [
                     {
