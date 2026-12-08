@@ -1036,13 +1036,17 @@ class DrawerLayout:
                 margin: 12px 12px 8px 12px;
             ''')
 
-            # 分组导航容器
+            # 分组导航容器（2026-12-08 用户裁决：上下内边距归零——选中项高亮
+            # 需覆盖整个菜单栏行，首/尾项选中时上下不留深色边；
+            # gap:0 覆盖 .nicegui-column 默认 gap——默认 1rem 间隙在行与行之间
+            # 透出深底色，是高亮块与上下线条之间出现黑边/文字偏离线条居中的根因）
             self.group_nav_container = ui.column().classes('hide-scrollbar').style('''
                 width: 100%;
                 flex: 1;
                 overflow-y: auto;
                 overflow-x: hidden;
-                padding: 8px 0;
+                padding: 0;
+                gap: 0;
             ''')
 
             # 渲染分组导航
@@ -1131,21 +1135,28 @@ class DrawerLayout:
                 functions = group.get("functions", [])
                 is_selected = (self.current_group == group_name)
 
-                # 分组按钮 - 选中状态样式
+                # 分组按钮 - 选中状态样式（2026-12-08 用户裁决：与二级菜单完全统一
+                # ——bg-selected + 3px 主色左条；分割线由行自身 border-bottom 承载，
+                # 原独立 ui.separator 的 4px 垂直外边距是选中项上下黑边的根因）
                 bg_color = 'var(--bg-selected)' if is_selected else 'transparent'
                 border_left = '3px solid var(--color-primary)' if is_selected else '3px solid transparent'
                 icon_color = 'var(--color-primary)' if is_selected else 'var(--text-hint)'
                 text_color = 'var(--text-title)' if is_selected else 'var(--text-body)'
-                text_weight = 'var(--font-weight-title)' if is_selected else 'var(--font-weight-emphasis)'
+                # 导航字体批次：两级菜单统一 +2px 并加粗（600），选中态靠颜色区分
+                text_weight = 'var(--font-weight-title)'
 
                 group_row = ui.row().style(f'''
                     width: 100%;
                     position: relative;
                     cursor: pointer;
-                    padding: 12px 16px;
+                    margin: 0;
+                    gap: 0;
+                    height: 44px;
+                    padding: 0 16px;
                     align-items: center;
                     background: {bg_color};
                     border-left: {border_left};
+                    border-bottom: 1px solid var(--divider-color);
                     transition: all var(--transition-fast);
                 ''')
                 group_row.on('click', lambda e, g=group_name: self.select_group(g))
@@ -1165,11 +1176,11 @@ class DrawerLayout:
                     ui.icon(icon).style(f'''
                         margin-right: 8px;
                         color: {icon_color};
-                        font-size: 18px;
+                        font-size: 20px;
                         transition: color var(--transition-fast);
                     ''')
                     ui.label(group_name).style(f'''
-                        font-size: var(--font-size-body);
+                        font-size: calc(var(--font-size-body) + 2px);
                         font-weight: {text_weight};
                         color: {text_color};
                         flex: 1;
@@ -1186,9 +1197,6 @@ class DrawerLayout:
                             min-width: 20px;
                             height: 18px;
                         ''')
-
-                # 分割线
-                ui.separator().style('margin: 4px 12px; background-color: var(--divider-color);')
 
     def _on_global_search(self, keyword: str):
         """全局搜索处理"""
@@ -1446,11 +1454,13 @@ class DrawerLayout:
                         color: var(--text-title);
                     ''')
 
-                # 功能列表容器（单列列表）
+                # 功能列表容器（单列列表；gap:0 同分组导航——消除 .nicegui-column
+                # 默认 1rem 行间隙，保证选中高亮与上下线条之间零深色缝）
                 self.function_list_container = ui.column().classes('hide-scrollbar').style('''
                     width: 100%;
                     flex: 1;
                     overflow-y: auto;
+                    gap: 0;
                 ''')
 
                 # 渲染功能列表
@@ -1503,17 +1513,23 @@ class DrawerLayout:
                 func_name = func["name"]
                 is_selected = (self.current_function == func_name)
 
-                # 选中状态样式
+                # 选中状态样式（2026-12-08 用户裁决：与一级菜单完全统一）
                 item_bg = 'var(--bg-selected)' if is_selected else 'transparent'
                 item_border_left = '3px solid var(--color-primary)' if is_selected else '3px solid transparent'
                 name_color = 'var(--text-title)' if is_selected else 'var(--text-body)'
-                name_weight = 'var(--font-weight-title)' if is_selected else 'var(--font-weight-emphasis)'
+                # 导航字体批次：与一级菜单统一 +2px 加粗（600），选中态靠颜色区分
+                name_weight = 'var(--font-weight-title)'
 
-                # 列表项容器
+                # 列表项容器（2026-12-08 用户裁决：定高 44px 与一级菜单行高一致，
+                # 内容垂直居中——文字严格处于上下线条正中）
                 with ui.column().style(f'''
                     width: 100%;
+                    gap: 0;
                     cursor: pointer;
-                    padding: 12px 16px;
+                    height: 44px;
+                    justify-content: center;
+                    padding: 0 16px;
+                    margin: 0;
                     border-bottom: 1px solid var(--divider-color);
                     border-left: {item_border_left};
                     background: {item_bg};
@@ -1537,19 +1553,22 @@ class DrawerLayout:
                     list_item.on('click', lambda e, name=func_name: self._on_function_click(name))
 
                     # 第一行：功能名称和启用开关（任务6：仅"有启用"功能渲染开关，
-                    # 直绑业务路径；无启用功能不渲染——D-B1；min-height 统一行高）
+                    # 直绑业务路径；无启用功能不渲染——D-B1；
+                    # 2026-12-08 二级菜单定高 44px 批次：外层容器已垂直居中，
+                    # 行不再设 min-height，避免双重高度基准）
                     with ui.row().style('''
                         width: 100%;
+                        display: flex;
                         align-items: center;
                         justify-content: space-between;
-                        min-height: 36px;
                     '''):
                         # 功能名称（点击行为已上移到容器，跟随容器热区）
                         ui.label(func_name).style(f'''
-                            font-size: var(--font-size-body);
+                            font-size: calc(var(--font-size-body) + 2px);
                             font-weight: {name_weight};
                             color: {name_color};
                             flex: 1;
+                            line-height: 1.2;
                             transition: all var(--transition-fast);
                         ''')
 
@@ -1560,8 +1579,8 @@ class DrawerLayout:
                             ui.switch(
                                 value=bool(get_nested_value(self.config, *enable_path)),
                                 on_change=lambda e, name=func_name, path=enable_path: self._on_enable_switch(name, path, e)
-                            ).style('transform: scale(0.85);').props(
-                                f'aria-label={func_name}'
+                            ).props('dense').props(f'aria-label={func_name}').style(
+                                'transform: scale(0.85);'
                             ).on('click', js_handler='(e) => e.stopPropagation()')
 
                     # 第二行：功能描述（可选）

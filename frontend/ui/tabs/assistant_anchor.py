@@ -59,10 +59,12 @@ def create_assistant_anchor_tab(
             value=_audio_syn_val
         ).style("width:100%;"), ("assistant_anchor", "audio_synthesis_type"))
 
-    # 触发类型（v2 十项枚举；checkbox 补落盘修 F2）
+    # 触发类型（v2 十项枚举；2026-12-08 用户裁决：布尔按钮五列两行——
+    # checkbox+副标题退役，改"文字左对齐+布尔按钮居文字后方"，按钮右缘对齐；
+    # 原副标题语义保留为按钮 tooltip；落盘逻辑不变：整表重建写 assistant_anchor.type）
     with ui.card().style(card_css):
-        ui.label("触发类型（勾选后该类信息走助播流程：助播 TTS 合成并系统消费，与数字人并行）")
-        # (config 值, 显示文案, 副标题)——复读归拢"聊天"（D2 终门 uc1a）
+        ui.label("触发类型（开启后该类信息走助播流程：助播 TTS 合成并系统消费，与数字人并行）")
+        # (config 值, 显示文案, tooltip)——复读归拢"聊天"（D2 终门 uc1a）
         assistant_anchor_type_list = [
             ("ai_chat", "AI对话", "弹幕由助播播报：助播知识库优先，未命中走 LLM"),
             ("chat", "聊天", "含聊天页消息与复读内容（复读不再抢占数字人）"),
@@ -76,23 +78,46 @@ def create_assistant_anchor_tab(
             ("song", "点歌", "点歌匹配结果文案由助播播出（歌曲音频走编排）"),
         ]
         _current_types = set(str(t) for t in (get_nested_value(config, "assistant_anchor", "type") or []))
-        _type_boxes: Dict[str, Any] = {}
+        _type_states: Dict[str, bool] = {t: (t in _current_types) for t, _l, _tip in assistant_anchor_type_list}
+        _type_btns: Dict[str, Any] = {}
 
         def _persist_types():
-            """勾选落盘（修 F2）：整表重建写回 assistant_anchor.type（窄端点链）。"""
-            checked = [t for t, box in _type_boxes.items() if box.value]
+            """按钮态落盘：整表重建写回 assistant_anchor.type（窄端点链）。"""
+            checked = [t for t, v in _type_states.items() if v]
             set_config_callback("assistant_anchor", "type", value=checked)
 
-        with ui.row().style("flex-wrap:wrap; gap:8px;"):
-            for _t, _label, _sub in assistant_anchor_type_list:
-                with ui.column().style("min-width:180px;"):
-                    # 值变化监听用实例方法 .on_value_change（NiceGUI 陷阱：
-                    # 构造函数无 on_value_change kwarg——ui.checkbox 仅收
-                    # text/value/on_change；实例方法才携带 ValueChangeEventArguments）
-                    _box = ui.checkbox(text=_label, value=_t in _current_types)
-                    _box.on_value_change(lambda: _persist_types())
-                    _type_boxes[_t] = _box
-                    ui.label(_sub).style('font-size: var(--font-size-assist, 12px); opacity: 0.7;')
+        def _apply_type_btn(_t: str):
+            """按钮视觉态：开启=主色实心+对勾，关闭=灰描边+空心圈。"""
+            _b = _type_btns[_t]
+            if _type_states[_t]:
+                _b.props(remove='outline color=grey-7 icon=radio_button_unchecked')
+                _b.props('color=primary icon=check')
+            else:
+                _b.props(remove='color=primary icon=check')
+                _b.props('outline color=grey-7 icon=radio_button_unchecked')
+
+        def _on_type_toggle(_t: str):
+            _type_states[_t] = not _type_states[_t]
+            _apply_type_btn(_t)
+            _persist_types()
+
+        with ui.grid(columns=5):
+            # 布局（2026-12-08 用户裁决三轮）：文字并入按钮——外框连同文字整体
+            # 包裹；开启=主色实心+对勾+文字高亮（白），关闭=灰描边+文字灰；
+            # 功能组之间靠 grid 默认列间隔
+            for _t, _label, _tip in assistant_anchor_type_list:
+                _b = ui.button(
+                    _label,
+                    on_click=lambda _t=_t: _on_type_toggle(_t),
+                ).props('dense no-caps').style(
+                    # 2026-12-08 完工批次：按钮文字 +1 字号并加粗（600），
+                    # 与整体按钮设计对齐——开启时白字加粗更醒目
+                    'width:100%;'
+                    'font-size: calc(var(--font-size-body) + 1px);'
+                    'font-weight: var(--font-weight-title);')
+                _b.tooltip(_tip)
+                _type_btns[_t] = _b
+                _apply_type_btn(_t)
 
     # 文本匹配（唯一格式=一问一答：问题|答案；json 项已退役——F6 实证
     # 两格式历来同一管道行加载器，存量 format=json 经 settings 迁移为 text）
