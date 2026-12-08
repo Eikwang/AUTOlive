@@ -162,6 +162,14 @@ def create_tts_tab(
                 _prompt_area.set_visibility(not e.value)
                 set_config_callback("gpt_sovits", "params", "ref_free", value=e.value)
 
+            # 布局（2026-12-08 用户裁决）：ref_free 开关独占一行；参考音频/参考文本
+            # 同行并列（关 ref_free 才显示参考文本列）
+            ui.switch(
+                '无参考文本模式（ref_free）',
+                value=_ref_free_val,
+                on_change=_on_ref_free_toggle,
+            ).style(switch_internal_css).tooltip('开启=合成不使用参考文本（默认）；关闭=下方参考文本参与合成')
+
             with ui.grid(columns=2):
                 _ref_paths_cfg = normalize_ref_paths(
                     get_nested_value(config, "gpt_sovits", "params", "ref_audio_paths"))
@@ -176,20 +184,15 @@ def create_tts_tab(
                         "gpt_sovits", "params", "ref_audio_paths",
                         value=normalize_ref_paths(e.value)),
                 ).style("width:100%;")
-                ui.switch(
-                    '无参考文本模式（ref_free）',
-                    value=_ref_free_val,
-                    on_change=_on_ref_free_toggle,
-                ).style(switch_internal_css)
-            # 参考文本（2026-10-29 恢复）：逐行对应参考音频；ref_free 开启时隐藏
-            _prompt_area = ui.textarea(
-                label='参考文本（与参考音频逐行对应）',
-                value="\n".join(_prompt_texts_cfg),
-                placeholder='第 i 行文本 = 第 i 行参考音频的逐字转写（含标点）；第一行为主参考文本参与合成，辅助参考行存档匹配',
-                on_change=lambda e: set_config_callback(
-                    "gpt_sovits", "params", "prompt_texts",
-                    value=normalize_prompt_texts(e.value)),
-            ).style("width:100%;")
+                # 参考文本（2026-10-29 恢复）：逐行对应参考音频；ref_free 开启时隐藏
+                _prompt_area = ui.textarea(
+                    label='参考文本（与参考音频逐行对应）',
+                    value="\n".join(_prompt_texts_cfg),
+                    placeholder='第 i 行文本 = 第 i 行参考音频的逐字转写（含标点）；第一行为主参考文本参与合成，辅助参考行存档匹配',
+                    on_change=lambda e: set_config_callback(
+                        "gpt_sovits", "params", "prompt_texts",
+                        value=normalize_prompt_texts(e.value)),
+                ).style("width:100%;")
             _prompt_area.set_visibility(not _ref_free_val)
             with ui.grid(columns=2):
                 FormField.create_select(label='参考语种', options={'zh':'中文', 'ja':'日文', 'en':'英文', 'ko':'韩文', 'yue':'粤语', 'auto':'自动'},

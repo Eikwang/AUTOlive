@@ -51,7 +51,8 @@ def create_translate_tab(
     # 百度翻译
     with ui.card().style(card_css):
         ui.label("百度翻译")
-        with ui.grid(columns=3):
+        # 四参数两行两列（2026-12-08 用户裁决）
+        with ui.grid(columns=2):
             _auto_save(ui.input(label='APP ID', value=get_nested_value(config, "translate", "baidu", "appid"), placeholder='翻译开放平台 开发者中心 APP ID').style("width:100%;"), ("translate", "baidu", "appid"))
             _auto_save(ui.input(label='密钥', value=get_nested_value(config, "translate", "baidu", "appkey"), placeholder='翻译开放平台 开发者中心 密钥').style("width:100%;"), ("translate", "baidu", "appkey"))
             _auto_save(ui.select(

@@ -19,7 +19,6 @@ frontend/
 │   ├── layout.py                  # UI布局
 │   ├── components/                # UI组件
 │   │   ├── __init__.py            # 组件导出
-│   │   ├── navigation.py          # 导航标签页组件
 │   │   ├── theme.py               # 主题管理组件
 │   │   ├── search.py              # 搜索过滤组件
 │   │   ├── control_buttons.py     # 控制按钮组件
@@ -61,7 +60,6 @@ frontend/
 
 #### UI组件 (ui/components/)
 提供可复用的UI组件：
-- **NavigationTabs**: 导航标签页组件
 - **ThemeManager**: 主题管理组件
 - **SearchFilter**: 搜索过滤组件
 - **ControlButtons**: 控制按钮组件

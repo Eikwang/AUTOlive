@@ -54,14 +54,14 @@ def create_local_qa_tab(
 
     with ui.card().style(card_css):
         ui.label('音频匹配问答')
-        with ui.grid(columns=3):
-            with ui.column().style("width:100%;"):
-                _auto_save(ui.switch('启用音频匹配', value=get_nested_value(config, "local_qa", "audio", "enable")).style(switch_internal_css), ("local_qa", "audio", "enable"))
-                _auto_save(ui.select(
-                    label='匹配档位',
-                    options={'包含关系': '包含关系（精确+包含）', '相似度匹配': '相似度匹配（精确+包含+相似度）'},
-                    value=get_nested_value(config, "local_qa", "audio", "type")
-                ).style("width:100%;"), ("local_qa", "audio", "type"))
-            with ui.column().style("width:100%;"):
-                _auto_save(ui.input(label='音频存储路径', placeholder='音频目录路径（非单个文件）', value=get_nested_value(config, "local_qa", "audio", "file_path")).style("width:100%;").tooltip('音频目录路径：音频文件名（去扩展名）即问题；命中直接播放该音频'), ("local_qa", "audio", "file_path"))
-                _auto_save(ui.input(label='音频最低相似度', placeholder='最低音频匹配相似度', value=get_nested_value(config, "local_qa", "audio", "similarity")).style("width:100%;"), ("local_qa", "audio", "similarity"))
+        # 布局（2026-12-08 用户裁决）：匹配档位与音频存储路径同行并列——
+        # 平铺两列网格，行序：开关|相似度 → 档位|路径
+        with ui.grid(columns=2):
+            _auto_save(ui.switch('启用音频匹配', value=get_nested_value(config, "local_qa", "audio", "enable")).style(switch_internal_css), ("local_qa", "audio", "enable"))
+            _auto_save(ui.input(label='音频最低相似度', placeholder='最低音频匹配相似度', value=get_nested_value(config, "local_qa", "audio", "similarity")).style("width:100%;"), ("local_qa", "audio", "similarity"))
+            _auto_save(ui.select(
+                label='匹配档位',
+                options={'包含关系': '包含关系（精确+包含）', '相似度匹配': '相似度匹配（精确+包含+相似度）'},
+                value=get_nested_value(config, "local_qa", "audio", "type")
+            ).style("width:100%;"), ("local_qa", "audio", "type"))
+            _auto_save(ui.input(label='音频存储路径', placeholder='音频目录路径（非单个文件）', value=get_nested_value(config, "local_qa", "audio", "file_path")).style("width:100%;").tooltip('音频目录路径：音频文件名（去扩展名）即问题；命中直接播放该音频'), ("local_qa", "audio", "file_path"))

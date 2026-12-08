@@ -295,11 +295,14 @@ def _create_fastrag_card(
                   "（custom_llm 固定 OpenAI-compatible 协议）")
 
         with ui.grid(columns=3):
-            FormField.create_input(
+            FormField.create_number(
                 label="服务端口（启动时环境变量注入）",
-                value=str(get_nested_value(config, "fastrag", "port", default=11420)),
-                on_change=lambda e: set_config_callback("fastrag", "port", value=int(e.value or 11420)),
-                tooltip="config.json 为 UI 真源，启动时经 FASTRAG__SERVER__PORT 注入；改后需重启 server",
+                value=int(get_nested_value(config, "fastrag", "port", default=11420)),
+                min_value=1,
+                max_value=65535,
+                step=1,
+                on_change=lambda e: set_config_callback("fastrag", "port", value=int(e.value)),
+                tooltip="config.json 为 UI 真源，启动时经 FASTRAG__SERVER__PORT 注入；改后需重启 server（1-65535）",
                 style="width:100%;",
             )
             FormField.create_input(

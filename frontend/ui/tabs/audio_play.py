@@ -73,7 +73,8 @@ def create_audio_play_tab(
         with ui.grid(columns=2):
             device_select = ui.select(
                 label='输出设备', options={'-1': '系统默认'}, value='-1',
-            ).style("width:100%;").tooltip('枚举系统输出声卡；打开失败时自动回退系统默认设备并报错（R1）')
+                with_input=True,  # 声卡枚举可达数十项，键入过滤（搜索下拉统一 2026-12-08）
+            ).style("width:100%;").tooltip('枚举系统输出声卡；打开失败时自动回退系统默认设备并报错（R1）；可键入关键字过滤设备')
             # X8（2026-11-06 批次）：文案标注队列环节与机制——本参数约束 builtin
             # 播放器内部缓冲队列（audio_json_list），与互动设置页的合成产物队列
             # 上限（filter.voice_tmp_path_queue_max_len）是链路相邻的两层

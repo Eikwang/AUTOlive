@@ -128,9 +128,9 @@ def create_choose_song_tab(
     # ---------- 礼物点歌映射表+匹配预演（D4：choose_song.gift_song_map 新键） ----------
     with ui.card().style(card_css):
         # 2026-11-17 前端布局批次（任务七②）：礼物点歌模块 ui.expansion 可折叠，
-        # 对齐 filter_queue 同款 expansion+icon+classes 用法（展开内容不变；
-        # value=False 默认折叠维持现状）
-        with ui.expansion("礼物点歌（礼物事件映射歌曲播放）", icon="redeem", value=False).classes('w-full'):
+        # 对齐 filter_queue 同款 expansion+icon+classes 用法；
+        # 2026-12-08 用户裁决：默认展开（value=True）
+        with ui.expansion("礼物点歌（礼物事件映射歌曲播放）", icon="redeem", value=True).classes('w-full'):
             # 启用开关（2026-10-31 点歌审查批次：gift_song_enable——开启后礼物命中
             # 映射即点歌播放、关键词点歌仅回应引导文案；关闭后关键词直点歌、礼物仅答谢）
             with ui.row().style("width:100%;align-items:center;gap:12px"):
@@ -290,9 +290,9 @@ def create_choose_song_tab(
     # ---------- 歌曲翻唱（C-3：折叠分组防卡片墙，Design P4/P7） ----------
     with ui.card().style(card_css):
         # 2026-11-17 前端布局批次（任务七②）：歌曲翻唱模块 ui.expansion 可折叠，
-        # 对齐 filter_queue 同款 expansion+icon+classes 用法（展开内容不变；
-        # value=False 默认折叠维持现状）
-        with ui.expansion("歌曲翻唱（点歌命中自动翻唱→成品自动插播）", icon="mic_external_on", value=False).classes('w-full'):
+        # 对齐 filter_queue 同款 expansion+icon+classes 用法；
+        # 2026-12-08 用户裁决：默认展开（value=True）
+        with ui.expansion("歌曲翻唱（点歌命中自动翻唱→成品自动插播）", icon="mic_external_on", value=True).classes('w-full'):
             # ① 队列状态卡（/cover/status 轮询；to_thread 解耦事件循环——nicegui3 教训）
             status_lab = ui.label("队列状态查询中…").style("font-size:12px;color:var(--text-secondary)")
 
@@ -476,7 +476,8 @@ def create_choose_song_tab(
                     saved_pid = next(iter(opts))
                 _auto_save(ui.select(label='翻唱音色档案（RVC）',
                                      value=saved_pid,
-                                     options=opts).style("width:100%;"),
+                                     options=opts,
+                                     with_input=True).style("width:100%;"),
                            keys=("choose_song", "cover_profile_id"))
                 with ui.column().style("width:100%"):
                     # 2026-11-17 前端布局批次（任务七①）：滑块改数值输入框——

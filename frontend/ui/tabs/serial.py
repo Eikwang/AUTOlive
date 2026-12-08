@@ -152,7 +152,7 @@ def create_serial_tab(
                     with ui.grid(columns=3):
                         current_name = str(serial_config.get("serial_name", "COM1") or "")
                         port_select = _auto_save(
-                            ui.select(label=f"串口名#{index + 1}", value=current_name, options=_initial_port_options(current_name)).style("width:100%;"),
+                            ui.select(label=f"串口名#{index + 1}", value=current_name, options=_initial_port_options(current_name), with_input=True).style("width:100%;"),
                             keys=("serial", "config", str(index), "serial_name"))
                         baud_select = _auto_save(
                             ui.select(label=f"波特率#{index + 1}", value=str(serial_config.get("baudrate", "115200")), options=_BAUD_OPTIONS).style("width:100%;"),

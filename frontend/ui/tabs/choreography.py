@@ -774,10 +774,11 @@ def create_choreography_tab(
                 legacy = 1 if ti == 0 else int(tiers[ti - 1].get("max_count", 0)) + 1
             with ui.row().style("width:100%;align-items:flex-end;gap:8px;margin-left:44px"):
                 ui.label(f"档位 {ti + 1}").style("min-width:64px;color: var(--text-hint)")
-                FormField.create_input(
-                    label='从第 N 次起', value=str(legacy if legacy is not None else ""),
+                FormField.create_number(
+                    label='从第 N 次起', value=int(legacy if legacy is not None else 1),
+                    min_value=1, step=1,
                     on_change=lambda e, tr=tier: tr.__setitem__(
-                        "min_count", int(e.value) if str(e.value or "").strip().isdigit() else 0),
+                        "min_count", int(e.value)),
                     tooltip="从第 N 次触发起使用本档片段（须严格递增；=1 则首次触发即用本档）；"
                             "每次触发进入档位计次（他键触发清零）",
                     style="width:110px;")

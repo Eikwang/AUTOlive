@@ -33,7 +33,6 @@ from utils import alarm_notifier
 
 # 导入UI模块
 from frontend.ui.components import (
-    NavigationTabs,
     ControlButtons,
     LoginForm,
     ThemeManager,
@@ -383,7 +382,6 @@ class AutoliveApp:
         self.theme_manager = init_theme_manager(self.config._config)
         
         # 初始化UI组件
-        self.navigation_tabs = NavigationTabs(self.config._config)
         self.control_buttons = ControlButtons(self.config._config)
         self.login_form = LoginForm(self.config._config)
         self.theme_manager_ui = ThemeManager(self.config._config)

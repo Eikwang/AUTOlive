@@ -9,7 +9,6 @@ from typing import Any, Callable, Dict, List, Optional
 from .config_helper import get_nested_value, safe_get_theme_config
 
 # 导入所有组件
-from .navigation import NavigationTabs
 from .theme import ThemeManager
 from .search import SearchFilter
 from .control_buttons import ControlButtons
@@ -125,6 +124,7 @@ class FormField:
         width: str = "250px",
         tooltip: Optional[str] = None,
         style: Optional[str] = None,
+        use_input: bool = False,
         **kwargs
     ):
         """
@@ -137,6 +137,8 @@ class FormField:
             on_change: 值变化事件处理函数
             width: 宽度
             tooltip: 提示信息
+            use_input: 可搜索下拉（with_input，键入关键字过滤选项；
+                       长列表场景应开启，如音色/模型/设备清单）
         """
         # 从 style 参数中提取宽度
         width = FormField._extract_width(style, width)
@@ -152,7 +154,8 @@ class FormField:
             label=label,
             options=options,
             value=value,
-            on_change=on_change
+            on_change=on_change,
+            with_input=use_input,
         ).style(f"width:{width};")
 
         if tooltip:
@@ -224,11 +227,13 @@ class FormField:
         max_value: Optional[float] = None,
         step: float = 1,
         on_change: Optional[Callable] = None,
-        width: str = "150px"
+        width: str = "150px",
+        tooltip: Optional[str] = None,
+        style: Optional[str] = None,
     ):
         """
         创建数字输入框
-        
+
         Args:
             label: 标签文本
             value: 初始值
@@ -237,24 +242,41 @@ class FormField:
             step: 步长
             on_change: 值变化事件处理函数
             width: 宽度
+            tooltip: 提示信息
+            style: 样式串（可携带 width:...）
         """
+        # 从 style 参数中提取宽度
+        width = FormField._extract_width(style, width)
         props = {}
         if min_value is not None:
             props['min'] = min_value
         if max_value is not None:
             props['max'] = max_value
-        
+
+        def _guarded_change(e):
+            # ui.number 清空时 e.value 为 None（数字输入统一改造 2026-12-08）：
+            # 跳过落盘，避免 int(None) 异常或把 None 写进 config
+            if e.value is None:
+                return
+            if on_change:
+                on_change(e)
+
         number_field = ui.number(
             label=label,
             value=value,
             step=step,
-            on_change=on_change,
+            on_change=_guarded_change if on_change else None,
             format='%d' if step >= 1 else '%.2f'
         ).style(f"width:{width};")
-        
+
         if props:
             number_field.props(' '.join(f'{k}={v}' for k, v in props.items()))
-        
+
+        if tooltip:
+            number_field.tooltip(tooltip)
+
+        FormField._attach_blur_save(number_field, _guarded_change if on_change else None)
+
         return number_field
 
 
@@ -334,7 +356,6 @@ __all__ = [
     'CardContainer',
     'ButtonGroup',
     'NotificationHelper',
-    'NavigationTabs',
     'ThemeManager',
     'SearchFilter',
     'ControlButtons',

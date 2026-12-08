@@ -236,6 +236,7 @@ def create_visual_body_tab(
             value=str(get_nested_value(config, "edtalk_realtime", "character_dir",
                                        default="wy") or "wy"),
             on_change=_switch_role,
+            with_input=True,  # 角色随训练主播流程增长，键入过滤（搜索下拉统一 2026-12-08）
         ).style("width:100%;").tooltip(
             "以角色名为单位切换数字人模型（训练主播流程的微调结果）；"
             "服务运行中将自动重启加载，画面会中断约 20-40 秒").classes("w-full")

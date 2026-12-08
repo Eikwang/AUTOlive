@@ -318,22 +318,31 @@ def create_train_streamer_tab(
         #           默认值单一事实源表：iter=50000/epoch=2(uc2b)/batch=4/lr 三段/amp 开） ----------
         with ui.expansion("高级参数").style("width:100%"):
             with ui.grid(columns=3):
-                FormField.create_input(
+                FormField.create_number(
                     label="底模微调 iter（1000-1000000）",
-                    value=str(get_nested_value(config, "train_streamer", "fine_tune_iter", default=50000)),
-                    on_change=lambda e: set_config_callback("train_streamer", "fine_tune_iter", value=int(e.value or 50000)),
+                    value=int(get_nested_value(config, "train_streamer", "fine_tune_iter", default=50000)),
+                    min_value=1000,
+                    max_value=1000000,
+                    step=1,
+                    on_change=lambda e: set_config_callback("train_streamer", "fine_tune_iter", value=int(e.value)),
                     style="width:100%;",
                 )
-                FormField.create_input(
+                FormField.create_number(
                     label="口型微调 epoch（1-10）",
-                    value=str(get_nested_value(config, "train_streamer", "epoch", default=2)),
-                    on_change=lambda e: set_config_callback("train_streamer", "epoch", value=int(e.value or 2)),
+                    value=int(get_nested_value(config, "train_streamer", "epoch", default=2)),
+                    min_value=1,
+                    max_value=10,
+                    step=1,
+                    on_change=lambda e: set_config_callback("train_streamer", "epoch", value=int(e.value)),
                     style="width:100%;",
                 )
-                FormField.create_input(
+                FormField.create_number(
                     label="batch_size（1-32）",
-                    value=str(get_nested_value(config, "train_streamer", "batch_size", default=4)),
-                    on_change=lambda e: set_config_callback("train_streamer", "batch_size", value=int(e.value or 4)),
+                    value=int(get_nested_value(config, "train_streamer", "batch_size", default=4)),
+                    min_value=1,
+                    max_value=32,
+                    step=1,
+                    on_change=lambda e: set_config_callback("train_streamer", "batch_size", value=int(e.value)),
                     style="width:100%;",
                 )
                 FormField.create_input(
