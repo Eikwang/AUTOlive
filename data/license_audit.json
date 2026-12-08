@@ -1,0 +1,3647 @@
+{
+ "total": 607,
+ "rows": [
+  {
+   "name": "absl_py",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "accelerate",
+   "license": "Apache",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "addict",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "aiofile",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiofiles",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiohappyeyeballs",
+   "license": "PSF-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiohttp",
+   "license": "Apache-2.0 AND MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiohttp_cors",
+   "license": "Apache License, Version 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aioquic",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiosignal",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aiosqlite",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "albucore",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "albumentations",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aliyun_python_sdk_core",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "aliyun_python_sdk_kms",
+   "license": "Apache",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "altair",
+   "license": "Copyright (c) 2015-2025, Vega-Altair Developers",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "annotated_doc",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "annotated_types",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "antlr4_python3_runtime",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "anyio",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "anytree",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "apscheduler",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "argon2_cffi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "argon2_cffi_bindings",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "argostranslate",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "ascii_colors",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "asgiref",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "asttokens",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "astunparse",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "asyncio",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "asyncio_mqtt",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "async_timeout",
+   "license": "Apache 2",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "attrs",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "audioread",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "audio_separator",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "auraloss",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "authlib",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "autograd",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "av",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "azure_cognitiveservices_speech",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "azure_core",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "Babel",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "backports_ssl_match_hostname",
+   "license": "Python Software Foundation License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "baidu_aip",
+   "license": "Apache License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bardapi",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "basicsr",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bcrypt",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "beartype",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "beautifulsoup4",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "betterproto",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "betterproto2",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bidict",
+   "license": "MPL-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bilibili_api_python",
+   "license": "GPL-3.0-or-later",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "bitarray",
+   "license": "PSF-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bitsandbytes",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "black",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "blinker",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "blis",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "bm25s",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "boto3",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "botocore",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "brotli",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "browser_cookie3",
+   "license": "lgpl",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "budoux",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cachetools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "caio",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "catalogue",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "certifi",
+   "license": "MPL-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cffi",
+   "license": "MIT-0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "chardet",
+   "license": "0BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "charset_normalizer",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "chonkie",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "chonkie_core",
+   "license": "MIT OR Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "click",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cloudpathlib",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "cn2an",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "colorama",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "coloredlogs",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "colorlog",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "confection",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "configargparse",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "configparser",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "construct",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "contourpy",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "crcmod",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cryptography",
+   "license": "Apache-2.0 OR BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ctranslate2",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "curl_cffi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cycler",
+   "license": "Copyright (c) 2015, matplotlib project",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "cyclopts",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cymem",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "cython",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "dashscope",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "datasets",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "decorator",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "defusedxml",
+   "license": "PSFL",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "defuser",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "device_smi",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "diffq_fixed",
+   "license": "Creative Commons Attribution-NonCommercial 4.0 International",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "dill",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "distance",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "distro",
+   "license": "Apache License, Version 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "dlib",
+   "license": "Boost Software License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "dnspython",
+   "license": "ISC",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "doclayout_yolo",
+   "license": "AGPL-3.0",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "docstring_parser",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "docutils",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "edge_tts",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "editdistance",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "einops",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "einx",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "elevenlabs",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "email_validator",
+   "license": "Unlicense",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "emoji",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "eulerapisdk",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "eunjeon",
+   "license": "GPL v3+",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "exa_py",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "exceptiongroup",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "executing",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "facexlib",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fairseq",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "faiss_cpu",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fakeredis",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fake_useragent",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fastapi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fastapi_cli",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "faster_whisper",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fastmcp",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fastmcp_slim",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fasttext_predict",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fast_langdetect",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ffmpeg_python",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "ffmpy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "filelock",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "filetype",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "filterpy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "flask",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "flask_cors",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "flask_socketio",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "flatbuffers",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fonttools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "freesimplegui",
+   "license": "GNU LESSER GENERAL PUBLIC LICENSE",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "frozendict",
+   "license": "LGPL v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "frozenlist",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "fsspec",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ftfy",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "funasr",
+   "license": "The MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "future",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "g2pK",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "g2pk2",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "g2p_en",
+   "license": "Apache Software License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "g4f",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "gast",
+   "license": "BSD 3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gensim",
+   "license": "LGPL-2.1-only",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "gfpgan",
+   "license": "Apache License Version 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gguf",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "gin_config",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gmssl",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "googleapis_common_protos",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "google_ai_generativelanguage",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "google_api_core",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "google_auth",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "google_pasta",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gptcache",
+   "license": "https://opensource.org/license/mit/",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gradio",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "gradio_client",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "graspologic_native",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "greenlet",
+   "license": "MIT AND PSF-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "griffelib",
+   "license": "ISC",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "groovy",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "grpcio",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "grpcio_status",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "grpcio_tools",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "grpclib",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "h",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "h11",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "h2",
+   "license": "The MIT License (MIT)",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "h5py",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hf_gradio",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hf_transfer",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "hf_xet",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hpack",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hparams",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "html2text",
+   "license": "GPL-3.0-or-later",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "httpcore",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "httpcore2",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "httptools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "httpx",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "httpx2",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "httpx_sse",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "huggingface_hub",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "humanfriendly",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hydra_core",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hyperframe",
+   "license": "The MIT License (MIT)",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hyper_connections",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "hyppo",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "idna",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ifaddr",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "imageio",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "imageio_ffmpeg",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "importlib_resources",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "imutils",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "infinity_emb",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "inflect",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "iniconfig",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ipython",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ipython_pygments_lexers",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "iso8601",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "itsdangerous",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "jaconv",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jamo",
+   "license": "http://www.apache.org/licenses/LICENSE-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jaraco.classes",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "jaraco_context",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jaraco_functools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jedi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jieba",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jieba_fast",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jinja2",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "jiter",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jmespath",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "joblib",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "joserfc",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jpype1",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "json5",
+   "license": "Files: Everything except for the benchmarks/*.json files.",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "jsonpatch",
+   "license": "Modified BSD License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonpath_ng",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonpointer",
+   "license": "Modified BSD License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonref",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonschema",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonschema_path",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "jsonschema_specifications",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "json_repair",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "julius",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "kaitaistruct",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "kaldiio",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "keras",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "keyboard",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "keyring",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "kiwisolver",
+   "license": "=========================",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "konlpy",
+   "license": "GPL v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "kornia",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "kornia_rs",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "ko_pron",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langchain",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langchain_core",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langchain_protocol",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langgraph",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langgraph_checkpoint",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langgraph_prebuilt",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langgraph_sdk",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langid",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "langsmith",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "lazy_loader",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ldap3",
+   "license": "LGPL v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "libclang",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "librosa",
+   "license": "ISC",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "lightning_utilities",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "llvmlite",
+   "license": "BSD-2-Clause AND Apache-2.0 WITH LLVM-exception",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "lmdb",
+   "license": "OLDAP-2.8",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "local_attention",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "logbar",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "loguru",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "lxml",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "lz4",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "m3u8",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "markdown",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "markdown2",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "markdown_it_py",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "markupsafe",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mashumaro",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "matplotlib",
+   "license": "License agreement for matplotlib versions 1.3.0 and later",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "matplotlib_inline",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "maturin",
+   "license": "MIT OR Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mcp",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mdurl",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "mecab",
+   "license": "GPL-2.0-only OR LGPL-2.1-only OR BSD-3-Clause",
+   "lenient": true,
+   "strict": true
+  },
+  {
+   "name": "mecab_python3",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mediapipe",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "milvus_lite",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mineru",
+   "license": "AGPL-3.0",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "minisbd",
+   "license": "GNU AFFERO GENERAL PUBLIC LICENSE",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "mitmproxy_rs",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "mitmproxy_windows",
+   "license": "LGPL-3.0-or-later",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "ml_collections",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "ml_dtypes",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "modelscope",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "modelscope_hub",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "model_index",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "more_itertools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mouseinfo",
+   "license": "GPLv3+",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "moviepy",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mpmath",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "msgpack",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "multidict",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "multiprocess",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "murmurhash",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "mypy_extensions",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "namex",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "nano_vectordb",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "narwhals",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "nest_asyncio2",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "networkx",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "nicegui",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ninja",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "nltk",
+   "license": "Apache License, Version 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "nnaudio",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "noisereduce",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "nuitka",
+   "license": "GNU Affero General Public License v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "numba",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "numpy",
+   "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "nvdiffrast",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "nvidia_ml_py",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "omegaconf",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "onnx",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnx2torch_py313",
+   "license": "Apache License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnxconverter_common",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnxruntime",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnxruntime_gpu",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnxscript",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnx_ir",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "onnx_weekly",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "openai",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "openai_whisper",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "openapi_pydantic",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opencc",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opencc_python_reimplemented",
+   "license": "Apache License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opencv_contrib_python",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opencv_python",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opencv_python_headless",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opentelemetry_api",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "optree",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "opt_einsum",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ordered_set",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "orjson",
+   "license": "MPL-2.0 AND (Apache-2.0 OR MIT)",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ormsgpack",
+   "license": "Apache-2.0 OR MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "oss2",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "packaging",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "paho_mqtt",
+   "license": "EPL-2.0 OR BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pandas",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "parso",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "passlib",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pathable",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pathlib2",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pathspec",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "patsy",
+   "license": "2-clause BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pdfminer_six",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pdftext",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pedalboard",
+   "license": "GNU GENERAL PUBLIC LICENSE",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "peft",
+   "license": "Apache",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pillow",
+   "license": "MIT-CMU",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pip",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pipmaster",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "platformdirs",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "playwright",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "playwright_stealth",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pluggy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ply",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "polars",
+   "license": "Copyright (c) 2025 Ritchie Vink",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "polars_runtime_32",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pooch",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "portalocker",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pot",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "praat_parselmouth",
+   "license": "GPLv3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "preshed",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "proces",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "profanity",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "proglog",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "prompt_toolkit",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "propcache",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "protobuf",
+   "license": "3-Clause BSD License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "protobuf3_to_dict",
+   "license": "Public Domain",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "proto_plus",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "psutil",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "publicsuffix2",
+   "license": "MIT and MPL-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pure_eval",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pure_protobuf",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyahocorasick",
+   "license": "BSD-3-Clause and Public-Domain",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyarrow",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyasn1",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyasn1_modules",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "PyAudio",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyautogui",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyclipper",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pycparser",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pycryptodome",
+   "license": "BSD, Public Domain",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pycryptodomex",
+   "license": "BSD, Public Domain",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pydantic",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pydantic_core",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pydantic_settings",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pydivert",
+   "license": "LGPLv3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "pydub",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyee",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyexecjs",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pygame",
+   "license": "LGPL",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "pygetwindow",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pygments",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pygtrans",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "PyJWT",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyloudnorm",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pylsqpack",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pymatting",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pymilvus",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pymsgbox",
+   "license": "Copyright (c) 2014, Al Sweigart",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pymupdf",
+   "license": "Dual Licensed - GNU AFFERO GPL 3.0 or Artifex Commercial License",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "pynini",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pynndescent",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyopenjtalk",
+   "license": "The pyopenjtalk package is licensed under the MIT \"Expat\" License:",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyopenssl",
+   "license": "Apache License, Version 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyparsing",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pypcre",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pypdf",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pypdf2",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pypdfium2",
+   "license": "BSD-3-Clause, Apache-2.0, dependency licenses",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyperclip",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pypinyin",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "PyQt5",
+   "license": "GPL v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "PyQt5_Qt5",
+   "license": "LGPL v3",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "pyqt5_sip",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyreadline3",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyrect",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyscreeze",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyserial",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "PySocks",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytchat",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytest",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytest_asyncio",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytest_timeout",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_dateutil",
+   "license": "Dual License",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "python_docx",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_dotenv",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_engineio",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_gemini_api",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "python_mecab_ko",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_mecab_ko_dic",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_multipart",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_pptx",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_socketio",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "python_socks",
+   "license": "Apache 2",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytorch_lightning",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytorch_wpe",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pytrec_eval_terrier",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pytweening",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pytz",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyvirtualcam",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "pywin32",
+   "license": "PSF",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pywin32_ctypes",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "pyworld",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "PyYAML",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "py_cpuinfo",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "py_key_value_aio",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "py_spy",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "qrcode",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "qrcode_terminal",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "quickjs",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "rapidfuzz",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "redis",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "referencing",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "regex",
+   "license": "Apache-2.0 AND CNRI-Python",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "reportlab",
+   "license": "BSD license (see license.txt for details), Copyright (c) 2000-2025, ReportLab Inc.",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "requests",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "requests_toolbelt",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "resampy",
+   "license": "ISC",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "revtongyi",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "rich",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "rich_rst",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "rich_toolkit",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "robust_downloader",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "rotary_embedding_torch",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "rouge",
+   "license": "LICENCE.txt",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "rouge_score",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "rpds_py",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "rsocket",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ruamel_yaml",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ruff",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "s3transfer",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sacrebleu",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sacremoses",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "safehttpx",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "safetensors",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "samplerate",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "schedule",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "scikit_image",
+   "license": "Files: *",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "scikit_learn",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "scipy",
+   "license": "Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "seaborn",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "semantic_version",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "send2trash",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sentencepiece",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sentence_transformers",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "service_identity",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "setproctitle",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "setuptools",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "shadowcopy",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "shapely",
+   "license": "BSD 3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "shellingham",
+   "license": "ISC License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "simplejson",
+   "license": "MIT OR AFL-2.1",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "simple_websocket",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "simsimd",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "six",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "slack_sdk",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "smart_open",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "sniffio",
+   "license": "MIT OR Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "socksio",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "sortedcontainers",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "soundcard",
+   "license": "BSD 3-clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sounddevice",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "soundfile",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "soupsieve",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sox",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "soxr",
+   "license": "LGPL-2.1-or-later",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "spacy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "spacy_legacy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "spacy_loggers",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sparkdesk_api",
+   "license": "GNU General Public License v3.0",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "speechrecognition",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "split_lang",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sqlalchemy",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "srsly",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sse_starlette",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "stack_data",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "stanza",
+   "license": "Apache License 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "starlette",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "statsmodels",
+   "license": "BSD License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "stringcase",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "stringzilla",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "sympy",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tabulate",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tavily_python",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "tb_nightly",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tenacity",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tensorboard",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tensorboardx",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tensorboard_data_server",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tensorflow",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "termcolor",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tf_keras",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "thinc",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "thop",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "threadpoolctl",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tifffile",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tiktoken",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tiktoklive",
+   "license": "Modified AGPL-3.0",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "tiktokliveproto",
+   "license": "AGPL-3.0-only",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "tinycss2",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "ToJyutping",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "tokenicer",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tokenizers",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "tokie",
+   "license": "MIT OR Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tomlkit",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torch",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torchao",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "torchaudio",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "torchcodec",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "torchcrepe",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torchfcpe",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torchmetrics",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torchvision",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "torch_complex",
+   "license": "UNKNOWN",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "torch_einops_utils",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tornado",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tqdm",
+   "license": "MPL-2.0 AND MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "traitlets",
+   "license": "BSD 3-Clause License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "transformers",
+   "license": "Apache 2.0 License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "triton_windows",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "truststore",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "typeguard",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "typer",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "typing_extensions",
+   "license": "PSF-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "typing_inspection",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tzdata",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "tzlocal",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "uc_micro_py",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "ultralytics",
+   "license": "AGPL-3.0",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "ultralytics_thop",
+   "license": "AGPL-3.0",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "umap_learn",
+   "license": "BSD",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "uncalled_for",
+   "license": "# Released under MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "urllib3",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "urwid",
+   "license": "LGPL-2.1-only",
+   "lenient": false,
+   "strict": true
+  },
+  {
+   "name": "uuid_utils",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "uvicorn",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "volcengine_python_sdk",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wasabi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "watchdog",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "watchfiles",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wcwidth",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "weasel",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "webencodings",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "webrtcvad",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "websockets",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "websockets_proxy",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "websocket_client",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "webuiapi",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "werkzeug",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wetextprocessing",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "wheel",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "win32_setctime",
+   "license": "MIT license",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "WMI",
+   "license": "http://www.opensource.org/licenses/mit-license.php",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wordsegment",
+   "license": "Apache 2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wrapt",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "wsproto",
+   "license": "MIT",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "xlsxwriter",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "xxhash",
+   "license": "BSD-2-Clause",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "x_transformers",
+   "license": "MIT License",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "yapf",
+   "license": "(未声明)",
+   "lenient": false,
+   "strict": false
+  },
+  {
+   "name": "yarl",
+   "license": "Apache-2.0",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "yt_dlp",
+   "license": "Unlicense",
+   "lenient": true,
+   "strict": false
+  },
+  {
+   "name": "zstandard",
+   "license": "BSD-3-Clause",
+   "lenient": true,
+   "strict": false
+  }
+ ]
+}

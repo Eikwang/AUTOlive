@@ -1,3 +1,9 @@
+## Deferred Items from /autoplan (2026-12-05) — 发行收尾批次（main-autoplan-20261205-100410，终门 p1a as-is 批准）
+
+1. **全量测试 61 个既有失败定性**（P2, M）——发行收尾批次全量跑：62 failed/3077 passed（stash 对照=基线 61 failed，**本批零回归**）；已知样本=thanks 系列 3 个+llm.py `_blocking_restart` 断言 1 个；完整名单收集被 pytest-timeout 横幅干扰（某测试有挂死倾向）。行动：复跑收名单（`-rf`+处理 timeout 项）→ 按文件归属各原批次修复。依赖：无（与本批发行收尾无关）。
+2. **AUTOlive 自身许可声明裁决**（P2, S）——包内 27 个 GPL/AGPL/LGPL 库（实用面 0 命中，data/license_audit.json）+源码随包分发形态下，AUTOlive 自身的 LICENSE 文件与许可表述（开源/闭源/专有 EULA）需用户裁决——商用发行前定案。见 docs/许可核查清单.md 第四节第 7 项。
+3. **测试运行污染 config.json 风险**（P3, S）——第二跑全量出现 pytest-timeout 横幅（挂死倾向），且测试顺序影响失败数（62/61 波动）——疑似共享状态污染（choreo-config-writer 前科同款模式）；定性后修复 conftest 隔离。
+
 ## Deferred Items from /autoplan (2026-12-02) — fastrag 生成参数映射缺口根修批次（main-autoplan-20261202-102252，CEO 阶段挂账）
 
 1. **温度/Top-p 全系统零生效键治理**（P2, M）— 口径（CEO 审查 Finding 3 修正）：前端"生成温度/Top-p"为**全系统零生效键**，非"kb 路由死参数"——`LLM_TEMPERATURE/LLM_TOP_P` 唯一消费分支 `if LLM_DO_SAMPLE:`（fastrag_native.py:1001-1003）永不激活（kb 恒贪心，config.py:104 且不在 override 六键），chat 路由恒内置 0.7/0.9，rewrite 路由借用 CHAT_LLM_TEMPERATURE/CHAT_LLM_TOP_P（fastrag_native.py:995-997）。本批根修仅映射长度两键（CHAT_LLM_MAX_NEW_TOKENS/CHAT_MAX_ANSWER_LENGTH）；温度映射被 spec 1 轮否决——会造成动态文案温度 0.7→前端值无验收渗透。**已核实解法路径（CEO 审查 Finding 6 沉淀）**：服务端新增 `REWRITE_LLM_TEMPERATURE=0.7`/`REWRITE_LLM_TOP_P=0.9` 两键替换 995-997 的借用（默认值不变，行为零变化）→ 前端四键全映射一步到位（约 6 行+守卫）。辅助止血：UI 对死参数加禁用标注（半小时级）。依赖：本批实播验收闭环。

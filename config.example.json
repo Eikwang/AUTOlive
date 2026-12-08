@@ -185,8 +185,8 @@
     "temperature": 1.0,
     "top_p": 0.7,
     "top_k": 40,
-    "http_proxy": "http://127.0.0.1:10809",
-    "https_proxy": "http://127.0.0.1:10809",
+    "http_proxy": "",
+    "https_proxy": "",
     "history_enable": true,
     "history_max_len": 4096
   },
@@ -231,21 +231,17 @@
       "version": "v2ProPlus",
       "device": "cuda",
       "is_half": true,
-      "gpt_model_path": "D:\\AI\\GPT-SoVITS\\GPT_weights_v2ProPlus\\wy-e15.ckpt",
-      "sovits_model_path": "D:\\AI\\GPT-SoVITS\\SoVITS_weights_v2ProPlus\\wy_e8_s424.pth",
+      "gpt_model_path": "",
+      "sovits_model_path": "",
       "bert_base_path": "GPT_SoVITS/pretrained_models/chinese-roberta-wwm-ext-large",
       "cnhuhbert_base_path": "GPT_SoVITS/pretrained_models/chinese-hubert-base",
       "text_lang": "zh",
-      "ref_audio_path": "D:\\AI\\GPT-SoVITS\\参考音频\\1.古灵精怪Haa.wav",
+      "ref_audio_path": "",
       "prompt_text": "マスター、どうりょくろか、いいえ、なんでもありません",
       "prompt_lang": "zh",
       "text_split_method": "cut3",
       "speed_factor": 1.0,
-      "ref_audio_paths": [
-        "D:\\AI\\GPT-SoVITS\\output\\slicer_opt\\14.wav_0005846080_0006002560.wav",
-        "D:\\AI\\GPT-SoVITS\\output\\slicer_opt\\16.wav_0000818560_0000954880.wav",
-        "D:\\AI\\GPT-SoVITS\\output\\slicer_opt\\12.wav_0013736960_0013864000.wav"
-      ],
+      "ref_audio_paths": [],
       "ref_free": true,
       "top_k": 5,
       "top_p": 1.0,
@@ -256,12 +252,12 @@
       "seed": -1,
       "parallel_infer": true
     },
-    "gpt_model_path": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\GPT_weights_v2ProPlus\\WY-e20.ckpt",
-    "sovits_model_path": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\SoVITS_weights_v2ProPlus\\WY_e10_s2870.pth",
-    "ref_audio_path": "D:\\sound\\WY\\read\\sliced\\12.wav_0000109440_0000240960.wav",
+    "gpt_model_path": "",
+    "sovits_model_path": "",
+    "ref_audio_path": "",
     "prompt_text": "",
     "prompt_language": "zh",
-    "voice_profile_id": "WY_2"
+    "voice_profile_id": ""
   },
   "choose_song": {
     "enable": false,
@@ -838,7 +834,7 @@
       "to_lang": "zh"
     },
     "google": {
-      "proxy": "http://localhost:10809",
+      "proxy": "",
       "src_lang": "auto",
       "tgt_lang": "en"
     },
@@ -1469,11 +1465,11 @@
   },
   "paths": {
     "autolive_home": "",
-    "gpt_sovits_root": "D:\\AI\\AUTOlive\\apps\\gpt-sovits",
-    "gpt_sovits_python": "D:\\AI\\runtime312-clone\\python.exe",
-    "rvc_root": "D:\\AI\\AUTOlive\\apps\\rvc",
+    "gpt_sovits_root": "",
+    "gpt_sovits_python": "",
+    "rvc_root": "",
     "rvc_python": "",
-    "aicovergen_root": "D:\\AI\\AUTOlive\\apps\\aicovergen",
+    "aicovergen_root": "",
     "models_root": "",
     "asr_models": "",
     "uvr5_models": "",
@@ -1526,23 +1522,23 @@
     "rooms": [
       {
         "platform": "douyin",
-        "room_id": "481334729111",
-        "enabled": true
+        "room_id": "123456789",
+        "enabled": false
       },
       {
         "platform": "bilibili",
-        "room_id": "1924022424",
-        "enabled": true
+        "room_id": "123456",
+        "enabled": false
       },
       {
         "platform": "douyu",
-        "room_id": "6556593",
-        "enabled": true
+        "room_id": "123456",
+        "enabled": false
       },
       {
         "platform": "huya",
-        "room_id": "691406",
-        "enabled": true
+        "room_id": "123456",
+        "enabled": false
       }
     ],
     "keywords": [
@@ -1555,65 +1551,9 @@
     "keyword_filter_enabled": true,
     "send_dry_run": false
   },
-  "voice_profiles": {
-    "soundtest": {
-      "name": "soundtest",
-      "note": "训练于 2026-10-14 09:20",
-      "gpt_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\GPT_weights_v2ProPlus\\soundtest-e20.ckpt",
-      "sovits_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\SoVITS_weights_v2ProPlus\\soundtest_e10_s470.pth",
-      "rvc_model": "",
-      "rvc_index": "",
-      "ref_audio": "D:\\AI\\AUTOlive\\tests\\sound\\sliced\\13.wav_0000093120_0000280640.wav",
-      "prompt_text": "",
-      "prompt_lang": "zh"
-    },
-    "soundtest_2": {
-      "name": "soundtest",
-      "note": "训练于 2026-10-14 09:44",
-      "gpt_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\GPT_weights_v2ProPlus\\soundtest-e20.ckpt",
-      "sovits_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\SoVITS_weights_v2ProPlus\\soundtest_e10_s500.pth",
-      "rvc_model": "",
-      "rvc_index": "",
-      "ref_audio": "D:\\AI\\AUTOlive\\tests\\sound\\sliced\\13.wav_0000093120_0000280640.wav",
-      "prompt_text": "",
-      "prompt_lang": "zh"
-    },
-    "rvc_e2e": {
-      "name": "rvc_e2e",
-      "note": "",
-      "gpt_model": "",
-      "sovits_model": "",
-      "rvc_model": "D:\\AI\\AUTOlive\\models\\rvc\\rvc_e2e.pth",
-      "rvc_index": "D:\\AI\\AUTOlive\\models\\rvc\\rvc_e2e.index",
-      "ref_audio": "",
-      "prompt_text": "",
-      "prompt_lang": ""
-    },
-    "WY": {
-      "name": "WY",
-      "note": "训练于 2026-10-16 16:50",
-      "gpt_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\GPT_weights_v2ProPlus\\WY-e20.ckpt",
-      "sovits_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\SoVITS_weights_v2ProPlus\\WY_e10_s1420.pth",
-      "rvc_model": "D:\\AI\\AUTOlive\\models\\rvc\\WY.pth",
-      "rvc_index": "D:\\AI\\AUTOlive\\models\\rvc\\WY.index",
-      "ref_audio": "D:\\sound\\WY\\read\\sliced\\12.wav_0000109440_0000240960.wav",
-      "prompt_text": "",
-      "prompt_lang": "zh"
-    },
-    "WY_2": {
-      "name": "WY",
-      "note": "训练于 2026-10-16 18:36",
-      "gpt_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\GPT_weights_v2ProPlus\\WY-e20.ckpt",
-      "sovits_model": "D:\\AI\\AUTOlive\\apps\\gpt-sovits\\SoVITS_weights_v2ProPlus\\WY_e10_s2870.pth",
-      "rvc_model": "",
-      "rvc_index": "",
-      "ref_audio": "D:\\sound\\WY\\read\\sliced\\12.wav_0000109440_0000240960.wav",
-      "prompt_text": "",
-      "prompt_lang": "zh"
-    }
-  },
+  "voice_profiles": {},
   "rvc_vc": {
-    "runtime_python": "D:\\AI\\RVC20240604Nvidia\\runtime\\python.exe",
+    "runtime_python": "",
     "enabled": true
   },
   "train_streamer": {

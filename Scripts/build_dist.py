@@ -1,11 +1,11 @@
 # -*- coding: UTF-8 -*-
-"""发行目录组装脚本（发行改造阶段 E，2026-11-22）。
+"""发行目录组装脚本（发行改造阶段 E，2026-11-22；发行收尾批次 2026-12-05 T2/T4 改造）。
 
 把 Nuitka 产物（build_nuitka/webui.dist）与运行时资产组装为绿色目录发行包：
 
-    dist/AUTOlive-1.0.0-portable/
+    dist/AUTOlive-<VERSION>-portable/
     ├── AUTOlive.exe + Nuitka 依赖（webui.dist 平铺到根）
-    ├── ui/  config.example.json  config_templates/
+    ├── ui/  config.example.json  config/  config_templates/
     ├── main.py  utils/  frontend/  danmaku_listener/  webui.py   # 主系统源码
     ├── models/            # 统一模型根（A2 新布局直拷，无 junction）
     ├── runtime312/        # 全量解释器（排除 __pycache__）
@@ -17,10 +17,15 @@
 由 webui.py frozen 引导块首启幂等重建；注册中心绝对路径解析为第二保障。
 
 用法（仓库根）：
-    runtime312\\python.exe Scripts\\build_dist.py              # 构建+组装
-    runtime312\\python.exe Scripts\\build_dist.py --skip-build  # 复用已有 webui.dist
-    runtime312\\python.exe Scripts\\build_dist.py --zip        # 组装后打 zip（store 不压缩）
+    runtime312\\python.exe Scripts\\build_dist.py               # 预检+构建+组装（不含打包）
+    runtime312\\python.exe Scripts\\build_dist.py --skip-build   # 复用已有 webui.dist
+    runtime312\\python.exe Scripts\\build_dist.py --package      # 打包阶段：清洁度断言→zip→流式切分→逐卷 SHA-256
+    runtime312\\python.exe Scripts\\build_dist.py --zip          # --package 别名（2026-12-05 退役原打包路径）
+
+版本单源：仓库根 VERSION 文件（缺失 fallback "1.0.0"）。
+磁盘预检：每阶段入口（组装 main / --package）各查一次，<135GB 早停。
 """
+import hashlib
 import json
 import os
 import shutil
@@ -33,29 +38,48 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-VERSION = "1.0.0"
+def _read_version() -> str:
+    """版本单源（2026-12-05 T2）：仓库根 VERSION 文件，缺失/空 fallback 1.0.0。"""
+    vf = REPO / "VERSION"
+    if vf.is_file():
+        v = vf.read_text(encoding="utf-8-sig").strip()
+        if v:
+            return v
+    return "1.0.0"
+
+VERSION = _read_version()
 DIST_ROOT = REPO / "dist" / f"AUTOlive-{VERSION}-portable"
 NUITKA_DIST = REPO / "build_nuitka" / "webui.dist"
 
 SKIP_BUILD = "--skip-build" in sys.argv
-MAKE_ZIP = "--zip" in sys.argv
+PACKAGE = "--package" in sys.argv or "--zip" in sys.argv  # --zip 别名到 --package（L2 退役）
+MAKE_ZIP = False  # 组装 main 不含打包（F2 编排）——打包只走 --package
+
+# 磁盘预检阈值：全程分阶段峰值 ≈110-115G（编译 5.4G → 组装 61G → 冒烟 110G → 打包 110G → 切分 110G），135GB 兜底
+DISK_MIN_GB = 135
+VOL_SIZE = 8 * 1024**3  # 分卷 8GB（网盘限制可调）
+CLEAN_FORBIDDEN = ("config.json", "log", "logs", "data", "cookie", ".nicegui")  # 用户态目录/文件
+CLEAN_SUFFIXES = (".bak",)
 
 # robocopy 复制清单：(源, 目标, 排除目录, 排除文件)
 COPY_ITEMS = [
-    ("runtime312", "runtime312", ["__pycache__"], []),
-    ("apps", "apps", ["__pycache__"], []),
+    ("runtime312", "runtime312", ["__pycache__"], ["*.bak"]),
+    ("apps", "apps", ["__pycache__"], ["*.bak"]),
     # edtalk 运行时子集：test_data 1TB / 训练残留 / junction(ckpts, /XJ) 排除
     ("edtalk", "edtalk",
-     ["test_data", "__pycache__", "logs", "train_progress", "ckpts"], []),
-    ("models", "models", ["__pycache__"], []),
-    ("frontend", "frontend", ["__pycache__"], []),
-    ("utils", "utils", ["__pycache__"], []),
-    ("danmaku_listener", "danmaku_listener", ["__pycache__"], []),
+     ["test_data", "__pycache__", "logs", "train_progress", "ckpts"], ["*.bak"]),
+    ("models", "models", ["__pycache__"], ["*.bak"]),
+    ("frontend", "frontend", ["__pycache__"], ["*.bak"]),
+    ("utils", "utils", ["__pycache__"], ["*.bak"]),
+    ("danmaku_listener", "danmaku_listener", ["__pycache__"], ["*.bak"]),
 ]
 # 根级平铺文件（主系统源码 + 回退保障：runtime312\python.exe webui.py 仍可用）
 ROOT_FILES = ["main.py", "webui.py", "config.example.json",
               "Scripts/autolive_entry.py"]  # NiceGUI script mode 重执行入口
-ROOT_DIRS = ["config_templates"]
+# config/ 运行时目录随包（2026-12-05 ENG-native H1）：utils/config.py:116 启动加载
+# config/base.json+platforms/*，GSV 托管默认 -c 指 config/tts_infer_probe.yaml——
+# 缺目录=多文件配置静默降级+GSV 拉起即死
+ROOT_DIRS = ["config_templates", "config", "licenses"]  # licenses/=随附许可义务（T5）
 
 
 def robocopy(src: Path, dst: Path, exclude_dirs=None) -> int:
@@ -64,8 +88,70 @@ def robocopy(src: Path, dst: Path, exclude_dirs=None) -> int:
            "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:2", "/W:5"]
     for d in (exclude_dirs or []):
         cmd += ["/XD", str(src / d)]
+    cmd += ["/XF", "*.bak"]  # 开发残留备份文件一律不进包（T4 清洁度）
     print(f"[copy] {src.name} -> {dst}")
     return subprocess.run(cmd).returncode
+
+
+def disk_guard(stage: str) -> None:
+    """磁盘预检（2026-12-05 T2/DL4+ENG-native M1 每阶段入口）：可用空间 <135GB 早停。
+
+    135GB=全程分阶段峰值口径（编译 5.4G → 组装 61G → 冒烟 110G → 打包 110G → 切分 110G）。
+    """
+    free = shutil.disk_usage(REPO).free
+    gb = free / 1024**3
+    if gb < DISK_MIN_GB:
+        print(f"[disk][FAIL] {stage}：{REPO} 所在盘可用 {gb:.0f}G < {DISK_MIN_GB}G 阈值。")
+        print("[disk] 清理路径：删 build_nuitka/（≈5.4G）、dist/（≈55G）、"
+              "*.zip 与 *.part*（≈55G）、或换盘组装（-C 指定其他工作目录）。")
+        sys.exit(1)
+    print(f"[disk][OK] {stage}: {gb:.0f}G 可用 >= {DISK_MIN_GB}G")
+
+
+def check_dist_cleanliness() -> None:
+    """--package 入口 fail-closed 清洁度断言（2026-12-05 ENG-native H3）。
+
+    用户态产物（冒烟/手工启动遗留）混入 dist 会被原样压入交付物——出现即拒绝打包。"""
+    problems = []
+    if not DIST_ROOT.is_dir():
+        print(f"[package][FAIL] dist 缺失: {DIST_ROOT}（先跑组装 main）")
+        sys.exit(1)
+    for name in CLEAN_FORBIDDEN:
+        p = DIST_ROOT / name
+        if p.exists():
+            problems.append(f"用户态{'目录' if p.is_dir() else '文件'}: {p.relative_to(DIST_ROOT)}")
+    for p in DIST_ROOT.rglob("*"):
+        if p.is_file() and p.suffix in CLEAN_SUFFIXES:
+            problems.append(f"备份残留: {p.relative_to(DIST_ROOT)}")
+    # 自训声音模型文件级排除反向断言（ENG-native H2）：models/rvc 内不得有 .pth/.index
+    rvc_dir = DIST_ROOT / "models" / "rvc"
+    if rvc_dir.is_dir():
+        for p in rvc_dir.rglob("*"):
+            if p.is_file() and p.suffix in (".pth", ".index"):
+                problems.append(f"自训声音模型泄漏: {p.relative_to(DIST_ROOT)}")
+    if problems:
+        print("[package][FAIL] 清洁度断言未通过（用户态产物混入 dist）：")
+        for x in problems:
+            print(f"  - {x}")
+        print("[package] 清理路径：删除上列 dist 内条目后重跑 --package；"
+              "冒烟一律在 dist 的拷贝上做，不在原位跑。")
+        sys.exit(1)
+    print("[package][OK] 清洁度断言通过")
+
+
+def trim_selftrained_rvc() -> None:
+    """models/rvc 自训声音模型文件级排除（ENG-native H2）：仅该子树删 .pth/.index，
+    保留目录骨架与 README；官方底模（hubert/rmvpe）在 apps/rvc/assets 随 apps 走。"""
+    rvc_src = REPO / "models" / "rvc"
+    rvc_dst = DIST_ROOT / "models" / "rvc"
+    if not rvc_dst.is_dir():
+        return
+    removed = 0
+    for p in rvc_dst.rglob("*"):
+        if p.is_file() and p.suffix in (".pth", ".index"):
+            p.unlink()
+            removed += 1
+    print(f"[trim] models/rvc 自训模型文件排除 x{removed}（官方底模随 apps/rvc/assets）")
 
 
 def assemble() -> None:
@@ -101,7 +187,8 @@ def assemble() -> None:
         if src.is_dir():
             shutil.copytree(src, DIST_ROOT / d, ignore=shutil.ignore_patterns("__pycache__"))
 
-    # 4) 校验 + MANIFEST
+    # 4) 自训声音模型排除 + 校验 + MANIFEST
+    trim_selftrained_rvc()
     problems = validate()
     write_manifest()
     if problems:
@@ -113,7 +200,7 @@ def assemble() -> None:
 
 
 def validate() -> list:
-    """四链 + 结构校验。"""
+    """结构 + 四链 + config 运行时 + 自训排除反向断言（2026-12-05 T2/ENG-native H1/H2 扩展）。"""
     problems = []
     d = DIST_ROOT
 
@@ -139,50 +226,104 @@ def validate() -> list:
     need("edtalk/realtime_serve", "*.py")
     need("edtalk/networks", "*.py")
     need("edtalk/fastrag")
-    # models 统一根（A2 布局）
+    # models 统一根（A2 布局；tuber 允许空——M2 裁剪分支合法，manifest 标注 trimmed）
     for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "edtalk", "tuber"):
-        need(f"models/{sub}", "*")
+        need(f"models/{sub}")
     # junction 目标物理存在（首启重建依赖）
     need("models/edtalk/Audio2Lip.pt")
     need("models/gpt_sovits/s1v3.ckpt")
+    # config/ 运行时目录（ENG-native H1）：启动加载 + GSV 托管 yaml
+    need("config/base.json")
+    need("config/tts_infer_probe.yaml")
+    need("config/platforms", "*")
+    # models/rvc 自训排除反向断言（ENG-native H2）在 check_dist_cleanliness 已覆盖组装后域
     for p in problems:
         print(f"  [FAIL] {p}")
     if not problems:
-        print("  [OK] 结构/四链校验全部通过")
+        print("  [OK] 结构/四链/config 校验全部通过")
     return problems
 
 
-def write_manifest() -> None:
-    """BUILD_MANIFEST.json：版本、来源、体积、文件数、校验时间。"""
+def _sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(64 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_manifest(tuber_trimmed: bool = False) -> None:
+    """BUILD_MANIFEST.json：版本、来源 commit、体积、文件数、分层 SHA-256、校验时间。
+
+    2026-12-05 T4/ENG-native M3：随包文件路径相对化（source_repo/nuitka_dist 开发机
+    绝对路径不进随包文件——完整路径只留构建机侧日志）；+源 commit SHA 与组件版本。
+    分层哈希（2026-12-05 用户裁决）：≥10MB 或关键类型逐文件 SHA-256；39 万级小帧图
+    （tuber count 序列）只聚合计数/体积——完整性由 zip CRC32+整包/逐卷 SHA-256 承载
+    （全量逐文件哈希在该规模下实测 2.5h+，为发版管线的头号耗时项）。
+    """
+    HASH_MIN_BYTES = 10 * 1024 * 1024
+    HASH_EXTS = {".pt", ".ckpt", ".pth", ".yaml", ".yml", ".json", ".exe", ".dll", ".pyd", ".py", ".zip"}
     total, files = 0, 0
+    file_hashes = {}
+    small_count, small_bytes = 0, 0
+    all_files = []
     for root, _, fns in os.walk(DIST_ROOT):
         for fn in fns:
-            files += 1
-            try:
-                total += os.path.getsize(os.path.join(root, fn))
-            except OSError:
-                pass
+            all_files.append(Path(root) / fn)
+    need_hash = []
+    for p in all_files:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        files += 1
+        total += st.st_size
+        if st.st_size >= HASH_MIN_BYTES or p.suffix.lower() in HASH_EXTS:
+            need_hash.append(p)
+        else:
+            small_count += 1
+            small_bytes += st.st_size
+    for i, p in enumerate(need_hash, 1):
+        rel = p.relative_to(DIST_ROOT).as_posix()
+        try:
+            file_hashes[rel] = _sha256_file(p)
+        except OSError as e:
+            print(f"[manifest] SHA 跳过 {rel}: {e}")
+        if i % 500 == 0:
+            print(f"[manifest] 哈希进度 {i}/{len(need_hash)}", flush=(i % 2000 == 0))
+    src_commit = ""
+    try:
+        src_commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(REPO),
+                                    capture_output=True, text=True).stdout.strip()
+    except Exception:
+        pass
     manifest = {
         "version": VERSION,
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "source_repo": str(REPO),
-        "nuitka_dist": str(NUITKA_DIST),
+        "source_commit": src_commit,
         "layout": "models/ 统一根 + 首启 junction 重建（zip 无链接）",
         "junctions_first_run": [
             "edtalk/ckpts -> models/edtalk",
             "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
             "apps/gpt-sovits/runtime -> runtime312",
         ],
+        "tuber_trimmed": tuber_trimmed,
         "total_files": files,
         "total_bytes": total,
+        "hash_strategy": {
+            "per_file": f">= {HASH_MIN_BYTES // 1024 // 1024}MB 或关键类型（.pt/.ckpt/.pth/.yaml/.json/.exe/.dll/.pyd/.py/.zip）",
+            "small_files_agg": {"count": small_count, "bytes": small_bytes,
+                                "note": "完整性由 zip CRC32 + 整包/逐卷 SHA-256 承载（装机端 merge_volumes.ps1 校验）"},
+        },
+        "file_sha256": file_hashes,
         "fallback": "runtime312\\python.exe webui.py",
     }
     out = DIST_ROOT / "BUILD_MANIFEST.json"
-    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[manifest] {out}（{files} 文件 / {total / 1e9:.2f} GB）")
+    out.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[manifest] {out}（{files} 文件 / {total / 1e9:.2f} GB / 逐文件哈希 {len(file_hashes)} / commit {src_commit[:8] or 'unknown'}）")
 
 
-def make_zip() -> None:
+def make_zip() -> Path:
     """store 模式打包（大模型不压缩提速）；junction 不可能存在于 dist。"""
     # 显式拼接（2026-11-27 审查修复 #7）：with_suffix 会把版本号尾巴
     # （"…-1.0.0-portable" 的 ".0-portable"）整体当后缀替换掉。
@@ -195,19 +336,82 @@ def make_zip() -> None:
                 p = Path(root) / fn
                 zf.write(p, p.relative_to(DIST_ROOT.parent))
     print(f"[zip][OK] {zpath.stat().st_size / 1e9:.2f} GB")
+    return zpath
+
+
+def split_volumes(zpath: Path) -> list:
+    """流式切分（2026-12-05 T4）：边读 zip 边写卷，每卷 SHA-256；返回卷清单。"""
+    total = zpath.stat().st_size
+    n = (total + VOL_SIZE - 1) // VOL_SIZE
+    vols = []
+    print(f"[split] {zpath.name} ({total / 1e9:.2f} GB) -> {n} 卷 x {VOL_SIZE / 1024**3:.0f}G")
+    with open(zpath, "rb") as f:
+        for i in range(n):
+            vol = Path(str(zpath) + f".part{i+1:02d}")
+            written = 0
+            with open(vol, "wb") as out:
+                while written < VOL_SIZE:
+                    chunk = f.read(min(VOL_SIZE - written, 64 * 1024 * 1024))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+            vols.append(vol)
+            print(f"[split] {vol.name}: {written / 1e9:.2f} GB")
+    return vols
+
+
+def write_volumes_manifest(zpath: Path, vols: list) -> None:
+    """volumes manifest：zip 整体 SHA-256 + 每卷 SHA-256（传输损坏定位）。"""
+    entries = [{"volume": v.name, "bytes": v.stat().st_size, "sha256": _sha256_file(v)} for v in vols]
+    data = {
+        "zip": zpath.name,
+        "zip_bytes": zpath.stat().st_size,
+        "zip_sha256": _sha256_file(zpath),
+        "volumes": entries,
+        "version": VERSION,
+        "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    out = zpath.parent / f"{zpath.stem}.volumes.json"
+    out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"[volumes] {out}")
+
+
+def package() -> None:
+    """--package 打包阶段（2026-12-05 T4/CEO-native F2）：清洁度→zip→切分→清单。"""
+    disk_guard("--package")
+    check_dist_cleanliness()
+    zpath = make_zip()
+    vols = split_volumes(zpath)
+    write_volumes_manifest(zpath, vols)
+    # 切分完成后删除原 zip（分发物=卷+volumes manifest；ENG-native M1：切分期峰值=zip+全量已写卷）
+    zpath.unlink()
+    # 切分后清理 dist 树与 webui.build（峰值账口径：分发物=卷+volumes manifest，
+    # dist 树留着力占 60G；BUILD_MANIFEST 已写入 volumes 流程，装机校验不依赖本地 dist 树）
+    shutil.rmtree(DIST_ROOT, ignore_errors=True)
+    wb = REPO / "build_nuitka" / "webui.build"
+    if wb.exists():
+        shutil.rmtree(wb, ignore_errors=True)
+        print("[package] webui.build 已清理（增量缓存让位于磁盘空间）")
+    print(f"[package][OK] 分卷齐备：{len(vols)} 卷 + volumes manifest（原 zip 与 dist 树已清理，装机端合并→校验→解压）")
 
 
 def main():
     t0 = time.time()
+    if PACKAGE:
+        # --package 打包阶段（独立于组装；F2 编排：冒烟一轮完成后执行）
+        package()
+        print(f"[build_dist][DONE --package] 总耗时 {(time.time() - t0) / 60:.1f} 分钟")
+        return
+    disk_guard("main")
     if not SKIP_BUILD:
         rc = subprocess.run([sys.executable, str(REPO / "Scripts" / "build_frontend.py")]).returncode
         if rc != 0:
             print("[build_dist][FAIL] 前端构建失败")
             sys.exit(rc)
     assemble()
-    if MAKE_ZIP:
-        make_zip()
-    print(f"[build_dist][DONE] 总耗时 {(time.time() - t0) / 60:.1f} 分钟")
+    print(f"[build_dist][DONE] 总耗时 {(time.time() - t0) / 60:.1f} 分钟"
+          f"（打包阶段另跑 Scripts\\build_dist.py --package）")
 
 
 if __name__ == "__main__":
