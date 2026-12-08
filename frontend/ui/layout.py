@@ -5,13 +5,52 @@ UI布局模块
 """
 import asyncio
 import json
+from pathlib import Path
 
-from nicegui import ui
+from nicegui import app, ui
 from typing import Dict, Any, Optional
 
 from frontend.config.enable_paths import ENABLE_PATHS
 from frontend.ui.components.service_status import ServiceStatusStrip
 from utils.my_log import logger
+
+# ============ 品牌 LOGO 静态资源（2026-12-08 分发批次） ============
+# 侧边栏横幅由文字「AUTOlive」换为品牌 LOGO 图像：frontend/ui/ 下
+# BUNNER-B.png（暗色模式版）与 BUNNER-W.png（亮色模式版）。两图经 /brand
+# 前缀一次性注册为 app 级静态路由——布局可按客户端重建，重复注册会被
+# 本进程级守卫挡下；亮/暗切换由 Quasar body--dark/body--light class 驱动
+# CSS 显隐（见 _create_banner 样式注入），无需 JS 监听 dark_mode。
+_BRAND_STATIC_REGISTERED = False
+
+
+def _register_brand_static():
+    """注册 /brand 静态路由（进程级一次）。源码态取本模块目录 frontend/ui；
+    frozen 态 layout.py 被编译、数据文件由 build_frontend 显式收编至 dist
+    frontend/ui，__file__ 目录即产物落点，兜底回退 get_base_path()。"""
+    global _BRAND_STATIC_REGISTERED
+    if _BRAND_STATIC_REGISTERED:
+        return
+    from frontend.config.paths import get_base_path
+    brand_dir = Path(__file__).resolve().parent
+    if not (brand_dir / 'BUNNER-B.png').exists():
+        alt = get_base_path() / 'frontend' / 'ui'
+        if (alt / 'BUNNER-B.png').exists():
+            brand_dir = alt
+    app.add_static_files('/brand', str(brand_dir))
+    _BRAND_STATIC_REGISTERED = True
+
+
+# 亮/暗 LOGO 切换样式（注入 <head>，Quasar 根元素 class 驱动显隐）。
+# 两处关键：1) 必须用 .body--dark 类选择器——无前导点的 body--dark 会被
+# CSS 解析为自定义标签名（连字符即合法），规则永不命中（浏览器实测双图
+# 同显的根因）；2) !important 压过 ui.image 内联样式的潜在冲突。
+BRAND_BANNER_CSS = (
+    '<style>'
+    '.body--light .banner-logo-dark{display:none !important}'
+    '.body--dark .banner-logo-light{display:none !important}'
+    '</style>'
+)
+
 
 # UI-16 批次 R3/D-7/EV-1h：per-path 关闭确认注册表——命中路径的「关闭」动作须经
 # 确认对话框（persistent：ESC/点遮罩不可关闭，仅两个按钮可离开=全关闭路径覆盖，
@@ -1011,20 +1050,30 @@ class DrawerLayout:
 
         # 添加标题
         with self.drawer:
-            # 标题区域
+            # 标题区域（2026-12-08 分发批次：文字 LOGO → 品牌 LOGO 图像；
+            # 双图常驻由 CSS 按 body--dark/body--light 显隐，主题热切即时生效。
+            # 2026-12-08 用户反馈优化：去 padding 与 primary 底色——原 primary
+            # 背景在图片四周透出成"蓝边框"，改为图片全宽撑满 + 默认背景填充）
+            _register_brand_static()
+            ui.add_head_html(BRAND_BANNER_CSS)
             with ui.row().style('''
                 width: 100%;
-                padding: var(--spacing-md);
+                padding: 0;
                 border-bottom: 1px solid var(--border-color);
                 align-items: center;
-                background: var(--color-primary);
+                background: transparent;
             '''):
-                ui.label("AUTOlive").style('''
-                    font-size: var(--font-size-banner);
-                    font-weight: var(--font-weight-heavy);
-                    letter-spacing: 0.12em;
-                    text-transform: uppercase;
-                    color: var(--text-on-primary);
+                ui.image('/brand/BUNNER-B.png').classes('banner-logo-dark').style('''
+                    width: 100%;
+                    height: auto;
+                    object-fit: contain;
+                    display: block;
+                ''')
+                ui.image('/brand/BUNNER-W.png').classes('banner-logo-light').style('''
+                    width: 100%;
+                    height: auto;
+                    object-fit: contain;
+                    display: block;
                 ''')
 
             # 全局搜索框

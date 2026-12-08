@@ -149,6 +149,10 @@ def nuitka_args(jobs: str = None) -> list:
         f"--report={REPORT}",
         f"--nofollow-import-to={NOFOLLOW}",
         "--include-data-dir=ui=ui",        # ui/ 静态数据
+        # 品牌 LOGO（2026-12-08 分发批次）：侧边栏横幅图像，落点与 frozen 态
+        # frontend/ui/layout.py 的 __file__ 目录对齐（dist/frontend/ui/）
+        "--include-data-file=frontend/ui/BUNNER-B.png=frontend/ui/BUNNER-B.png",
+        "--include-data-file=frontend/ui/BUNNER-W.png=frontend/ui/BUNNER-W.png",
         # NiceGUI script mode 重执行入口（frozen 下 sys.argv[0] 重定向目标，
         # 见 webui.py bootstrap 第 8 步）；放 dist 根，与 exe 平级
         "--include-data-file=Scripts/autolive_entry.py=autolive_entry.py",
