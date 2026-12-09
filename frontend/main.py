@@ -678,6 +678,12 @@ class AutoliveApp:
                 return int(str(ed_cfg.get(key, default)).strip())
             except (TypeError, ValueError):
                 return default
+
+        def _float_cfg(key, default):
+            try:
+                return float(str(ed_cfg.get(key, default)).strip())
+            except (TypeError, ValueError):
+                return default
         raw_buffer = _int_cfg("buffer_frames", 16)
         raw_preroll = _int_cfg("preroll_frames", 8)
         buffer_frames = min(max(raw_buffer, 1), 300)
@@ -714,6 +720,20 @@ class AutoliveApp:
         _default_bg = str(ed_cfg.get("composite_default_bg", "") or "")
         if _default_bg:
             cmd += ["--composite-default-bg", _default_bg]
+        # 长直播劣化检测器参数注入（2026-12-09 批次 T1/c3：degrade_* 四键 →
+        # EDTALK_DEGRADE_* 环境变量，服务进程 os.environ 读取；进程级注入对齐
+        # EDTALK_SEAMLESS 先例，子进程自然继承）
+        try:
+            os.environ["EDTALK_DEGRADE_WINDOW_S"] = str(_float_cfg(
+                "degrade_window_s", 600.0))
+            os.environ["EDTALK_DEGRADE_GEN_RATIO"] = str(_float_cfg(
+                "degrade_gen_ratio", 1.5))
+            os.environ["EDTALK_DEGRADE_UNDERRUN_RATIO"] = str(_float_cfg(
+                "degrade_underrun_ratio", 0.3))
+            os.environ["EDTALK_DEGRADE_COOLDOWN_S"] = str(_float_cfg(
+                "degrade_cooldown_s", 1800.0))
+        except Exception as e:
+            logger.warning(f"劣化检测参数注入失败（服务端用默认值）: {e}")
         cmd += ["--host", "127.0.0.1"]
         cmd += ["--port", str(port)]
 
@@ -737,6 +757,171 @@ class AutoliveApp:
         except Exception as e:
             logger.error(f"启动 EDTalk realtime_serve 失败: {e}")
             return False, f"启动 EDTalk realtime_serve 失败: {e}", "请查看完整日志（log/edtalk_realtime.log）定位原因"
+
+    # -------------------- 长直播空闲自愈重启（2026-12-09 批次 T3/E4） --------------------
+
+    @staticmethod
+    def _edtalk_restart_decision(*, interval_s: float, service_alive: bool,
+                                 runtime_s: float, seg_chunk_total,
+                                 last_push_age_s, idle_min_s: float = 60.0):
+        """空闲自愈重启判定（纯函数，T4 单测面）。
+
+        Returns:
+            'restart'——全部条件满足（超时+空闲+无在途推送）；None——不重启。
+            fail-safe 原则：任何判定输入缺失（/status 不可达、推送时间未知）
+            一律不重启（宁可不重启，不误伤直播）。
+        """
+        try:
+            if interval_s is None or float(interval_s) <= 0:
+                return None  # 0/负=禁用路径
+            if not service_alive:
+                return None  # 服务不在跑：无自愈对象（拉起链/用户负责）
+            if runtime_s is None or float(runtime_s) < float(interval_s):
+                return None  # 未超时
+            # 空闲判定（E2 定案）：无活跃语音段 且 无在途/近期推送
+            if seg_chunk_total not in (0, None):
+                return None  # 有活跃语音段=句中，重启会断播
+            if last_push_age_s is None or float(last_push_age_s) < idle_min_s:
+                return None  # 近期有推送（E2：在途 push_full 保护窗）
+            return 'restart'
+        except (TypeError, ValueError):
+            return None
+
+    def _edtalk_probe_service(self):
+        """HTTP 判活 + 空闲面探测（/status seg_chunk_total；3s 超时）。
+
+        Returns:
+            (alive, seg_chunk_total, runtime_s)——/status 不可达时
+            (False, None, None)；runtime_s 取自运行时文件 mtime
+            （write_runtime 在拉起时写=mtime 即服务起点，重启自动归零）。
+        """
+        from utils.edtalk_realtime.runtime import _runtime_file, read_runtime
+        rt = {}
+        try:
+            rt = read_runtime() or {}
+        except Exception:
+            pass
+        port = int(rt.get('port') or 8000)
+        runtime_s = None
+        try:
+            rt_path = _runtime_file()
+            if os.path.exists(rt_path):
+                runtime_s = max(0.0, time.time() - os.path.getmtime(rt_path))
+        except Exception:
+            pass
+        alive = False
+        seg_chunk_total = None
+        try:
+            import requests as _rq
+            r = _rq.get(f'http://127.0.0.1:{port}/status', timeout=3)
+            if r.status_code == 200:
+                data = r.json()
+                alive = data.get('state') == 'running'
+                seg_chunk_total = data.get('seg_chunk_total')
+        except Exception:
+            pass  # fail-safe：探测失败视为不可判
+        return alive, seg_chunk_total, runtime_s
+
+    def _edtalk_last_push_age(self):
+        """主系统 /edtalk_status → last_push_time 距今秒数（E2 在途保护窗）。
+
+        Returns:
+            秒数；不可达/未知返回 None（fail-safe 不重启）。
+        """
+        try:
+            import requests as _rq
+            api_port = int(self.config.get('api_port') or 8000)
+            r = _rq.get(f'http://127.0.0.1:{api_port}/edtalk_status', timeout=3)
+            if r.status_code != 200:
+                return None
+            data = (r.json() or {}).get('data') or {}
+            lpt = data.get('last_push_time')
+            if not lpt:
+                return None
+            return max(0.0, time.time() - float(lpt))
+        except Exception:
+            return None
+
+    def _edtalk_idle_restart(self) -> bool:
+        """空闲窗口重启执行（句柄树杀→_start_edtalk_realtime 幂等重拉）。
+
+        Returns:
+            True=重拉成功；句柄缺失（服务非本 webui 拉起）保守放弃返回 False。
+        """
+        proc = self.my_subprocesses.get('edtalk_realtime')
+        if proc is None or proc.poll() is not None:
+            logger.warning("[edtalk-restart] 无存活服务句柄（服务可能非本 webui "
+                           "拉起）——保守放弃自愈重启，等待用户处理")
+            return False
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=8)
+            except Exception:
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                               capture_output=True, timeout=10)
+        except Exception as e:
+            logger.error(f"[edtalk-restart] 旧进程终止异常（继续尝试重拉）: {e}")
+        try:
+            self.my_subprocesses.pop('edtalk_realtime', None)
+        except Exception:
+            pass
+        ok, reason, fix = self._start_edtalk_realtime(self.config._config)
+        # runtime 文件 mtime 已被 write_runtime 刷新=计时归零（C1/E4 定案）
+        return bool(ok)
+
+    def _edtalk_restart_scheduler_loop(self):
+        """调度线程目标：60s tick 判定+执行（T3；完成/失败均 alarm_notifier）。"""
+        import requests as _rq  # noqa: F401（探测函数内部各自导入）
+        while True:
+            time.sleep(60)
+            try:
+                cfg = {}
+                try:
+                    cfg = self.config._config.get('edtalk_realtime', {}) or {}
+                except Exception:
+                    pass
+                try:
+                    interval = float(cfg.get('restart_interval_s', 21600) or 0)
+                except (TypeError, ValueError):
+                    interval = 21600.0
+                if interval <= 0:
+                    continue  # 禁用路径（0=禁用，d1a 默认 21600）
+                alive, seg_total, runtime_s = self._edtalk_probe_service()
+                if not alive:
+                    continue  # 服务不在跑：无自愈对象
+                decision = self._edtalk_restart_decision(
+                    interval_s=interval, service_alive=alive,
+                    runtime_s=runtime_s, seg_chunk_total=seg_total,
+                    last_push_age_s=self._edtalk_last_push_age())
+                if decision != 'restart':
+                    continue
+                logger.warning(
+                    f"[edtalk-restart] 服务连续运行 {(runtime_s or 0)/3600:.1f}h "
+                    f"超阈值（{interval/3600:.1f}h）且空闲（无活跃语音段+60s 无推送）"
+                    "——执行空闲自愈重启")
+                from utils import alarm_notifier
+                ok = self._edtalk_idle_restart()
+                if ok:
+                    logger.info("[edtalk-restart] 空闲自愈重启完成（计时归零）")
+                    try:
+                        alarm_notifier.alarm_notice(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            "EDTalk 服务空闲自愈重启完成（长直播劣化止血）")
+                    except Exception:
+                        pass
+                else:
+                    logger.error("[edtalk-restart] 空闲自愈重启失败")
+                    try:
+                        alarm_notifier.alarm_error(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            "EDTalk 空闲自愈重启失败",
+                            fix_hint="查看 log/edtalk_realtime.log 与 webui 日志；"
+                                     "可画面设置页手动重启服务")
+                    except Exception:
+                        pass
+            except Exception as e:
+                logger.error(f"[edtalk-restart] 调度 tick 异常（fail-safe 跳过）: {e}")
 
     def _start_fastrag(self, config_data: dict):
         """拉起 fastrag server（python 路线，autoplan main-20261029-102545 终门 rec）。
@@ -1906,6 +2091,12 @@ class AutoliveApp:
         # 拉进 sys.modules（进页构建只剩 UI 装配）；单模块失败静默（行为同旧）。
         threading.Thread(target=self._prewarm_tab_modules, daemon=True,
                          name="tab-prewarm").start()
+
+        # 长直播空闲自愈重启调度器（2026-12-09 批次 T3/E4，autoplan rec 批准；
+        # restart_interval_s 默认 6h=终门 d1a，0=禁用）。daemon 线程 60s tick，
+        # 判定链 fail-safe：任何异常/信息缺失宁可不重启（不误伤直播）。
+        threading.Thread(target=self._edtalk_restart_scheduler_loop, daemon=True,
+                         name="edtalk-restart-scheduler").start()
 
         # C4-①（2026-11-03 治理批次，ENG-2 挂点修正）：Windows proactor 连接
         # 重置噪音过滤——挂点=on_startup（loop 就绪后恰执行一次；ui.run 之前

@@ -196,6 +196,11 @@ class EDTalkClient:
         self._payload_cache_order = []
         self._payload_cache_lock = threading.Lock()
         self._payload_prep_inflight = set()
+        # 服务端健康消费状态（2026-12-09 劣化探针批次 T1/E3）：degrade_state
+        # 上一值 / underruns 上一累计值 / underrun 周期日志节流点
+        self._last_degrade_state = None
+        self._last_underruns = None
+        self._underrun_log_at = 0.0
 
     # ---------- 2026-11-17 热切机制批次：配置现读 ----------
     def _live_section(self) -> dict:
@@ -296,6 +301,9 @@ class EDTalkClient:
         if remaining > 0:
             await asyncio.sleep(remaining)
         sleep_s = time.monotonic() - t0
+        # 服务端健康消费旗标：本句飞行等待期间只消费一次 /status 健康面
+        # （每句一次量级——两级告警桥+underruns 观测，见 _consume_service_health）
+        _health_consumed = False
         # 双条件：buffer_depth 回落（低于 preroll 视为上一句已被消费）。
         # 轮询上限随上一句时长缩放（截断修复见 _POLL_DEADLINE_SCALE 注释）。
         deadline = time.monotonic() + max(
@@ -316,6 +324,9 @@ class EDTalkClient:
             status = await self._get_status(session)
             if not status:
                 break  # /status 不可用：不阻塞推送（降级为仅时间启发式）
+            if not _health_consumed:
+                _health_consumed = True
+                self._consume_service_health(status)
             seg_id = int(status.get("seg_id", 0) or 0)
             self._last_seg_id = seg_id
             pending_supported = bool(status.get("pending_supported"))
@@ -578,6 +589,75 @@ class EDTalkClient:
                         os.remove(wav_path)
                     except OSError:
                         pass
+
+    def _consume_service_health(self, status: dict) -> None:
+        """服务端健康面消费桥（2026-12-09 劣化探针批次 T1/E3）。
+
+        每句推送的飞行等待期恰好消费一次 /status（量级≈句频）。职责：
+        - degrade_state 变化 → alarm_notifier 两级告警（S1 语义：触发点一次
+          「检测到劣化」告警；persistent 升级「持续劣化」告警；恢复 info）。
+          服务进程无法 import 主进程 alarm_notifier（独立副本目录），告警
+          通道由本主进程侧桥接——服务端只负责检测与 /status 暴露。
+        - underruns 累计 delta → record_drop('edtalk_underruns') 观测 +
+          60s 节流周期日志。
+        全捕获：健康消费任何异常不影响推送主链。
+        """
+        try:
+            degrade = str(status.get('degrade_state') or '')
+            if degrade and degrade != self._last_degrade_state:
+                prev = self._last_degrade_state
+                self._last_degrade_state = degrade
+                baseline = status.get('degrade_baseline_ms')
+                reason = status.get('degrade_reason') or ''
+                runtime = status.get('runtime_s')
+                if degrade == 'degraded':
+                    logger.warning(
+                        f"[edtalk] 服务端检测到劣化（state=degraded，基线 "
+                        f"{baseline}ms，runtime={runtime}s）：{reason}"
+                        "——empty_cache 试验将由服务端空闲窗口自动执行")
+                    try:
+                        from utils import alarm_notifier
+                        alarm_notifier.alarm_error(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            f"EDTalk 服务劣化触发（gen p50 超基线或 buffer 欠载）：{reason}",
+                            fix_hint="服务端将自动执行 empty_cache 试验；持续劣化"
+                                     "将升级告警并可在空闲窗口自动重启（restart_interval_s）")
+                    except Exception:
+                        pass
+                elif degrade == 'persistent':
+                    logger.error(
+                        f"[edtalk] 服务端持续劣化（state=persistent）：{reason}"
+                        "——empty_cache 试验无效，建议空闲重启或排查散热/显存")
+                    try:
+                        from utils import alarm_notifier
+                        alarm_notifier.alarm_error(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            f"EDTalk 服务持续劣化（empty_cache 试验无效）：{reason}",
+                            fix_hint="等待空闲窗口自动重启（restart_interval_s），"
+                                     "或手动重启服务；反复出现请检查散热与显存残留")
+                    except Exception:
+                        pass
+                elif degrade == 'normal' and prev in ('degraded', 'persistent'):
+                    logger.info(f"[edtalk] 服务端劣化恢复（{prev}→normal）")
+            underruns = status.get('underruns')
+            if isinstance(underruns, (int, float)) and self._last_underruns is not None:
+                delta = int(underruns) - int(self._last_underruns)
+                if delta > 0:
+                    try:
+                        from utils.obs_stats import record_drop
+                        record_drop('edtalk_underruns', delta)
+                    except Exception:
+                        pass
+                    now = time.monotonic()
+                    if now - self._underrun_log_at >= 60.0:
+                        self._underrun_log_at = now
+                        logger.info(
+                            f"[edtalk] 服务端 underrun 观测：累计 {int(underruns)}"
+                            f"（本窗 +{delta}）")
+            if isinstance(underruns, (int, float)):
+                self._last_underruns = int(underruns)
+        except Exception:
+            pass  # 健康消费失败绝不影响推送主链
 
     def _notify_push_failure(self):
         """报警重构（2026-10-26）：推送失败→数字人服务报警（webhook 推送，

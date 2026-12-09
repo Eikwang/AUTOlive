@@ -450,6 +450,22 @@ class RealtimeService:
             status['production_fps'] = round(rl.actual_fps, 1)
             status['frame_index'] = rl.frame_index
             status['last_error'] = getattr(rl, 'last_error', '') or None
+            # 服务运行秒数（2026-12-09 批次 T1：长直播劣化探针观测面；
+            # additive-only——旧客户端未知字段自动忽略）
+            try:
+                status['runtime_s'] = round(float(rl.runtime_s), 1)
+            except Exception:
+                status['runtime_s'] = 0.0
+            # 劣化检测器快照（T1：degrade_state ∈ normal|degraded|persistent；
+            # 主进程 edtalk_client 轮询此字段变化转发 alarm_notifier 两级告警）
+            try:
+                det = getattr(rl, 'degrade_detector', None)
+                if det is not None:
+                    status.update(det.snapshot())
+                else:
+                    status['degrade_state'] = 'off'
+            except Exception:
+                status['degrade_state'] = 'off'
             sched = getattr(rl, '_scheduler', None)
             if sched is not None:
                 status['segment_sequence'] = {
@@ -460,6 +476,10 @@ class RealtimeService:
             pending = getattr(rl, 'pending_switch', None)
             if pending is not None:
                 status['pending_switch'] = pending
+        else:
+            # 渲染件缺失（未 start/测试替身）：新字段保持可判（客户端兼容）
+            status['runtime_s'] = 0.0
+            status['degrade_state'] = 'off'
 
         os_ = self.output_streamer
         if os_ is not None:

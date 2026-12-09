@@ -15,11 +15,266 @@ Key design: producer-consumer decoupling via FrameBuffer/OutputStreamer.
 import os
 import time
 import threading
+from bisect import insort
+from collections import deque
 from typing import Optional
 
 import cv2
 import numpy as np
 import torch
+
+
+def _env_float(key: str, default: float) -> float:
+    """环境变量浮点读取（非法/缺失回默认；主进程拉起链注入 EDTALK_DEGRADE_*）。"""
+    try:
+        return float(str(os.environ.get(key, "")).strip() or default)
+    except (TypeError, ValueError):
+        return default
+
+
+class DegradationDetector:
+    """长时运行 CUDA 链路劣化检测器（2026-12-09 批次 T1，autoplan rec 批准）。
+
+    背景：12h 直播实测服务进程连续运行 7-8h 后 gen/gaze 单调劣化（+38%/+28%
+    后期加速），单帧成本突破 40ms 节拍线 → FrameBuffer 耗尽（underrun）→
+    画面重发+音频静音（卡顿撕裂）。本检测器让劣化可见并可试验性缓解。
+
+    语义（全部 autoplan 定案）：
+    - 基线=首个 gen 样本后 baseline_window_s（默认 30min）窗内 p50，固定不滚动
+      （防劣化被基线吸收）；窗闭时样本不足则延迟到样本累计后再固定（K1/C-1）
+    - 触发=滑窗 gen p50 超基线 ×gen_ratio（默认 1.5）或窗内 FPS 采样
+      buffer_depth==0 占比超 underrun_ratio（默认 0.3，ENG2 口径：服务端自身
+      5s 采样，与客户端完成判定口径独立并存）
+    - 两级告警状态（S1）：normal→degraded（触发点，主进程经 /status 转发
+      alarm）→persistent（empty_cache 试验后观察窗仍劣化）；回落→normal 不告警
+    - empty_cache 执行位（F1）：仅 degraded 态+冷却外+空闲窗口（调用方以
+      should_empty_cache(seg_active=False) 查询），冷却 cooldown_s 内不重试
+    - 全捕获（E1）：公共方法绝不抛——异常记 _last_error 并返回安全值，
+      绝不影响渲染线程（不进 _process_frame 错误断路器）
+    - 跨线程（ENG1）：record_*（render 线程）/snapshot()（HTTP 线程）——
+      GIL 原子读写 + 读侧快照复制后计算，禁止遍历时并发变更
+    """
+
+    BUCKET_S = 60.0  # gen 样本 1 分钟桶（滑窗过期粒度）
+
+    def __init__(self, gen_ratio: float = 1.5, underrun_ratio: float = 0.3,
+                 window_s: float = 600.0, baseline_window_s: float = 1800.0,
+                 cooldown_s: float = 1800.0, observe_s: float = 600.0,
+                 baseline_min_samples: int = 3000, clock=time.monotonic):
+        self._clock = clock
+        self._gen_ratio = max(1.1, float(gen_ratio))
+        self._underrun_ratio = min(max(float(underrun_ratio), 0.0), 1.0)
+        self._window_s = max(60.0, float(window_s))
+        self._baseline_window_s = max(60.0, float(baseline_window_s))
+        self._cooldown_s = max(0.0, float(cooldown_s))
+        self._observe_s = max(0.0, float(observe_s))
+        self._baseline_min_samples = max(10, int(baseline_min_samples))
+
+        self._started_at = clock()
+        self._gen_buckets = deque()       # (bucket_start, sorted_samples list)
+        self._baseline_samples = []       # 基线收集缓冲（独立于滑窗，不 expire）
+        self._first_gen_at = None         # 基线窗口起点=首个 gen 样本（C-1）
+        self._baseline = None             # 固定基线 gen p50（ms）
+        self._fps_samples = deque()       # (ts, buffer_depth) 5s 采样
+        self._state = 'normal'
+        self._degraded_at = None
+        self._trial_done_at = None        # empty_cache 试验完成时刻
+        self._cooldown_until = 0.0
+        self._last_reason = ''
+        self._last_error = ''
+        self._empty_cache_count = 0
+
+    # ---------- 采集（render 线程，轻量 O(log n)~O(1)） ----------
+
+    def record_gen(self, ms: float) -> None:
+        """每帧 gen 耗时样本（render 线程）。全捕获。"""
+        try:
+            now = self._clock()
+            ms = float(ms)
+            b = int(now // self.BUCKET_S) * self.BUCKET_S
+            if not self._gen_buckets or self._gen_buckets[-1][0] != b:
+                self._gen_buckets.append((b, []))
+                self._expire(now)
+            insort(self._gen_buckets[-1][1], ms)
+            if self._first_gen_at is None:
+                self._first_gen_at = now
+            # 基线收集缓冲（独立于滑窗——滑窗会被 expire 削掉早段样本，
+            # 基线"首 30min p50"必须全量收集；上限保护防异常高频膨胀）
+            if self._baseline is None and len(self._baseline_samples) < 60000:
+                self._baseline_samples.append(ms)
+        except Exception as e:
+            self._last_error = f"record_gen: {type(e).__name__}: {e}"
+
+    def record_fps_sample(self, buffer_depth: int) -> None:
+        """每 5s FPS 节拍采样 buffer 深度（render 线程）。全捕获。"""
+        try:
+            now = self._clock()
+            self._fps_samples.append((now, int(buffer_depth)))
+            cutoff = now - self._window_s
+            while self._fps_samples and self._fps_samples[0][0] < cutoff:
+                self._fps_samples.popleft()
+        except Exception as e:
+            self._last_error = f"record_fps: {type(e).__name__}: {e}"
+
+    # ---------- 计算（读侧快照复制——ENG1） ----------
+
+    def _expire(self, now: float) -> None:
+        """淘汰滑窗外的 gen 桶（锁外私有，调用点在 append 路径）。"""
+        cutoff = now - self._window_s - self.BUCKET_S
+        while self._gen_buckets and self._gen_buckets[0][0] < cutoff:
+            self._gen_buckets.popleft()
+
+    def _window_gen_p50(self) -> Optional[float]:
+        """滑窗 gen p50（快照复制后计算）。样本不足返回 None。"""
+        snap = [x for _, samples in list(self._gen_buckets) for x in samples]
+        if len(snap) < 50:
+            return None
+        return snap[len(snap) // 2]
+
+    def _window_underrun_ratio(self) -> float:
+        """窗内 FPS 采样 buffer_depth==0 占比（ENG2 口径）。无采样=0.0。"""
+        snap = list(self._fps_samples)
+        if not snap:
+            return 0.0
+        return sum(1 for _, d in snap if d <= 0) / len(snap)
+
+    # ---------- 状态机（FPS 5s 节拍调用） ----------
+
+    def check(self) -> dict:
+        """节拍评估：基线校准→触发判定→试验观察→状态推进。全捕获。"""
+        try:
+            now = self._clock()
+            if self._baseline is None:
+                self._maybe_calibrate_baseline(now)
+            if self._baseline is not None:
+                self._evaluate(now)
+            return self.snapshot()
+        except Exception as e:
+            self._last_error = f"check: {type(e).__name__}: {e}"
+            return self.snapshot()
+
+    def _maybe_calibrate_baseline(self, now: float) -> None:
+        """基线校准：首个 gen 样本后 baseline_window_s 且样本累计足 → 固定。
+
+        样本不足（开播前重启后长空闲）→ 延迟固定（C-1）：缓冲继续累计，
+        活跃样本达 baseline_min_samples 后再固定（时间与样本双条件）。"""
+        if self._first_gen_at is None:
+            return
+        elapsed = now - self._first_gen_at
+        n = len(self._baseline_samples)
+        if elapsed >= self._baseline_window_s and n >= self._baseline_min_samples:
+            arr = sorted(self._baseline_samples)
+            p50 = arr[len(arr) // 2]
+            if p50 > 0.5:
+                self._baseline = p50
+                self._baseline_samples = []  # 固定即释放
+                print(f"[DegradationDetector] 基线固定: gen p50={p50:.1f}ms"
+                      f"（样本 {n}，首样本后 {elapsed/60:.0f}min）")
+
+    def _evaluate(self, now: float) -> None:
+        """触发判定与状态推进（基线已固定时）。"""
+        p50 = self._window_gen_p50()
+        ur = self._window_underrun_ratio()
+        gen_hit = p50 is not None and p50 >= self._baseline * self._gen_ratio
+        ur_hit = ur > self._underrun_ratio
+
+        if self._state == 'normal':
+            if gen_hit or ur_hit:
+                self._state = 'degraded'
+                self._degraded_at = now
+                self._trial_done_at = None
+                self._last_reason = (
+                    f"gen p50={p50:.1f}ms≥基线{self._baseline:.1f}×{self._gen_ratio}"
+                    if gen_hit else f"buffer:0 占比 {ur:.0%}>{self._underrun_ratio:.0%}")
+                print(f"[DegradationDetector] 劣化触发: {self._last_reason}"
+                      f"（告警经 /status degrade_state 由主进程转发）")
+        elif self._state == 'degraded':
+            # 试验观察窗（K2）：empty_cache 完成后 observe_s 评估
+            if (self._trial_done_at is not None
+                    and now - self._trial_done_at >= self._observe_s):
+                if p50 is not None and p50 <= self._baseline * 1.2:
+                    self._state = 'normal'
+                    self._last_reason = 'empty_cache 试验有效，回落正常'
+                    print(f"[DegradationDetector] 恢复: {self._last_reason}")
+                elif gen_hit or ur_hit:
+                    self._state = 'persistent'
+                    self._last_reason = (
+                        f"empty_cache 试验后仍劣化（gen p50={p50:.1f}ms）")
+                    print(f"[DegradationDetector] 持续劣化（升级告警）: "
+                          f"{self._last_reason}")
+                else:
+                    # 中间带（±20%~阈值下）：观察期无触发但未完全回落——继续 degraded
+                    self._trial_done_at = now  # 重新开一个观察窗
+        elif self._state == 'persistent':
+            if p50 is not None and p50 <= self._baseline * 1.2 and not ur_hit:
+                self._state = 'normal'
+                self._last_reason = '持续劣化自行回落'
+                print(f"[DegradationDetector] 恢复: {self._last_reason}")
+                self._cooldown_until = now + self._cooldown_s
+
+    # ---------- empty_cache 执行位查询（F1） ----------
+
+    def should_empty_cache(self, seg_active: bool) -> bool:
+        """degraded 态+冷却外+观察窗未开+空闲窗口（seg_active=False）才允许。"""
+        try:
+            if self._state != 'degraded' or seg_active:
+                return False
+            now = self._clock()
+            if now < self._cooldown_until:
+                return False
+            if self._trial_done_at is not None:
+                return False  # 已试验，观察窗评估中（check 推进状态）
+            return True
+        except Exception as e:
+            self._last_error = f"should_empty_cache: {type(e).__name__}: {e}"
+            return False
+
+    def note_empty_cache_done(self, ok: bool) -> None:
+        """试验完成登记（空闲窗口执行后调用；ok=False 记入观察理由）。"""
+        try:
+            self._trial_done_at = self._clock()
+            self._empty_cache_count += 1
+            if not ok:
+                self._last_reason = 'empty_cache 执行异常（观察窗继续）'
+            print(f"[DegradationDetector] empty_cache 试验 #{self._empty_cache_count}"
+                  f" 完成（ok={ok}），观察 {self._observe_s/60:.0f}min")
+        except Exception as e:
+            self._last_error = f"note_empty_cache: {type(e).__name__}: {e}"
+
+    def mark_trial_pending(self) -> None:
+        """空闲窗口执行前登记（防同窗重复查询；由执行方在发起时调用）。"""
+        try:
+            self._trial_done_at = self._clock() - self._observe_s + 5.0
+            # 占位：视作"观察刚开始"，执行完成由 note_empty_cache_done 重置基准
+        except Exception as e:
+            self._last_error = f"mark_trial: {type(e).__name__}: {e}"
+
+    # ---------- 快照（HTTP 线程读；GIL 原子读+属性多为标量） ----------
+
+    def snapshot(self) -> dict:
+        """/status degrade_* 字段快照（additive-only）。"""
+        return {
+            'degrade_state': self._state,
+            'degrade_baseline_ms': (round(self._baseline, 1)
+                                    if self._baseline else None),
+            'degrade_reason': self._last_reason,
+            'degrade_empty_cache_count': self._empty_cache_count,
+            'degrade_last_error': self._last_error or None,
+        }
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    @classmethod
+    def from_env(cls) -> "DegradationDetector":
+        """主进程拉起链环境变量注入（EDTALK_DEGRADE_*；缺省=批准的默认值）。"""
+        return cls(
+            gen_ratio=_env_float('EDTALK_DEGRADE_GEN_RATIO', 1.5),
+            underrun_ratio=_env_float('EDTALK_DEGRADE_UNDERRUN_RATIO', 0.3),
+            window_s=_env_float('EDTALK_DEGRADE_WINDOW_S', 600.0),
+            cooldown_s=_env_float('EDTALK_DEGRADE_COOLDOWN_S', 1800.0),
+        )
 
 
 def _pingpong_frame_idx(pos: int, total: int) -> int:
@@ -252,6 +507,15 @@ class RenderLoop:
         # P3 静音填充（2026-11-21 用户实测批次）：最近产出的闭口 idle 帧
         # 缓存（合成整帧引用，零拷贝）——供 OutputStreamer 在 preroll 等待/
         # underrun 期间喂 sink，避免冻结在上一句开口尾帧。
+        self._runtime_started_at = time.perf_counter()
+        # 劣化检测器（2026-12-09 批次 T1；参数经主进程拉起链 EDTALK_DEGRADE_*
+        # 环境变量注入，缺省=批准默认）。全捕获——检测器任何异常不影响渲染。
+        self.degrade_detector: Optional[DegradationDetector] = None
+        try:
+            self.degrade_detector = DegradationDetector.from_env()
+        except Exception as e:
+            print(f"[DegradationDetector] 初始化失败（禁用降级）: {e}")
+            self.degrade_detector = None
         self._last_idle_frame: Optional[np.ndarray] = None
 
         # 句段音频完成度计数（2026-11-21 音频结尾撕裂修复）：push_full 受理时
@@ -577,9 +841,37 @@ class RenderLoop:
                 depth = 0
                 if self.frame_buffer is not None:
                     depth = self.frame_buffer.depth
+                # 劣化检测器节拍（T1：采样+评估+空闲 empty_cache；E1 隔离）
+                self._on_status_tick(depth, mode)
                 timing = self._timing_summary()
+                # T1 扩展字段：underruns 累计 / CUDA 常驻显存 / 劣化状态标
+                # （追加式打印，无解析器依赖已核；温度走主进程 nvidia-smi 辅路）
+                underrun_n = 0
+                cuda_mb = None
+                degrade_tag = ''
+                try:
+                    if self.output_streamer is not None:
+                        underrun_n = int(self.output_streamer.underruns)
+                except Exception:
+                    pass
+                try:
+                    if torch.cuda.is_available():
+                        cuda_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+                except Exception:
+                    pass
+                try:
+                    if self.degrade_detector is not None:
+                        degrade_tag = f" degrade:{self.degrade_detector.state}"
+                except Exception:
+                    pass
+                extra = f" underruns:{underrun_n}"
+                if cuda_mb is not None:
+                    extra += f" cuda:{cuda_mb:.0f}MB"
+                if degrade_tag:
+                    extra += degrade_tag
                 print(f"[RenderLoop] FPS:{self.actual_fps:.1f}  "
-                      f"frame:{frame_count}  mode:{mode}  buffer:{depth}  {timing}")
+                      f"frame:{frame_count}  mode:{mode}  buffer:{depth}"
+                      f"{extra}  {timing}")
 
     # ------------------------------------------------------------------
     # Audio processing
@@ -1494,6 +1786,43 @@ class RenderLoop:
                 self._timings[k].append(v)
                 if len(self._timings[k]) > self._timing_window:
                     self._timings[k].pop(0)
+        # 劣化检测器 gen 样本采集（T1；E1 全捕获，锁外轻量 append）
+        det = self.degrade_detector
+        if det is not None and 'gen' in timings:
+            try:
+                det.record_gen(float(timings['gen']))
+            except Exception:
+                pass
+
+    @property
+    def runtime_s(self) -> float:
+        """服务运行秒数（/status runtime_s 数据源；additive-only 契约）。"""
+        return time.perf_counter() - self._runtime_started_at
+
+    def _on_status_tick(self, depth: int, mode: str) -> None:
+        """FPS 5s 节拍挂点：检测器采样+评估+空闲窗口 empty_cache 试验（T1）。
+
+        E1 全捕获：本方法任何异常仅打印隔离，绝不进 _process_frame 的帧错误
+        断路器（防检测链路故障误熔断渲染线程）。F1 执行位：empty_cache 仅在
+        degraded 态+冷却外+观察窗未开+空闲（mode!=audio）时执行。
+        """
+        try:
+            det = self.degrade_detector
+            if det is None:
+                return
+            det.record_fps_sample(int(depth))
+            det.check()
+            if det.should_empty_cache(seg_active=(mode == 'audio')):
+                det.mark_trial_pending()
+                ok = False
+                try:
+                    torch.cuda.empty_cache()
+                    ok = True
+                except Exception as e:
+                    print(f"[DegradationDetector] empty_cache 异常（观察窗继续）: {e}")
+                det.note_empty_cache_done(ok)
+        except Exception as e:
+            print(f"[DegradationDetector] status tick 异常（E1 隔离）: {e}")
 
     def _timing_summary(self) -> str:
         """Return p50/p95/p99 summary string for the last frames."""

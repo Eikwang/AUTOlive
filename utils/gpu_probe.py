@@ -114,6 +114,30 @@ def nvidia_smi_lines() -> List[str]:
         return [f"  （nvidia-smi 不可用: {e}）"]
 
 
+def gpu_temperature() -> Optional[float]:
+    """nvidia-smi 整卡温度（°C）——2026-12-09 劣化探针批次 T1/c3。
+
+    PDH 计数器集（GPU Engine/GPU Adapter Memory/GPU Process Memory）无
+    GPU 温度计数器，温度唯一轻量通道=nvidia-smi 查询（扩展本模块既有
+    nvidia-smi 辅路模式；服务进程不引 NVML，由主进程低频采集）。
+
+    Returns:
+        温度 °C（0 < t < 120 合理域内）；失败/超时/输出异常返回 None
+        （降级——调用方温度字段缺失即为降级态，不抛）。
+    """
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=10)
+        line = (r.stdout or "").strip().splitlines()
+        if not line:
+            return None
+        v = float(line[0].strip())
+        return v if 0.0 < v < 120.0 else None
+    except Exception:
+        return None
+
+
 def gpu_memory_report(top_n: int = 12) -> str:
     """双路 GPU 显存归属报告（多行文本；必不抛——各路独立容错）。"""
     ts = time.strftime("%Y-%m-%d %H:%M:%S")

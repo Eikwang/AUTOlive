@@ -379,3 +379,6 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 3. **webui 静音参数面板**（P3, M）— threshold_db/min_silence_s/min_interlude_s 可视化调参（choose_song tab），本批以 config 键 choose_song.min_interlude_s 兜底可调。依赖：本批落地+用户调参需求。
 4. **插播伴奏 ducking**（P3, M）— 插播答谢时伴奏音量闪避（音量包络），提升插播听感。依赖：实播反馈。
 5. **切片导出 wav 直切/增量导出**（P3, S）— 段数 10-25 放大合成线程 mp3 export 阻塞窗口（1-3s），触发条件=实播观测点歌频繁致答谢延迟可感知（song_gap_wait 桶）。依赖：实播数据。
+## Deferred from /autoplan 2026-12-09 — 长直播 EDTalk 劣化探针+自愈批次
+
+1. **c4 WebUI 重启间隔可配界面**（P3, M）— restart_interval_s 等 5 个新键暂以 config 键兜底可调；可视化面板须过用户价值预检（queue-observation 面板教训：只读盯列表≠排障工具）。依赖：本批 T1-T4 落地+实播验证后，按实际调参需求评估。

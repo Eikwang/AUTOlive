@@ -314,6 +314,15 @@ _EDTALK_REALTIME_DEFAULTS: Dict[str, Any] = {
     "face_repair": "adaptive",
     "gaze_correction": "adaptive",
     "gaze_convergence": 0.05,
+    # 长直播劣化探针+自愈（2026-12-09 批次，autoplan rec 批准；终门 d1a=默认启用）：
+    # restart_interval_s=服务连续运行超此秒数且空闲时自动重启（0=禁用）；
+    # degrade_* 四键=服务端劣化检测器参数（拉起链以 EDTALK_DEGRADE_* 环境变量
+    # 注入服务进程）。阈值定标依据：12h 实测劣化自 ~5.5h 起显著，6h 重启覆盖。
+    "restart_interval_s": 21600,
+    "degrade_window_s": 600,
+    "degrade_gen_ratio": 1.5,
+    "degrade_underrun_ratio": 0.3,
+    "degrade_cooldown_s": 1800,
 }
 
 _FASTRAG_DEFAULTS: Dict[str, Any] = {
