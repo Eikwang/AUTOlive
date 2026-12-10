@@ -1,0 +1,243 @@
+# -*- coding: UTF-8 -*-
+"""发行第二阶段（图标+窗口化）守卫测试集（T9，Eng F6 + 义务 58）。
+
+断言域=构建配置面与源码结构面；frozen 运行时行为由尖刀（Scripts/spike_native.py
+全链构建）+ 实机双击冒烟承载（no_claim=frozen runtime acceptance, smoke-borne;
+unit guards protect configuration only）。
+"""
+import ast
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "Scripts"))
+
+FRONTEND = REPO / "frontend" / "main.py"
+WEBUI = REPO / "webui.py"
+BUILD_FRONTEND = REPO / "Scripts" / "build_frontend.py"
+BUILD_DIST = REPO / "Scripts" / "build_dist.py"
+
+
+# ============ 构建配置面：nuitka_args（义务 58/Eng F9 修正版） ============
+
+def _nuitka_args() -> list:
+    import build_frontend
+    return build_frontend.nuitka_args()
+
+
+def test_nuitka_args_icon_flag():
+    assert any(a.startswith("--windows-icon-from-ico=logo.ico") for a in _nuitka_args())
+
+
+def test_nuitka_args_console_disabled():
+    """义务 53：控制台退役——尖刀后禁控制台是「与普通软件一样」的验收主诉。"""
+    assert "--windows-console-mode=disable" in _nuitka_args()
+
+
+def test_nuitka_args_stdout_spec_fallback():
+    """Eng F2 承重项：规格文件方案在位（关窗=退出的前提，stop_and_exit flush None 崩）。"""
+    args = _nuitka_args()
+    assert any(a.startswith("--force-stdout-spec=") for a in args)
+    assert any(a.startswith("--force-stderr-spec=") for a in args)
+
+
+def test_nuitka_args_pythonnet_closure():
+    """Eng F9 修正版：pythonnet 显式收编 + clr 顶层模块（pip 名≠模块名，
+    pywebview→模块名 webview 走静态跟随+内置包配置，尖刀 v4 实证）。"""
+    args = _nuitka_args()
+    assert "--include-package=pythonnet" in args
+    assert "--include-module=clr" in args
+    assert "--include-package-data=pythonnet" in args
+    assert not any("include-package=webview" in a or "include-package=pywebview" in a
+                   for a in args), "webview 全包强收与 Nuitka 内置 pywebview 包配置冲突（尖刀 v2 FATAL）"
+
+
+def test_nuitka_args_logo_data_no_ui_dir():
+    """义务 56/59：logo.ico 随包 + ui/ 目录包含退役（favicon 死链源）。"""
+    args = _nuitka_args()
+    assert "--include-data-file=logo.ico=logo.ico" in args
+    assert not any(a.startswith("--include-data-dir=ui=") for a in args)
+
+
+def test_nuitka_args_nofollow_flood_gate():
+    """尖刀 T1 实证：nicegui 惰性导入（aggrid/table→pandas/polars、pyplot→
+    matplotlib、json→numpy）在 conda 环境拖入 torch 家族 8.2GB——防洪闸必带。"""
+    import build_frontend
+    nf = build_frontend.NOFOLLOW
+    for pkg in ("torch", "torchvision", "sklearn", "GPT_SoVITS", "cv2", "numba"):
+        assert pkg in nf.split(","), f"nofollow 防洪闸缺 {pkg}"
+
+
+def test_verify_dist_window_closure_assertions():
+    """义务 58/Eng F9：verify_dist 断言 Python.Runtime/WebView2Loader 随包 + ui/ 退役。"""
+    text = BUILD_FRONTEND.read_text(encoding="utf-8")
+    for token in ('"Python.Runtime.dll"', '"WebView2Loader.dll"',
+                  'DIST_DIR / "ui").exists()'):
+        assert token in text, f"verify_dist 缺窗口闭包断言: {token}"
+
+
+# ============ webui.py frozen 语义（义务 47/50/74/Eng F8） ============
+
+def _webui_tree():
+    return ast.parse(WEBUI.read_text(encoding="utf-8"))
+
+
+def test_webui_freeze_support_first():
+    """尖刀 T1 铁律：freeze_support 必须是第一个可执行语句（import 块之后即拦，
+    先于任何业务/第三方 import——spawn 子进程拦截口）。"""
+    tree = _webui_tree()
+    body = [n for n in tree.body
+            if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))
+            and not isinstance(n, ast.Import) and not isinstance(n, ast.ImportFrom)]
+    assert body, "模块级无可执行语句"
+    first = body[0]
+    assert isinstance(first, ast.Expr) and isinstance(first.value, ast.Call)
+    call = first.value
+    assert isinstance(call.func, ast.Attribute) and call.func.attr == "freeze_support"
+    assert isinstance(call.func.value, ast.Name) and call.func.value.id == "multiprocessing"
+    # 防回归：freeze_support 之后、bootstrap 调用之前不得插入会拉起子进程的第三方 import
+    idx_call = tree.body.index(first)
+    pre_bootstrap = tree.body[idx_call + 1:]
+    assert not any(isinstance(n, ast.ImportFrom) and n.module and n.module.startswith(("frontend", "utils", "nicegui"))
+                   for n in pre_bootstrap[:3]), "freeze_support 后紧邻位置不得引入业务/前端 import"
+
+
+def test_webui_bootstrap_call_in_main_guard():
+    """尖刀 T1 实证：spawn 子进程重入 __name__=="__parents_main__"——bootstrap 调用
+    必须在 __main__ 守卫内（否则端口预检撞父进程端口 → fatal 弹窗拉死窗口）。"""
+    tree = _webui_tree()
+    guarded = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            test = node.test
+            if (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+                    and test.left.id == "__name__"):
+                for cmp in test.comparators:
+                    if isinstance(cmp, ast.Constant) and cmp.value == "__main__":
+                        for sub in ast.walk(node):
+                            if (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name)
+                                    and sub.func.id == "bootstrap_frozen"):
+                                guarded.append(sub)
+    assert len(guarded) == 1, "bootstrap_frozen() 模块级调用必须恰一处且在 __main__ 守卫内"
+
+
+def test_webui_stdout_fallback_and_excepthook():
+    """义务 74/Eng F2+F8：stdout devnull 兜底与 excepthook 在 bootstrap 内（二选一
+    兜底语义的另一保险；首选规格文件由构建旗标承载）。"""
+    text = WEBUI.read_text(encoding="utf-8")
+    assert 'setattr(sys, _std, open(os.devnull, "w", encoding="utf-8"))' in text
+    assert "sys.excepthook = _autolive_hook" in text
+    assert "_autolive_excepthook_installed" in text
+
+
+def test_webui_port_grace_retry():
+    """Eng F1：端口预检宽限重试在位（双击与重启两路径共用的误报防线）。"""
+    text = WEBUI.read_text(encoding="utf-8")
+    assert "for _attempt in range(4):" in text
+    assert "time.sleep(1.0)" in text
+
+
+# ============ frontend/main.py：决策纯函数矩阵（Eng F6①） ============
+
+@pytest.fixture(scope="module")
+def fm():
+    import frontend.main as fm_mod
+    return fm_mod
+
+
+def test_resolve_native_mode_matrix(fm):
+    """五例矩阵+正例：预检异常一律 fail-closed 回浏览器（义务 53/Eng F4）。"""
+    r = fm._resolve_native_mode
+    assert r(False, None, (True, True, "")) == (False, "source_mode")
+    assert r(True, False, (True, True, "")) == (False, "config_disabled")
+    assert r(True, None, (False, False, "OSError:x")) == (False, "precheck_error:OSError:x")
+    assert r(True, None, (False, True, "")) == (False, "webview_missing")
+    assert r(True, None, (True, False, "")) == (False, "webview2_missing")
+    assert r(True, None, (True, True, "")) == (True, "ok")
+    assert r(True, True, (True, True, "")) == (True, "ok")
+
+
+def test_resolve_favicon_path_two_mode(fm):
+    """Eng F10：源码态=仓库根 logo.ico（在位）；frozen 态=exe 目录（runtime312
+    根无 logo.ico → None=静默退默认图标，不抛）。"""
+    src = fm._resolve_favicon_path(False)
+    assert src is not None and src.endswith("logo.ico") and os.path.isfile(src)
+    frozen = fm._resolve_favicon_path(True)
+    assert frozen is None  # runtime312 根无 logo.ico（本机事实，尖刀构建产物不含）
+
+
+# ============ frontend/main.py：源码结构断言（T4/T5/T7 义务） ============
+
+def _frontend_text() -> str:
+    return FRONTEND.read_text(encoding="utf-8")
+
+
+def test_popen_window_flags_discipline():
+    """Eng E-5：三处 Popen（main/edtalk/fastrag）统一 CREATE_NO_WINDOW——禁控制台
+    后缺标志=每次启动系统弹 2-3 个黑控制台窗。"""
+    text = _frontend_text()
+    assert text.count('creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)') >= 3
+
+
+def test_favicon_dead_link_retired():
+    """义务 56：ui/favicon-64.ico 死链删除，favicon 由 ui.run favicon 单点供给。"""
+    text = _frontend_text()
+    assert "ui/favicon-64.ico" not in text
+    assert "_resolve_favicon_path(" in text
+
+
+def test_shutdown_hook_conditional_registration():
+    """Eng F3：on_shutdown 收尸仅在 use_native 分支注册（源码模式 Ctrl+C 行为不变）。"""
+    text = _frontend_text()
+    assert text.count("on_shutdown(self._shutdown_collect_children)") == 1
+    idx_native = text.find("if use_native:")
+    idx_hook = text.find("on_shutdown(self._shutdown_collect_children)")
+    idx_else = text.find("else:", idx_native)
+    assert idx_native < idx_hook < idx_else, "收尸挂点必须位于 use_native 分支内"
+
+
+def test_confirm_close_passthrough():
+    """Eng F7：window_args['confirm_close'] 透传在位（尖刀已证全量透传 pywebview）。"""
+    assert 'window_args["confirm_close"] = True' in _frontend_text()
+
+
+def test_window_process_capture_class_picklable(fm):
+    """冒烟 2026-12-09 实证：spawn 子进程 unpickle Process 实例按模块限定名查找，
+    闭包内（<locals>）类被拒（Can't get local object → 窗口子进程秒死）——
+    捕获类必须模块级定义且可 pickle。"""
+    import pickle
+    cls = fm._NativeWindowProcessCapture
+    assert "<locals>" not in repr(cls)
+    assert "SPAWN_CONTEXT" in repr(cls.__mro__[1]) or "SpawnProcess" in repr(cls.__mro__[1])
+    pickle.dumps(cls)  # 类引用可 pickle（模块限定名可达）
+
+
+def test_webview_closure_anchor():
+    """尖刀 T1 路线：import webview 静态闭包锚点在 _probe_webview_stack 内
+    （Nuitka 静态跟随 → 内置 pywebview 包配置收编）。"""
+    text = _frontend_text()
+    idx_fn = text.find("def _probe_webview_stack")
+    idx_next = text.find("\ndef ", idx_fn + 10)
+    body = text[idx_fn:idx_next]
+    assert "import webview" in body
+
+
+def test_restart_native_destroy_before_exit():
+    """Eng F1：native 重启先 destroy 主窗口走退出链，os._exit 仅浏览器回退态保留。"""
+    text = _frontend_text()
+    idx = text.find("def restart_application")
+    seg = text[idx:text.find("def factory", idx)]
+    assert "main_window.destroy()" in seg
+    assert seg.find("main_window.destroy()") < seg.find("ui.timer(1.0, lambda: os._exit(0))")
+
+
+# ============ build_dist.py：校验域修正（义务 59/Eng F12） ============
+
+def test_build_dist_needs_logo_not_ui():
+    text = BUILD_DIST.read_text(encoding="utf-8")
+    assert 'need("logo.ico")' in text
+    assert 'need("ui", "*")' not in text

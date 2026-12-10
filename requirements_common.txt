@@ -283,3 +283,8 @@ yarl
 zhipuai
 volcengine-python-sdk
 rsocket
+# 发行第二阶段窗口模式（2026-12-09，尖刀 T1 实证依赖链；Nuitka 内置 pywebview
+# 包配置承载 webview 收编，webview.lib/webview/lib/runtimes 的 WebView2Loader
+# 由 complete_dll_deps/verify_dist 断言承载）
+pywebview>=5.0
+pythonnet>=3.0

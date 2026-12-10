@@ -50,9 +50,14 @@ INCLUDE_PACKAGE_DATA = ["nicegui", "playwright", "jieba", "_soundfile_data",
 # 重依赖排除：torch/GPT-SoVITS/funasr/faster_whisper/faiss/cv2/librosa/
 # argostranslate/transformers/scipy/numba/onnx 仅闭包内函数级引用且 webui
 # 运行态不执行 → nofollow 安全（frontend 顶层导入无这些重依赖）
+# 2026-12-09 尖刀 T1 实证扩展：nicegui --include-package 会跟入全部子模块的
+# 惰性导入（aggrid/table→pandas/polars、pyplot→matplotlib、json→numpy），
+# conda 环境下 numpy DLL 链把 torch 家族（含 CUDA/cuDNN 8.2GB）拖进 dist——
+# torchvision/sklearn 同批纳入防洪闸（尖刀实测 nofollow 后 8.2GB→762MB）
 NOFOLLOW = ",".join([
-    "torch", "GPT_SoVITS", "funasr", "faster_whisper", "faiss", "cv2",
-    "librosa", "argostranslate", "transformers", "scipy", "numba", "onnx",
+    "torch", "torchvision", "sklearn", "GPT_SoVITS", "funasr",
+    "faster_whisper", "faiss", "cv2", "librosa", "argostranslate",
+    "transformers", "scipy", "numba", "onnx",
 ])
 
 # 防泄漏断言：dist 内不得出现的模块前缀 / DLL 关键字
@@ -145,10 +150,23 @@ def nuitka_args(jobs: str = None) -> list:
         f"--output-dir={BUILD_DIR.name}",
         f"--output-filename={OUTPUT_NAME}",
         "--assume-yes-for-downloads",      # 依赖缺失自动下载（dependency walker 等）
-        "--windows-console-mode=force",    # 首版保留控制台（日志可见）
+        # 窗口模式（2026-12-09 发行第二阶段）：控制台退役（义务 53）+ logo.ico 图标三消费
+        # （义务 45：exe 资源；浏览器 favicon 与 native 窗口图标经 ui.run favicon 参数）
+        "--windows-console-mode=disable",
+        "--windows-icon-from-ico=logo.ico",
+        # stdout/stderr 规格文件（Eng F2 承重项）：禁控制台后 sys.stdout=None 会使
+        # nicegui stop_and_exit 的 flush 抛 AttributeError=关窗不死；规格文件对父+子
+        # 进程同时生效（窗口子进程不进 bootstrap，进程内重定向覆盖不到它）。相对
+        # 名按进程 CWD 解析（bootstrap chdir 后=exe 目录）。
+        "--force-stdout-spec=stdout.log",
+        "--force-stderr-spec=stderr.log",
         f"--report={REPORT}",
         f"--nofollow-import-to={NOFOLLOW}",
-        "--include-data-dir=ui=ui",        # ui/ 静态数据
+        # 品牌 LOGO 与窗口图标单源（2026-12-09 发行第二阶段）：落 dist 根，
+        # frozen 态 frontend/main.py._resolve_favicon_path 以 sys.executable 目录解析
+        "--include-data-file=logo.ico=logo.ico",
+        # ui/ 目录已随数字人批次退役——favicon 死链（./ui/favicon-64.ico）与
+        # 本目录包含（--include-data-dir=ui=ui）同批移除（义务 56/59）
         # 品牌 LOGO（2026-12-08 分发批次）：侧边栏横幅图像，落点与 frozen 态
         # frontend/ui/layout.py 的 __file__ 目录对齐（dist/frontend/ui/）
         "--include-data-file=frontend/ui/BUNNER-B.png=frontend/ui/BUNNER-B.png",
@@ -156,6 +174,14 @@ def nuitka_args(jobs: str = None) -> list:
         # NiceGUI script mode 重执行入口（frozen 下 sys.argv[0] 重定向目标，
         # 见 webui.py bootstrap 第 8 步）；放 dist 根，与 exe 平级
         "--include-data-file=Scripts/autolive_entry.py=autolive_entry.py",
+        # 窗口模式依赖链（T1 尖刀实证路线）：pythonnet 显式收编 + clr 顶层模块
+        # （F9 修正：pip 名≠模块名，webview 不加 include-package——静态跟随经
+        # frontend/main.py._probe_webview_stack 的 import webview 触发 Nuitka
+        # 内置 pywebview 包配置收编，全包强收会与配置冲突 FATAL）；
+        # complete_dll_deps 后置补全（main() 既有流程）承载 libcrypto/ffi 等缺口
+        "--include-package=pythonnet",
+        "--include-module=clr",
+        "--include-package-data=pythonnet",
         # 限流防卡死（2026-11-22 首次构建致整机卡死复盘）：--jobs/--lto 仅在
         # 显式传参时生效；默认满核并行（用户裁决恢复最初高性能方案）。
         *([f"--jobs={jobs}"] if jobs else []),  # 未传则满核并行（Nuitka 默认）
@@ -223,6 +249,22 @@ def verify_dist() -> bool:
             if size_mb > 50:  # 50MB 以上必为重依赖运行时
                 print(f"[verify][FAIL] 泄漏 DLL: {f.name} ({size_mb:.0f} MB)")
                 ok = False
+
+    # 窗口模式闭包断言（2026-12-09 发行第二阶段，义务 58/Eng F9 修正版）：
+    # Python.Runtime（pythonnet 运行时）与 WebView2Loader（pywebview EdgeChromium
+    # 后端）必须随包——尖刀 v4 实证落点分别为 pythonnet/runtime/ 与
+    # webview/lib/runtimes/win-x64/native/，rglob 全域匹配不钉路径。
+    for needed in ("Python.Runtime.dll", "WebView2Loader.dll"):
+        hits = [f for f in DIST_DIR.rglob(needed)]
+        if hits:
+            print(f"[verify][OK] 窗口闭包 {needed}: {hits[0].relative_to(DIST_DIR)}")
+        else:
+            print(f"[verify][FAIL] 窗口闭包缺失: {needed}（pywebview/pythonnet 未收编）")
+            ok = False
+    # ui/ 退役反向断言（义务 59）：ui/ 目录不得再随包（favicon 死链源）
+    if (DIST_DIR / "ui").exists():
+        print("[verify][FAIL] ui/ 目录仍随包（应已随数字人批次退役）")
+        ok = False
 
     total = sum(f.stat().st_size for f in DIST_DIR.rglob("*") if f.is_file())
     print(f"[verify] dist 总体积: {total / 1e9:.2f} GB（预估 0.3-0.6 GB）")

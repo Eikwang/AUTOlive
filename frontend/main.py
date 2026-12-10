@@ -218,6 +218,150 @@ _RETIRED_CONFIG_KEYS: list = [
 ]
 
 
+# ============ native 窗口模式决策与可见性（发行第二阶段 T3/T7，义务 45/53/55） ============
+
+from nicegui.native import native as _nicegui_native_mod
+
+_NATIVE_WINDOW_STATE = {"shown": False, "closed": False, "process": None}
+
+
+class _NativeWindowProcessCapture(_nicegui_native_mod.SPAWN_CONTEXT.Process):
+    """窗口子进程句柄捕获（Eng F5）。
+
+    **必须模块级定义**：spawn 子进程 unpickle Process 实例按模块限定名查找——
+    闭包内（<locals>）类会被拒绝（Can't get local object ...，冒烟 2026-12-09
+    实证=窗口子进程秒死）。模块级类 pickle 名=frontend.main._NativeWindowProcessCapture。"""
+
+    def start(self):
+        super().start()
+        _NATIVE_WINDOW_STATE["process"] = self
+
+
+def _resolve_native_mode(is_frozen: bool, native_window_cfg, webview_stack: tuple) -> tuple:
+    """native 窗口决策纯函数（Eng F6 表驱动；预检异常一律 fail-closed 回浏览器）。
+
+    义务 53：预检式回退是唯一可行形态——事后响应式不可行（窗口子进程崩溃→父进程
+    check_shutdown 直接 stop_and_exit，nicegui/native/native_mode.py:178-183）。
+    返回 (use_native, reason)。"""
+    webview_importable, webview2_present, precheck_error = webview_stack
+    if not is_frozen:
+        return False, "source_mode"
+    if native_window_cfg is False:
+        return False, "config_disabled"
+    if precheck_error:
+        return False, f"precheck_error:{precheck_error}"
+    if not webview_importable:
+        return False, "webview_missing"
+    if not webview2_present:
+        return False, "webview2_missing"
+    return True, "ok"
+
+
+def _webview2_runtime_present() -> bool:
+    """WebView2 Runtime 注册表双查（Eng F4）：HKLM WOW6432Node 与 HKCU 的
+    EdgeUpdate Clients{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5} pv 值。
+    本机取证：HKLM pv=158.0.4370.61（HKCU 缺属正常，Evergreen 机器级安装）。"""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    key_path = r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    hkcu_path = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    for root, path in ((winreg.HKEY_LOCAL_MACHINE, key_path),
+                       (winreg.HKEY_CURRENT_USER, hkcu_path)):
+        try:
+            with winreg.OpenKey(root, path) as k:
+                pv, _ = winreg.QueryValueEx(k, "pv")
+                if pv and pv != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _probe_webview_stack() -> tuple:
+    """pywebview 可导入性 + WebView2 Runtime 存在性（Eng F4 预检）。
+
+    import webview 同时是构建闭包锚点（静态跟随 → Nuitka 内置 pywebview 包配置收编，
+    尖刀 v4 实证：DLL 由配置层收编，webview.lib/runtimes/win-x64/WebView2Loader.dll）。
+    CLR 装载失败不是 ImportError（clr_loader 抛 OSError 等）也在此兜住。"""
+    try:
+        import webview  # noqa: F401
+    except Exception as e:  # noqa: BLE001
+        return False, False, f"{type(e).__name__}:{e}"
+    return True, _webview2_runtime_present(), ""
+
+
+def _resolve_favicon_path(is_frozen: bool) -> str | None:
+    """logo.ico 两态分流（Eng F10）：frozen=exe 目录（sys.executable），源码=仓库根
+    （frontend/main.py 上级）。快捷方式/异 cwd 双击不受影响；缺失返回 None
+    （favicon 缺失时 NiceGUI 静默退回默认图标——ui_run.py:249 is_file 语义）。"""
+    if is_frozen:
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    logo = os.path.join(base, "logo.ico")
+    return logo if os.path.isfile(logo) else None
+
+
+def _alert_native_child_died(exitcode) -> None:
+    """窗口子进程未正常 shown 即死亡（Eng F5）：frozen 下 CLR/WebView2 失败的唯一
+    用户可见信号——loguru 告警（含退出码，尽力而为）+ MessageBox，杜绝双击后无声消失。"""
+    logger.error(f"[native] 窗口子进程未正常显示即退出（exitcode={exitcode}）——"
+                 f"诊断见 stdout/stderr 规格文件（启动目录）与 log\\webui.log")
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "AUTOlive 窗口启动失败：窗口进程异常退出。\n\n"
+            "常见原因：WebView2 Runtime 缺失或损坏（可重装 Evergreen Runtime），\n"
+            "或显卡驱动不支持硬件加速。\n\n"
+            f"退出码：{exitcode}\n"
+            "详细诊断见 AUTOlive 目录下 stdout/stderr 规格文件与 log\\webui.log。",
+            "AUTOlive", 0x10)
+    except Exception:
+        pass
+
+
+def _install_native_window_watchers() -> None:
+    """窗口子进程可见性（Eng F5）：native_mode.activate 的窗口子进程句柄是局部量
+    （native_mode.py:200），父进程拿不到——patch SPAWN_CONTEXT.Process 为模块级
+    捕获子类（闭包类会被 spawn unpickle 拒绝，冒烟实证）；shown/closed 旗标经
+    core.app.native.on；≥0.2s 宽限后分类，防 closed 事件与 check_shutdown 0.1s
+    轮询竞态误报。"""
+    if getattr(_install_native_window_watchers, "_installed", False):
+        return
+    _install_native_window_watchers._installed = True
+    try:
+        from nicegui import core as _core
+        _nicegui_native_mod.SPAWN_CONTEXT.Process = _NativeWindowProcessCapture
+
+        _core.app.native.on("shown", lambda *a, **k: _NATIVE_WINDOW_STATE.update(shown=True))
+        _core.app.native.on("closed", lambda *a, **k: _NATIVE_WINDOW_STATE.update(closed=True))
+
+        def _watch() -> None:
+            import time as _t
+            proc = _NATIVE_WINDOW_STATE["process"]
+            if proc is None:
+                return
+            deadline = _t.time() + 30
+            while _t.time() < deadline:
+                if _NATIVE_WINDOW_STATE["shown"]:
+                    return
+                code = proc.exitcode
+                if code is not None:
+                    _t.sleep(0.3)  # ≥0.2s 宽限：closed 事件竞态防误报
+                    if _NATIVE_WINDOW_STATE["shown"] or _NATIVE_WINDOW_STATE["closed"]:
+                        return
+                    _alert_native_child_died(code)
+                    return
+                _t.sleep(0.5)
+
+        threading.Thread(target=_watch, daemon=True, name="native-window-watcher").start()
+    except Exception as e:
+        logger.warning(f"[native] watcher 安装失败（不阻断）: {e}")
+
+
 class AutoliveApp:
     """AUTOlive 应用程序类"""
 
@@ -534,9 +678,19 @@ class AutoliveApp:
                 logger.error("runtime312 解释器缺失（problem=解释器链全候选缺失；"
                              "fix=检查发行包 runtime312/ 完整性）")
                 return False, "runtime312 解释器缺失", "请检查安装完整性（runtime312/ 缺失）"
+            # 窗口标志纪律（Eng E-5）：无控制台 exe 下 CREATE_NO_WINDOW 防子进程黑窗；
+            # stdout/stderr 落盘对齐 edtalk/fastrag 模式（禁控制台后 print 即丢失，无从取证）。
+            log_dir = str(get_log_dir())
+            os.makedirs(log_dir, exist_ok=True)
+            main_log_path = os.path.join(log_dir, "main.log")
+            main_log_f = open(main_log_path, "ab", buffering=0)
+            main_log_f.write(f"\n===== 启动 {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n".encode("utf-8"))
             process = subprocess.Popen(
                 [interpreter, main_py],
-                cwd=str(os.path.dirname(main_py)), shell=False)
+                cwd=str(os.path.dirname(main_py)), shell=False,
+                stdout=main_log_f, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            self._main_log_f = main_log_f  # 保引用防 GC 关闭句柄（对齐 edtalk 模式）
             self.my_subprocesses["main"] = process
             return True, "", ""
         except Exception as e:
@@ -766,7 +920,8 @@ class AutoliveApp:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             log_f.write(f"\n===== 启动 {stamp} 端口 {port} =====\n".encode("utf-8"))
             process = subprocess.Popen(cmd, cwd=edtalk_dir, shell=False,
-                                       stdout=log_f, stderr=subprocess.STDOUT)
+                                       stdout=log_f, stderr=subprocess.STDOUT,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.my_subprocesses["edtalk_realtime"] = process
             self._edtalk_log_f = log_f  # 保引用防 GC 关闭句柄
             write_runtime(port, interpreter)  # 实际端口/解释器入运行时文件（消费方统一解析）
@@ -1064,7 +1219,8 @@ class AutoliveApp:
             log_f.write(f"\n===== 启动 {stamp} 端口 {port} 路线 python =====\n".encode("utf-8"))
             process = subprocess.Popen(
                 [interpreter, server_py], cwd=py_dir, shell=False, env=env,
-                stdout=log_f, stderr=subprocess.STDOUT)
+                stdout=log_f, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.my_subprocesses["fastrag"] = process
             self._fastrag_log_f = log_f  # 保引用防 GC 关闭句柄
             logger.info(f"运行程序: fastrag（route=python，PID {process.pid}，端口 {port}，日志 {log_path}）")
@@ -1440,7 +1596,11 @@ class AutoliveApp:
         """重启应用程序（发行改造阶段 C3，2026-11-22）。
 
         frozen（Nuitka exe）：DETACHED 新进程拉起 AUTOlive.exe 后优雅退出
-        （exe 无法被 os.execl 替换映像）；源码模式保留 execl 原语义。"""
+        （exe 无法被 os.execl 替换映像）；源码模式保留 execl 原语义。
+        Eng F1（窗口模式）：先 Popen 新实例再销毁 native 主窗口——旧实例经
+        closed 事件走 stop_and_exit 正常退出链（on_shutdown 收尸挂点触发），
+        端口由新实例 bootstrap 的 3s 宽限重试兜住；os._exit 直退仅在浏览器
+        回退态（无窗口可销毁）保留，防僵尸窗口+孤儿窗口进程。"""
         try:
             # 先停止运行
             self.stop_external_program(type)
@@ -1450,6 +1610,19 @@ class AutoliveApp:
                 ui.notify(position="top", type="ongoing", message=f"重启中...")
             if "__compiled__" in globals() or getattr(sys, "frozen", False):
                 flags = 0x00000008 | 0x08000000  # DETACHED_PROCESS | CREATE_NO_WINDOW
+                main_window = getattr(getattr(_nicegui_core.app, "native", None),
+                                      "main_window", None)
+                if main_window is not None:
+                    # native 态：新实例先起（bootstrap 3s 端口宽限兜旧实例退出竞态），
+                    # 再关窗——旧实例走正常退出链而非 os._exit（Eng F1）
+                    subprocess.Popen([sys.executable] + sys.argv,
+                                     cwd=str(get_base_path()),
+                                     creationflags=flags, shell=False)
+                    try:
+                        main_window.destroy()
+                    except Exception as e:
+                        logger.warning(f"重启关窗异常（窗口将由退出链兜底）: {e}")
+                    return {"code": 0, "msg": "重启中..."}
                 subprocess.Popen([sys.executable] + sys.argv,
                                  cwd=str(get_base_path()),
                                  creationflags=flags, shell=False)
@@ -1460,6 +1633,17 @@ class AutoliveApp:
         except Exception as e:
             logger.error(f"重启失败: {e}")
             return {"code": -1, "msg": f"重启失败！{e}"}
+
+    def _shutdown_collect_children(self) -> None:
+        """native 关窗收尸（义务 55；Eng F3 条件化挂点）：窗口关闭=stop_and_exit
+        退出前，stop_programs 同面语义终止 main/EDTalk/fastrag 子进程防孤儿。
+        仅 frozen+native 决策为真时注册（源码模式 Ctrl+C 行为不变——验收 2），
+        守卫测试断言条件注册而非无条件注册。"""
+        try:
+            logger.info("[shutdown] native 窗口关闭——收尸子进程（stop_programs）")
+            self.stop_programs()
+        except Exception as e:
+            logger.warning(f"[shutdown] 收尸异常: {e}")
 
     def factory(self, src_path='config.json.bak', dst_path='config.json', type="webui"):
         """恢复出厂配置（与原文件 webui-bak.py L430-451 一致）"""
@@ -2177,16 +2361,49 @@ class AutoliveApp:
             _patched_server_init._autolive_patched = True
             _socketio.AsyncServer.__init__ = _patched_server_init
 
-        # 启动应用
-        ui.run(
-            host=webui_ip,
-            port=webui_port,
-            title=webui_title,
-            favicon="./ui/favicon-64.ico",
-            language="zh-CN",
-            dark=False,
-            reload=False
-        )
+        # 启动应用——native 窗口决策（T3，义务 45/53；Eng F4 预检式 fail-closed）
+        # favicon/logo.ico 两态分流（Eng F10）：源码态=仓库根、frozen 态=sys.executable
+        # 目录（快捷方式/异 cwd 双击不受影响）；is_file 为假会静默丢窗口图标
+        # （ui_run.py:249）。旧 ui/ 目录 favicon 死链随本块退役——favicon
+        # 统一由 ui.run 单点供给（义务 56，防双写点漂移）。
+        _is_frozen = "__compiled__" in globals() or getattr(sys, "frozen", False)
+        _favicon = _resolve_favicon_path(_is_frozen)
+        use_native, native_reason = _resolve_native_mode(
+            is_frozen=_is_frozen,
+            native_window_cfg=get_nested_value(self.config._config, "webui", "native_window", default=None),
+            webview_stack=_probe_webview_stack())
+        if use_native:
+            # 关窗确认（Eng F7，尖刀已证 core.app.native.window_args 全量透传 pywebview）
+            _nicegui_core.app.native.window_args["confirm_close"] = True
+            # 子进程可见性 watcher（Eng F5）：窗口子进程未 shown 即死亡 → 告警+弹窗
+            _install_native_window_watchers()
+            # 收尸条件化（Eng F3）：仅 frozen+native 决策为真时注册——源码模式
+            # Ctrl+C 行为不变（验收 2）；关窗=stop_and_exit 序列触发本钩子。
+            _nicegui_core.app.on_shutdown(self._shutdown_collect_children)
+            logger.info(f"native 窗口模式启用（favicon={_favicon}）")
+            ui.run(
+                host=webui_ip,
+                port=webui_port,
+                title=webui_title,
+                favicon=_favicon,
+                language="zh-CN",
+                dark=False,
+                reload=False,
+                native=True,
+                window_size=(1280, 800),
+            )
+        else:
+            logger.warning(f"native 窗口未启用（reason={native_reason}）——回退浏览器模式")
+            ui.run(
+                host=webui_ip,
+                port=webui_port,
+                title=webui_title,
+                favicon=_favicon,
+                language="zh-CN",
+                dark=False,
+                reload=False,
+                show=_is_frozen,  # frozen 回退态自动开浏览器（义务 53）；源码模式行为不变
+            )
 
 
 def main():

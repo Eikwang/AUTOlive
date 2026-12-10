@@ -1,3 +1,16 @@
+## Deferred Items from /autoplan (2026-12-09) — 发行第二阶段：图标+窗口化批次（main-autoplan-20261209-095805，CEO/Eng 阶段挂账，Eng 末尾自动写入）
+
+1. **安装器化下一批**（P2, M）——CEO defer #11（快捷方式自动创建）+#12（托盘）合并 native CEO 3.2 排期：快捷方式创建+WebView2 Evergreen 引导+SmartScreen 处置+「启动即最小化控制台」回退预案（native CEO 4.2）——本批落地后每次装机仍是人工流程密集型，支持成本随装机机数线性增长；下一批承接。依赖：本批实机冒烟闭环。
+2. **全量 61 既有失败清零专项**（P2, M-L）——native CEO 3.3：61 红基线（2026-12-05 实测）被本批对账引用后不可常态化——分批消化清零，每批验收口径的既有失败集合随清零进度收缩；动工前固化失败用例 ID 清单文件（本批义务）。依赖：无。
+3. **关窗确认中文文案**（P3, S）——native Eng F7：pywebview confirm_close 文案硬编码英文（NiceGUI 'closing' 否决事件未桥接，自定义中文确认框不可行）；诉求成立后评估 fork 桥接或上游提案。依赖：本批实装 confirm_close。
+4. **任务栏托盘最小化**（P3, L）——CEO defer #12：12 个月理想线组件（无人值守直播的误关保护第二层），随安装器化批次评估。依赖：条目 1。
+
+## Deferred Items from /autoplan (2026-12-08) — 数字人模型管理「无底模」误报与恢复批次（main-autoplan-20261208-165901，Eng 阶段挂账）
+
+1. **wy_runC 旧谱系权重长期处置**（P2, S）——外部 `D:\AI\EDTalk\ckpt_models\wy_runC`（035000.pt 614MB + log tfevents）：R2① 仅做评估择优；其长期归属（认领迁入/确认弃用删除）需用户裁决训练谱系后定案。依赖：R2 评估结论。
+2. **管理页「重部署」常驻按钮**（P3, M）——CEO 阶段 defer：一次性恢复走 Scripts 脚本+R7 一键回填已覆盖主路径；全量「重部署」（含推理帧重建）待双角色实践验证需求后立项。依赖：本批实播验收。
+3. **_dir_size 列表页开销缓存**（P3, S）——Eng Section 4：管理页刷新每角色递归 walk 为既有成本，R6 审计仅 stat 级；角色数增长或刷新卡顿时加 mtime memo。依赖：实播观察。
+
 ## Deferred Items from /autoplan (2026-12-05) — 发行收尾批次（main-autoplan-20261205-100410，终门 p1a as-is 批准）
 
 1. **全量测试 61 个既有失败定性**（P2, M）——发行收尾批次全量跑：62 failed/3077 passed（stash 对照=基线 61 failed，**本批零回归**）；已知样本=thanks 系列 3 个+llm.py `_blocking_restart` 断言 1 个；完整名单收集被 pytest-timeout 横幅干扰（某测试有挂死倾向）。行动：复跑收名单（`-rf`+处理 timeout 项）→ 按文件归属各原批次修复。依赖：无（与本批发行收尾无关）。

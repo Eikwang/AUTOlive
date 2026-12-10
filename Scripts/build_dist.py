@@ -83,9 +83,13 @@ ROOT_DIRS = ["config_templates", "config", "licenses"]  # licenses/=随附许可
 
 
 def robocopy(src: Path, dst: Path, exclude_dirs=None) -> int:
-    """robocopy /E /XJ 复制；返回码 0-7 视为成功（1=有新文件）。"""
+    """robocopy /E /XJ 复制；返回码 0-7 视为成功（1=有新文件）。
+
+    /XD ".git"：全局排除（2026-12-10 冒烟批发现——模型 checkpoint 自带 .git
+    pack 只读文件被整目录带入 dist，既增重又炸 rmtree 重建）。"""
     cmd = ["robocopy", str(src), str(dst), "/E", "/XJ", "/MT:16",
-           "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:2", "/W:5"]
+           "/NFL", "/NDL", "/NJH", "/NJS", "/NP", "/R:2", "/W:5",
+           "/XD", ".git"]
     for d in (exclude_dirs or []):
         cmd += ["/XD", str(src / d)]
     cmd += ["/XF", "*.bak"]  # 开发残留备份文件一律不进包（T4 清洁度）
@@ -213,7 +217,7 @@ def validate() -> list:
 
     need("AUTOlive.exe")
     need("config.example.json")
-    need("ui", "*")
+    need("logo.ico")  # 2026-12-09 窗口模式：图标三消费单源（ui/ 已随数字人批次退役）
     need("main.py")
     need("frontend", "*.py")
     need("utils", "*.py")

@@ -5,11 +5,18 @@
 frozen 模式：Nuitka standalone 的 AUTOlive.exe——main() 前执行引导块
 （cwd 归位 / NiceGUI 存储 / PATH 前插 / 文件日志 / 端口预检 / 首启零配置）。
 """
+import multiprocessing
 import sys
 import os
 import shutil
 import socket
+import time
+import traceback
 from pathlib import Path
+
+# 尖刀 T1 实证（spike v3/v4）：Nuitka frozen 的 native 窗口 spawn 子进程重入主模块时
+# __name__ == "__parents_main__"——freeze_support() 必须是第一个可执行语句，最前拦截。
+multiprocessing.freeze_support()
 
 WEBUI_PORT = 8086
 
@@ -97,6 +104,37 @@ def bootstrap_frozen():
         return
     base = Path(sys.executable).parent.resolve()
 
+    # 0) 禁控制台下 stdout/stderr 进程内兜底（Eng F2 承重项：nicegui core.stop_and_exit
+    #    在 os._exit 前 flush sys.stdout——None 时 AttributeError 使退出永不执行=关窗不死）。
+    #    首选 Nuitka --force-stdout-spec（构建旗标，父+子进程同时生效，尖刀已证探针落盘）；
+    #    此处 devnull 重定向为规格文件缺失时的二选一保险，守卫断言二者至少其一在位。
+    for _std in ("stdout", "stderr"):
+        if getattr(sys, _std) is None:
+            try:
+                setattr(sys, _std, open(os.devnull, "w", encoding="utf-8"))
+            except Exception:
+                pass
+
+    # 0.5) frozen 态全局兜底钩子（Eng F8）：一处覆盖 webui.main except 路径（loguru
+    #      不走 stderr）、预检→bind 端口竞态、asyncio/uvicorn 未处理异常全部——
+    #      MessageBox 呈现后退出，杜绝无控制台下的无声死亡。
+    if not getattr(sys, "_autolive_excepthook_installed", False):
+        def _autolive_hook(t, v, tb):
+            try:
+                from loguru import logger as _lg
+                _lg.error("frozen 致命异常: {}", "".join(traceback.format_exception(t, v, tb)))
+            except Exception:
+                pass
+            try:
+                import ctypes
+                msg = "".join(traceback.format_exception(t, v, tb))[-1200:]
+                ctypes.windll.user32.MessageBoxW(None, msg, "AUTOlive", 0x10)  # MB_ICONERROR
+            except Exception:
+                pass
+            sys.__excepthook__(t, v, tb)
+        sys.excepthook = _autolive_hook
+        sys._autolive_excepthook_installed = True
+
     # 1) cwd 归位（快捷方式/双击启动的工作目录漂移）
     if Path.cwd() != base:
         os.chdir(base)
@@ -132,7 +170,13 @@ def bootstrap_frozen():
     #    误报）。置于零配置复制之后，首启也能读到 example 携带的端口。
     global WEBUI_PORT
     WEBUI_PORT = _resolve_webui_port(cfg)
-    if not _tcp_free("127.0.0.1", WEBUI_PORT):
+    # 宽限重试（Eng F1）：重启路径新实例与旧实例 1.0s os._exit 定时存在竞态，端口
+    # 短暂占用属预期——约 3s 宽限后再判 fatal（双击与重启两条路径共用此防线）。
+    for _attempt in range(4):
+        if _tcp_free("127.0.0.1", WEBUI_PORT):
+            break
+        time.sleep(1.0)
+    else:
         _fatal_port(base)
 
     # 7) 首启 junction 重建（zip 不携带链接，见 _ensure_junctions）
@@ -147,7 +191,11 @@ def bootstrap_frozen():
         sys.argv[0] = str(entry)
 
 
-bootstrap_frozen()
+if __name__ == "__main__":
+    # 尖刀 T1 实证：frozen native spawn 子进程重入主模块 __name__=="__parents_main__"，
+    # 必须跳过 bootstrap——否则端口预检撞父进程已占端口 → _fatal_port 弹窗拉死窗口。
+    # 源码态 import webui（门禁/测试）同样跳过（bootstrap 源码态本就直通，行为等价）。
+    bootstrap_frozen()
 
 # 确保项目根目录在 Python 路径中（源码模式；frozen 下包已内嵌）
 project_root = Path(__file__).parent
