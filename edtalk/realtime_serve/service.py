@@ -466,6 +466,42 @@ class RealtimeService:
                     status['degrade_state'] = 'off'
             except Exception:
                 status['degrade_state'] = 'off'
+            # D 层系统观测（2026-12-10 四层方案：根因终裁数据面——
+            # allocator 重试/显存水位/进程 RSS/线程数/gc 压力，全 additive）
+            try:
+                import torch as _torch
+                if _torch.cuda.is_available():
+                    ms = _torch.cuda.memory_stats()
+                    status['alloc_retries'] = int(
+                        ms.get('num_alloc_retries', 0))
+                    status['allocated_mb'] = round(
+                        _torch.cuda.memory_allocated() / (1024 * 1024), 1)
+                    status['reserved_mb'] = round(
+                        _torch.cuda.memory_reserved() / (1024 * 1024), 1)
+            except Exception:
+                pass
+            try:
+                import psutil as _psutil
+                status['rss_mb'] = round(
+                    _psutil.Process().memory_info().rss / (1024 * 1024), 1)
+            except Exception:
+                pass
+            try:
+                import threading as _th
+                import gc as _gc
+                status['threads'] = _th.active_count()
+                status['gc_counts'] = list(_gc.get_count())
+            except Exception:
+                pass
+            # graph 捕获状态（c4'：A 层 expandable_segments 兼容性校验数据面——
+            # captured=正常；eager=捕获失败，主进程消费桥告警+评估 eager 代价）
+            try:
+                mm = getattr(self, 'model_manager', None)
+                status['generator_graph'] = (
+                    'captured' if getattr(mm, '_gen_graph', None) is not None
+                    else 'eager')
+            except Exception:
+                pass
             sched = getattr(rl, '_scheduler', None)
             if sched is not None:
                 status['segment_sequence'] = {
@@ -480,6 +516,7 @@ class RealtimeService:
             # 渲染件缺失（未 start/测试替身）：新字段保持可判（客户端兼容）
             status['runtime_s'] = 0.0
             status['degrade_state'] = 'off'
+            status['generator_graph'] = 'unknown'
 
         os_ = self.output_streamer
         if os_ is not None:

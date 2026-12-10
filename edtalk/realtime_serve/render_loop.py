@@ -83,6 +83,16 @@ class DegradationDetector:
         self._last_reason = ''
         self._last_error = ''
         self._empty_cache_count = 0
+        # B 层维护状态机（2026-12-10 四层方案）：间隔/序数/gc 开关/空转基线/
+        # 最近记录——渲染线程私有（维护路径同线程），snapshot 供 HTTP 读
+        self._maintain_interval_s = 1200.0
+        self._last_maintain_at = 0.0
+        self._maintain_count = 0
+        self._maintain_skips = 0
+        self._maintain_gc_enabled = True
+        self._last_maintain_reserved = -1
+        self._last_maintain_retries = -1
+        self._last_maintain_record = None
 
     # ---------- 采集（render 线程，轻量 O(log n)~O(1)） ----------
 
@@ -212,42 +222,104 @@ class DegradationDetector:
                 print(f"[DegradationDetector] 恢复: {self._last_reason}")
                 self._cooldown_until = now + self._cooldown_s
 
-    # ---------- empty_cache 执行位查询（F1） ----------
+    # ---------- B 层帧边界周期维护（2026-12-10 四层方案，autoplan rec 批准） ----------
 
-    def should_empty_cache(self, seg_active: bool) -> bool:
-        """degraded 态+冷却外+观察窗未开+空闲窗口（seg_active=False）才允许。"""
+    MAINTAIN_MIN_DEPTH = 6  # 深度门：≥6 帧=240ms 消费余量（buffer_frames=8 配置下）
+    MAINTAIN_GC_BUDGET_MS = 80.0  # gc 计时护栏（C4 定案）：超限本进程停用 gc
+
+    def maybe_maintain(self, depth: int) -> Optional[dict]:
+        """B 层周期维护（帧边界/深度门/空转跳过/gc 护栏）。全捕获（E1）。
+
+        门控链（全部 autoplan 定案）：
+        - 间隔门：maintain_interval_s（EDTALK_MAINTAIN_INTERVAL_S 注入，默认
+          1200=20min；0=禁用）——d1' 终门裁决：常开（WDDM 防护先例语义）
+        - 深度门：buffer 深度 ≥6（240ms 消费跑道 > 维护自耗 10-80ms 上界）——
+          忙直播可执行，**不需要空闲窗口**（前批 F2 死锁的修复核心）
+        - 空转跳过（c1'）：reserved 与 alloc_retries 均未变 → 无可回收，跳过
+        - 执行：帧边界 synchronize+empty_cache（渲染线程内，缓冲续播观众无感）；
+          每 3 次加 gc.collect()，实测超 80ms 预算则本进程停用 gc（C4）
+        - 回灌（C2 接线）：完成后 note_empty_cache_done(ok) 登记观察窗——
+          degraded→persistent 升级与两级告警保持存活（试验位语义移交为维护登记）
+
+        Returns:
+            维护记录 dict（elapsed_ms/freed_mb/gc_ms/reserved_mb/alloc_retries…）；
+            未触发维护返回 None。绝不抛（E1）。
+        """
         try:
-            if self._state != 'degraded' or seg_active:
-                return False
+            if self._maintain_interval_s <= 0:
+                return None
             now = self._clock()
-            if now < self._cooldown_until:
-                return False
-            if self._trial_done_at is not None:
-                return False  # 已试验，观察窗评估中（check 推进状态）
-            return True
+            if now - self._last_maintain_at < self._maintain_interval_s:
+                return None
+            if depth < self.MAINTAIN_MIN_DEPTH:
+                return None  # 深度门：余量不足时维护会挤占消费跑道
+            try:
+                stats = torch.cuda.memory_stats()
+                reserved = int(stats.get('reserved_bytes.all.current', 0))
+                retries = int(stats.get('num_alloc_retries', 0))
+            except Exception:
+                reserved = retries = -1  # 统计不可得 → 不空转跳过（保守执行）
+            if (reserved >= 0 and reserved == self._last_maintain_reserved
+                    and retries == self._last_maintain_retries):
+                self._last_maintain_at = now  # 空转也推进间隔（防每 tick 重试）
+                self._maintain_skips += 1
+                return None
+            t0 = self._clock()
+            ok = False
+            freed_mb = None
+            try:
+                before = torch.cuda.memory_reserved()
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                freed_mb = (before - torch.cuda.memory_reserved()) / (1024 * 1024)
+                ok = True
+            except Exception as e:
+                self._last_error = f"maintain: {type(e).__name__}: {e}"
+            elapsed_ms = (self._clock() - t0) * 1000.0
+            gc_ms = None
+            self._maintain_count += 1
+            if self._maintain_gc_enabled and self._maintain_count % 3 == 0:
+                import gc as _gc
+                t1 = self._clock()
+                _gc.collect()
+                gc_ms = (self._clock() - t1) * 1000.0
+                if gc_ms > self.MAINTAIN_GC_BUDGET_MS:
+                    self._maintain_gc_enabled = False
+                    print(f"[DegradationDetector] gc 维护停用（实测 {gc_ms:.0f}ms "
+                          f"超预算 {self.MAINTAIN_GC_BUDGET_MS:.0f}ms）——本进程"
+                          "后续维护跳过 gc（C4）")
+            self._last_maintain_at = now
+            self._last_maintain_reserved = reserved
+            self._last_maintain_retries = retries
+            rec = {'elapsed_ms': round(elapsed_ms, 1),
+                   'freed_mb': round(freed_mb, 1) if freed_mb is not None else None,
+                   'gc_ms': round(gc_ms, 1) if gc_ms is not None else None,
+                   'ok': ok, 'count': self._maintain_count,
+                   'reserved_mb': (round(reserved / (1024 * 1024), 1)
+                                   if reserved >= 0 else None),
+                   'alloc_retries': retries if retries >= 0 else None}
+            self._last_maintain_record = rec
+            print(f"[DegradationDetector] 帧边界维护 #{self._maintain_count}: "
+                  f"{elapsed_ms:.1f}ms 释放 {rec['freed_mb']}MB"
+                  + (f" gc {gc_ms:.0f}ms" if gc_ms is not None else ""))
+            # C2 回灌：维护完成登记观察窗（试验位语义移交）——观察窗驱动
+            # degraded→persistent 升级与两级告警，persistent 即未来 C 层数据门
+            self.note_empty_cache_done(ok)
+            return rec
         except Exception as e:
-            self._last_error = f"should_empty_cache: {type(e).__name__}: {e}"
-            return False
+            self._last_error = f"maybe_maintain: {type(e).__name__}: {e}"
+            return None
 
     def note_empty_cache_done(self, ok: bool) -> None:
-        """试验完成登记（空闲窗口执行后调用；ok=False 记入观察理由）。"""
+        """观察窗登记（2026-12-10 C2 接线：由 B 层维护完成调用——试验位语义
+        移交为维护登记；观察窗驱动 degraded→persistent 升级与回落）。"""
         try:
             self._trial_done_at = self._clock()
             self._empty_cache_count += 1
             if not ok:
-                self._last_reason = 'empty_cache 执行异常（观察窗继续）'
-            print(f"[DegradationDetector] empty_cache 试验 #{self._empty_cache_count}"
-                  f" 完成（ok={ok}），观察 {self._observe_s/60:.0f}min")
+                self._last_reason = '维护执行异常（观察窗继续）'
         except Exception as e:
             self._last_error = f"note_empty_cache: {type(e).__name__}: {e}"
-
-    def mark_trial_pending(self) -> None:
-        """空闲窗口执行前登记（防同窗重复查询；由执行方在发起时调用）。"""
-        try:
-            self._trial_done_at = self._clock() - self._observe_s + 5.0
-            # 占位：视作"观察刚开始"，执行完成由 note_empty_cache_done 重置基准
-        except Exception as e:
-            self._last_error = f"mark_trial: {type(e).__name__}: {e}"
 
     # ---------- 快照（HTTP 线程读；GIL 原子读+属性多为标量） ----------
 
@@ -260,6 +332,11 @@ class DegradationDetector:
             'degrade_reason': self._last_reason,
             'degrade_empty_cache_count': self._empty_cache_count,
             'degrade_last_error': self._last_error or None,
+            # B 层维护观测（2026-12-10 四层方案 D 层面）
+            'maintain_count': self._maintain_count,
+            'maintain_skips': self._maintain_skips,
+            'maintain_gc_enabled': self._maintain_gc_enabled,
+            'maintain_last': self._last_maintain_record,
         }
 
     @property
@@ -269,12 +346,16 @@ class DegradationDetector:
     @classmethod
     def from_env(cls) -> "DegradationDetector":
         """主进程拉起链环境变量注入（EDTALK_DEGRADE_*；缺省=批准的默认值）。"""
-        return cls(
+        det = cls(
             gen_ratio=_env_float('EDTALK_DEGRADE_GEN_RATIO', 1.5),
             underrun_ratio=_env_float('EDTALK_DEGRADE_UNDERRUN_RATIO', 0.3),
             window_s=_env_float('EDTALK_DEGRADE_WINDOW_S', 600.0),
             cooldown_s=_env_float('EDTALK_DEGRADE_COOLDOWN_S', 1800.0),
         )
+        # B 层维护间隔（C3：EDTALK_MAINTAIN_INTERVAL_S，d1' 默认 1200=20min 常开；0=禁用）
+        det._maintain_interval_s = max(
+            0.0, _env_float('EDTALK_MAINTAIN_INTERVAL_S', 1200.0))
+        return det
 
 
 def _pingpong_frame_idx(pos: int, total: int) -> int:
@@ -864,11 +945,30 @@ class RenderLoop:
                         degrade_tag = f" degrade:{self.degrade_detector.state}"
                 except Exception:
                     pass
+                # D 层观测（2026-12-10 四层方案）：alloc_retries/维护简标
+                # （全字段走 /status maintain_*/alloc_retries；此处精简标）
+                ret_tag = ''
+                maint_tag = ''
+                try:
+                    det = self.degrade_detector
+                    if det is not None:
+                        if det._last_maintain_record is not None:
+                            rec = det._last_maintain_record
+                            maint_tag = (f" maint:{rec['count']}/"
+                                         f"{rec['elapsed_ms']}ms")
+                        if ret_tag == '' and det._last_maintain_retries > 0:
+                            ret_tag = f" ret:{det._last_maintain_retries}"
+                except Exception:
+                    pass
                 extra = f" underruns:{underrun_n}"
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
                 if degrade_tag:
                     extra += degrade_tag
+                if ret_tag:
+                    extra += ret_tag
+                if maint_tag:
+                    extra += maint_tag
                 print(f"[RenderLoop] FPS:{self.actual_fps:.1f}  "
                       f"frame:{frame_count}  mode:{mode}  buffer:{depth}"
                       f"{extra}  {timing}")
@@ -1800,11 +1900,14 @@ class RenderLoop:
         return time.perf_counter() - self._runtime_started_at
 
     def _on_status_tick(self, depth: int, mode: str) -> None:
-        """FPS 5s 节拍挂点：检测器采样+评估+空闲窗口 empty_cache 试验（T1）。
+        """FPS 5s 节拍挂点：检测器采样+评估+B 层周期维护（2026-12-10 四层方案）。
 
         E1 全捕获：本方法任何异常仅打印隔离，绝不进 _process_frame 的帧错误
-        断路器（防检测链路故障误熔断渲染线程）。F1 执行位：empty_cache 仅在
-        degraded 态+冷却外+观察窗未开+空闲（mode!=audio）时执行。
+        断路器（防检测链路故障误熔断渲染线程）。本 tick 本身运行在两帧之间=
+        天然帧边界；维护由检测器 maybe_maintain 内部门控（间隔/深度≥6/空转
+        跳过/gc 护栏），完成后回灌 note_empty_cache_done（C2 接线）。
+        旧「空闲窗口 empty_cache 试验位」已退役（c3'：忙直播无空闲窗口，
+        前批 F2 死锁根因）。
         """
         try:
             det = self.degrade_detector
@@ -1812,15 +1915,7 @@ class RenderLoop:
                 return
             det.record_fps_sample(int(depth))
             det.check()
-            if det.should_empty_cache(seg_active=(mode == 'audio')):
-                det.mark_trial_pending()
-                ok = False
-                try:
-                    torch.cuda.empty_cache()
-                    ok = True
-                except Exception as e:
-                    print(f"[DegradationDetector] empty_cache 异常（观察窗继续）: {e}")
-                det.note_empty_cache_done(ok)
+            det.maybe_maintain(int(depth))
         except Exception as e:
             print(f"[DegradationDetector] status tick 异常（E1 隔离）: {e}")
 

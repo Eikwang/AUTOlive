@@ -382,3 +382,8 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 ## Deferred from /autoplan 2026-12-09 — 长直播 EDTalk 劣化探针+自愈批次
 
 1. **c4 WebUI 重启间隔可配界面**（P3, M）— restart_interval_s 等 5 个新键暂以 config 键兜底可调；可视化面板须过用户价值预检（queue-observation 面板教训：只读盯列表≠排障工具）。依赖：本批 T1-T4 落地+实播验证后，按实际调参需求评估。
+
+## Deferred from /autoplan 2026-12-10 — 长直播不重启四层方案批次
+
+1. **C 层热重建（数据门控）**（P2, M）——persistent 且 B 层维护无效时立项：帧边界暂停产帧→重建 ModelManager/GazeCorrector（重捕获 graph，eager 兜底在库）+ORT 会话→empty_cache→恢复续产。**前置=实测模型重载+graph 重捕获耗时**（决定蓄能缓冲扩容量与静音窗长度）。依赖：12h 浸泡数据（degrade_state=persistent 反复出现即立项）。
+2. **F4 微加固：gaze 域守卫回读融合**（P3, S）——_validate_input 两次回读融合为一次 abs().max()（NaN/inf 传播到 max 单同步兼查有限性与值域），省 ~0.5-1ms/帧常量开销。依赖：本批实施后按 gen 基线收益评估。

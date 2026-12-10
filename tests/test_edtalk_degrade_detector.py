@@ -120,34 +120,32 @@ def test_underrun_ratio_trigger():
     assert det.state == 'degraded'
 
 
-def test_trial_requires_idle_window():
-    """F1 执行位：degraded 态但活跃语音段（seg_active=True）→ 不允许试验。"""
+def test_trial_slot_retired():
+    """c3' 试验位退役：should_empty_cache/mark_trial_pending 已删除——
+    执行位由 B 层 maybe_maintain 接管（见 test_edtalk_maintenance.py）。"""
     clock = FakeClock()
     det = _make_detector(clock)
-    _feed_gen(det, clock, ms=10.0, minutes=32.0)
-    det.check()
-    _feed_gen(det, clock, ms=16.0, minutes=10.5)
-    det.check()
-    assert det.state == 'degraded'
-    assert det.should_empty_cache(seg_active=True) is False   # 句中禁止
-    assert det.should_empty_cache(seg_active=False) is True   # 空闲允许
+    assert not hasattr(det, 'should_empty_cache')
+    assert not hasattr(det, 'mark_trial_pending')
 
 
 def test_trial_once_then_observe_window():
-    """观察窗协议：试验登记后观察窗内不再允许第二次试验（F1 防抖）。"""
+    """C2 接线：维护登记（note_empty_cache_done）驱动观察窗——窗内重复登记
+    重置基准；窗闭仍劣化 → persistent（升级告警态，两级告警链存活）。"""
     clock = FakeClock()
     det = _make_detector(clock, observe_s=600.0)
     _feed_gen(det, clock, ms=10.0, minutes=32.0)
     det.check()
     _feed_gen(det, clock, ms=16.0, minutes=10.5)
     det.check()
-    assert det.should_empty_cache(seg_active=False) is True
-    det.mark_trial_pending()
-    assert det.should_empty_cache(seg_active=False) is False  # 观察窗内
-    det.note_empty_cache_done(ok=True)
-    assert det.should_empty_cache(seg_active=False) is False  # 观察未满
-    clock.advance(601.0)
-    det.check()  # 观察窗闭：仍劣化（样本仍 16ms）→ persistent（升级告警态）
+    assert det.state == 'degraded'
+    det.note_empty_cache_done(ok=True)  # B 层维护回灌（第一次）
+    det.note_empty_cache_done(ok=True)  # 20min 后第二次维护回灌（重置基准）
+    clock.advance(301.0)
+    det.check()
+    assert det.state == 'degraded'  # 观察窗内（第二次登记后仅 301s < 600s）
+    clock.advance(300.0)
+    det.check()  # 观察窗闭：仍劣化（样本仍 16ms）→ persistent
     assert det.state == 'persistent'
 
 
@@ -159,9 +157,8 @@ def test_recovery_after_effective_trial():
     det.check()
     _feed_gen(det, clock, ms=16.0, minutes=10.5)
     det.check()
-    det.mark_trial_pending()
-    det.note_empty_cache_done(ok=True)
-    # 试验"生效"：后续样本回落 11ms（≤ 基线×1.2=12）
+    det.note_empty_cache_done(ok=True)  # 维护回灌登记观察窗
+    # "生效"：后续样本回落 11ms（≤ 基线×1.2=12）
     _feed_gen(det, clock, ms=11.0, minutes=10.5)
     clock.advance(1.0)
     det.check()
@@ -176,8 +173,7 @@ def test_cooldown_after_recovery_blocks_trial():
     det.check()
     _feed_gen(det, clock, ms=16.0, minutes=10.5)
     det.check()
-    det.mark_trial_pending()
-    det.note_empty_cache_done(ok=True)
+    det.note_empty_cache_done(ok=True)  # 维护回灌登记观察窗
     _feed_gen(det, clock, ms=16.0, minutes=10.5)
     clock.advance(1.0)
     det.check()
@@ -187,13 +183,12 @@ def test_cooldown_after_recovery_blocks_trial():
     clock.advance(1.0)
     det.check()
     assert det.state == 'normal'
-    # 冷却期内再次劣化：允许触发告警（degraded）但不允许立即试验
+    # 冷却期内再次劣化：允许触发告警（degraded）——执行位已归 B 层维护
+    # （间隔门/深度门在 test_edtalk_maintenance.py），冷却字段语义保留
     _feed_gen(det, clock, ms=16.0, minutes=10.5)
     det.check()
     assert det.state == 'degraded'
-    assert det.should_empty_cache(seg_active=False) is False  # 冷却期内
-    clock.advance(1801.0)
-    assert det.should_empty_cache(seg_active=False) is True   # 冷却过期
+    assert det._cooldown_until > clock.now  # 冷却字段仍在位
 
 
 def test_snapshot_contract_fields():
@@ -205,6 +200,9 @@ def test_snapshot_contract_fields():
     assert snap['degrade_baseline_ms'] is None
     assert snap['degrade_empty_cache_count'] == 0
     assert 'degrade_reason' in snap and 'degrade_last_error' in snap
+    assert snap['maintain_count'] == 0  # B 层维护观测字段（2026-12-10）
+    assert snap['maintain_last'] is None
+    assert snap['maintain_gc_enabled'] is True
     det.record_gen('oops')  # 非法输入
     snap2 = det.snapshot()
     assert snap2['degrade_state'] == 'normal'  # E1：异常不改变状态
@@ -237,6 +235,5 @@ def test_never_raises_on_garbage():
     det.record_gen(-5.0)
     det.record_fps_sample(None)  # int(None) 会抛 → 捕获记 error
     det.check()
-    det.should_empty_cache(seg_active=False)
     det.note_empty_cache_done(ok=False)
     assert det.state == 'normal'  # 状态机未被垃圾输入破坏

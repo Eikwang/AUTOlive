@@ -734,6 +734,24 @@ class AutoliveApp:
                 "degrade_cooldown_s", 1800.0))
         except Exception as e:
             logger.warning(f"劣化检测参数注入失败（服务端用默认值）: {e}")
+        # A 层 allocator 配置注入（2026-12-10 不重启四层方案，autoplan rec 批准：
+        # F6 实证前批遗漏——expandable_segments 直击变长碎片+WDDM 映射退化；
+        # 训练侧 train_fine_tune.py:39 与 materials.py:558 双先例）。
+        # 直接赋值 override 非 setdefault（N1：防用户环境已有旧值时静默失效），
+        # 子进程 Popen 无 env= 参数即全量继承 os.environ（877 块同款）。
+        try:
+            os.environ["PYTORCH_CUDA_ALLOC_CONF"] = (
+                "expandable_segments:True,garbage_collection_threshold:0.8")
+            logger.info(f"[edtalk] allocator 配置注入（override）: "
+                        f"PYTORCH_CUDA_ALLOC_CONF={os.environ['PYTORCH_CUDA_ALLOC_CONF']}")
+        except Exception as e:
+            logger.warning(f"allocator 配置注入失败（服务端用默认分配器）: {e}")
+        # B 层维护间隔键注入（C3：EDTALK_MAINTAIN_INTERVAL_S，仅启动期生效）
+        try:
+            os.environ["EDTALK_MAINTAIN_INTERVAL_S"] = str(_float_cfg(
+                "maintain_interval_s", 1200.0))
+        except Exception as e:
+            logger.warning(f"维护间隔注入失败（服务端用默认值）: {e}")
         cmd += ["--host", "127.0.0.1"]
         cmd += ["--port", str(port)]
 
@@ -882,11 +900,11 @@ class AutoliveApp:
                 except Exception:
                     pass
                 try:
-                    interval = float(cfg.get('restart_interval_s', 21600) or 0)
+                    interval = float(cfg.get('restart_interval_s', 0) or 0)
                 except (TypeError, ValueError):
-                    interval = 21600.0
+                    interval = 0.0  # C1：值损坏按禁用处理（fail-safe 与 0=禁用一致）
                 if interval <= 0:
-                    continue  # 禁用路径（0=禁用，d1a 默认 21600）
+                    continue  # 禁用路径（0=禁用；2026-12-10 四层方案 d1a 翻转：F2 忙直播无空闲窗口自愈永不触发+F1 设备独占，T3 退役为手动兜底）
                 alive, seg_total, runtime_s = self._edtalk_probe_service()
                 if not alive:
                     continue  # 服务不在跑：无自愈对象

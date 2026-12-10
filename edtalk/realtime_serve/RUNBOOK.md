@@ -145,29 +145,36 @@ curl -X POST http://127.0.0.1:8000/repair/params -H "Content-Type: application/j
 
 | 键 | 默认 | 含义 |
 |----|------|------|
-| `restart_interval_s` | 21600（6h） | 服务连续运行超此秒数且空闲时自动重启；**0=禁用** |
+| `restart_interval_s` | **0（禁用）** | T3 空闲自愈重启——**2026-12-10 退役为手动兜底**（F2：忙直播无 60s 空闲窗口自愈永不触发；F1：服务进程独占虚拟摄像头/音频，重启即 OBS 空窗）；画面设置页可手动重启 |
+| `maintain_interval_s` | 1200（20min） | **B 层帧边界周期维护**（d1a 终门=常开；0=禁用）：缓冲深度≥6 时空闲帧边界执行 synchronize+empty_cache（每 3 次加 gc，实测超 80ms 自动停用）——忙直播可执行的 WDDM 防护，移植自训练侧先例 |
 | `degrade_window_s` | 600 | 劣化检测滑窗（秒） |
 | `degrade_gen_ratio` | 1.5 | gen p50 触发倍数（超基线 ×1.5） |
 | `degrade_underrun_ratio` | 0.3 | buffer:0 占比触发阈值（服务端 5s 采样口径） |
 | `degrade_cooldown_s` | 1800 | 试验后冷却（秒） |
 
-**告警语义（两级）**：`degraded` 触发点发一次「检测到劣化」告警 → 服务端
-空闲窗口自动 `torch.cuda.empty_cache()` 试验 → 观察窗 10min 仍劣化 → 升级
-「持续劣化」告警；恢复为 info 不告警。告警经主进程 edtalk_client 轮询
-`/status` 的 `degrade_state` 变化转发 alarm_notifier（服务进程不引主进程依赖）。
+**告警语义（两级）**：`degraded` 触发点发一次「检测到劣化」告警 → B 层
+帧边界周期维护（20min 一次，不依赖空闲窗口）→ 每次维护登记观察窗，10min
+观察窗内仍劣化 → 升级「持续劣化」告警（=未来 C 层热重建的数据门）；恢复为
+info 不告警。告警经主进程 edtalk_client 轮询 `/status` 的 `degrade_state`
+变化转发 alarm_notifier（服务进程不引主进程依赖）。
 
-**空闲重启窗口判定（fail-safe）**：无活跃语音段（`/status seg_chunk_total`
-为 0）且 60s 内无推送（主系统 `/edtalk_status` last_push_time）且服务已运行
-超 `restart_interval_s`——任一判定失败宁可不重启。重启=句柄树杀+幂等重拉
-（`_start_edtalk_realtime`），运行时文件 mtime 刷新=计时归零。
+**空闲重启窗口判定（fail-safe，默认禁用）**：无活跃语音段（`/status
+seg_chunk_total` 为 0）且 60s 内无推送（主系统 `/edtalk_status` last_push_time）
+且服务已运行超 `restart_interval_s`——任一判定失败宁可不重启。**2026-12-10
+四层方案裁决：默认 0 禁用**——忙直播判定链永不满足（F2），且重启造成设备
+重建空窗（F1）；长直播稳定性改由 A 层 allocator 配置 + B 层帧边界维护承担。
 
 **画面空窗说明（N1）**：空闲重启期间虚拟摄像头重建，OBS 侧预计黑帧/冻结
 1-3s——**仅在空闲时段执行（无语音播放），对直播听感无影响**；首次长直播请
 观察一次重启的 OBS 表现并记录（如超出预期将 `restart_interval_s` 调大或置 0）。
 
-**运维建议**：长直播（≥8h）保持默认启用；`/status degrade_state=persistent`
-反复出现 → 检查散热（GPU 温度走主进程 nvidia-smi，`utils/gpu_probe.gpu_temperature()`）
-与显存残留（`Scripts/gpu_memory_report.py`）；日常短直播（<6h）无感。
+**运维建议（2026-12-10 四层方案）**：`maintain_interval_s` 保持默认常开
+（20min 帧边界维护）；启动日志确认两 graph 捕获成功（`Generator CUDA Graph
+captured`——失败会告警，eager 兜底可运行但有性能代价）；`/status
+alloc_retries` 持续增长或 `degrade_state=persistent`（维护无效）→ 检查散热
+（`utils/gpu_probe.gpu_temperature()`）与显存残留
+（`Scripts/gpu_memory_report.py`）；persistent 反复出现即为 C 层热重建的
+立项依据（另批实施）。
 
 ## 常见问题与处置
 

@@ -199,6 +199,7 @@ class EDTalkClient:
         # 服务端健康消费状态（2026-12-09 劣化探针批次 T1/E3）：degrade_state
         # 上一值 / underruns 上一累计值 / underrun 周期日志节流点
         self._last_degrade_state = None
+        self._graph_checked = False  # c4'：generator_graph 校验一次旗标
         self._last_underruns = None
         self._underrun_log_at = 0.0
 
@@ -639,6 +640,29 @@ class EDTalkClient:
                         pass
                 elif degrade == 'normal' and prev in ('degraded', 'persistent'):
                     logger.info(f"[edtalk] 服务端劣化恢复（{prev}→normal）")
+            # c4'：A 层 expandable_segments × CUDA graph 兼容校验（首句一次）
+            # ——generator_graph=eager 说明捕获失败（可能 allocator 配置不兼容），
+            # 主进程侧告警提示评估 eager 代价（性能损失可观测：FPS 行 gen 上涨）
+            if not self._graph_checked:
+                g = str(status.get('generator_graph') or '')
+                if g:
+                    self._graph_checked = True
+                    if g == 'eager':
+                        logger.warning(
+                            "[edtalk] Generator CUDA graph 未捕获（eager 兜底运行）"
+                            "——若与 expandable_segments 注入相关，评估 FPS 行 gen "
+                            "代价后可移除 PYTORCH_CUDA_ALLOC_CONF")
+                        try:
+                            from utils import alarm_notifier
+                            alarm_notifier.alarm_error(
+                                alarm_notifier.MODULE_DIGITAL_HUMAN,
+                                "EDTalk Generator CUDA graph 捕获失败（eager 兜底）",
+                                fix_hint="检查启动日志捕获失败原因；若 expandable_"
+                                         "segments 不兼容可将拉起链注入项移除恢复")
+                        except Exception:
+                            pass
+                    else:
+                        logger.info(f"[edtalk] Generator graph 状态校验: {g}")
             underruns = status.get('underruns')
             if isinstance(underruns, (int, float)) and self._last_underruns is not None:
                 delta = int(underruns) - int(self._last_underruns)
