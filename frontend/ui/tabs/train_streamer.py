@@ -693,22 +693,36 @@ def create_train_streamer_tab(
         models_body = ui.column().style("width:100%")
 
     def _render_models():
-        """整卡重绘（container.clear+填充）。"""
-        from utils.digital_human_models import list_digital_human_models
-        data = list_digital_human_models(config)
+        """整卡重绘（container.clear+填充）。R1 双源口径+R6 审计告警（E7 代次列）。"""
+        from utils.digital_human_models import audit_role_sources
+        audit = audit_role_sources(config)
+        models = audit["roles"]
         models_body.clear()
         with models_body:
-            if not data["models"]:
+            # R6：分叉/缺失显式告警行（检测型兜底守卫——分叉一出现即报警）
+            if audit["alerts"]:
+                ui.label("⚠ " + "；".join(audit["alerts"])).style(
+                    "font-size:12px;color:var(--text-primary);white-space:pre-wrap")
+            if not models:
                 ui.label("暂无角色模型（完成一次训练后在此出现）").style(
                     "color:var(--text-hint);font-size:var(--font-size-body)")
                 return
-            for m in data["models"]:
+            for m in models:
                 with ui.row().style("width:100%;align-items:center;gap:8px;padding:4px 0"):
                     marks = []
                     if m["current"]:
                         marks.append("当前使用")
                     if m["deployed"]:
                         marks.append("已部署")
+                    # R1 四态标注（禁「无底模」误导文案）：
+                    if m["authority_missing"]:
+                        marks.append("⚠ 权威库缺失（可回填）")
+                    elif m["deploy_pending"]:
+                        marks.append("⚠ 未部署/需重部署")
+                    elif not m["generator_ok"] and not m["audio2lip_ok"]:
+                        marks.append("仅训练工作区")
+                    if m["generation_diverged"]:
+                        marks.append("⚠ 代次分叉")
                     if m["cleanup_pending"]:
                         marks.append(f"含 {m['intermediate_count']} 个中间文件")
                     mark = f"（{'、'.join(marks)}）" if marks else ""
@@ -720,10 +734,50 @@ def create_train_streamer_tab(
                         f"{model_state} · {a2l_state} · 模型 {m['model_gb']}GB").style(
                         "font-size:11px;color:var(--text-secondary);flex:1;min-width:0;"
                         "overflow:hidden;text-overflow:ellipsis;white-space:nowrap")
+                    # R7：仅包态一键对账（复用 utils 回填核心，幂等）
+                    if m["authority_missing"]:
+                        ui.button(icon="restore",
+                                  on_click=lambda _, r=m["role"]: _confirm_backfill(r)) \
+                            .props("dense flat no-caps") \
+                            .tooltip("从部署包回填权威库（对账收敛双全；幂等，可重复执行）")
                     ui.button(icon="delete",
                               on_click=lambda _, r=m["role"]: _confirm_delete(r)) \
                         .props("dense flat no-caps") \
                         .tooltip("删除该角色全部（模型+部署数据包+训练工作区，不可恢复）")
+
+    def _confirm_backfill(role: str):
+        """R7 一键回填确认（对账动作经确认流程；fail-closed 由数据层保证）。"""
+        from utils.digital_human_models import backfill_authority_from_package
+        with ui.dialog() as dlg, ui.card().style(card_css):
+            ui.label(f"回填角色 {role} 权威库").style(
+                "font-weight:var(--font-weight-emphasis)")
+            ui.label(
+                f"将从部署包 tuber/{role}/checkpoint 复制权重到权威库"
+                f" edtalk/ckpt_models/{role}/（对账收敛双全）：\n"
+                "① new.pt → checkpoint/000001.pt（仅 gen 键，作显示与重部署源）\n"
+                "② audio2lip.pt → 权威库 audio2lip.pt\n\n"
+                "幂等：已存在且一致的内容自动跳过。完成后角色行标注消失。").style(
+                "white-space:pre-wrap;font-size:12px;color:var(--text-secondary)")
+            with ui.row():
+                def _do_backfill():
+                    dlg.close()
+
+                    async def _run():
+                        r = await asyncio.to_thread(
+                            backfill_authority_from_package, role)
+                        if r["ok"]:
+                            ui.notify(position="top", type="positive",
+                                      message=f"已回填角色 {role} 权威库"
+                                      f"（复制 {len(r['copied'])} 项、跳过 {len(r['skipped'])} 项）")
+                        else:
+                            ui.notify(position="top", type="negative",
+                                      message=r["error"] or "回填失败（详见日志）")
+                        _render_models()
+
+                    asyncio.create_task(_run())
+                ui.button("确认回填", on_click=_do_backfill).props("color=primary")
+                ui.button("取消", on_click=dlg.close).props("flat")
+        dlg.open()
 
     def _confirm_delete(role: str):
         from utils.digital_human_models import list_digital_human_models

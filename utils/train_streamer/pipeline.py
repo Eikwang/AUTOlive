@@ -164,30 +164,13 @@ PARAM_RANGES = {
 }
 
 # 角色名校验（design D4：角色名直接成为目录名，非法输入会炸落盘）
-import re as _re
-
-ROLE_NAME_RE = _re.compile(r"^[A-Za-z0-9_-]{1,32}$")
-# Windows 保留名（不区分大小写）
-_WINDOWS_RESERVED = {
-    "CON", "PRN", "AUX", "NUL",
-    *(f"COM{i}" for i in range(1, 10)),
-    *(f"LPT{i}" for i in range(1, 10)),
-}
-
-
-def validate_role_name(role_name: str) -> str | None:
-    """校验角色名。返回 None=通过；字符串=拒绝原因（三段式语义）。"""
-    name = (role_name or "").strip()
-    if not name:
-        return "problem=角色名为空；cause=上传表单未填写；fix=输入 1-32 位字母/数字/下划线/短横线"
-    if name != role_name:
-        return "problem=角色名含首尾空格；cause=输入带空白；fix=去除首尾空格后重试"
-    if not ROLE_NAME_RE.match(name):
-        return ("problem=角色名含非法字符或超长；cause=仅允许字母/数字/下划线/短横线（1-32 位）；"
-                "fix=改用合法字符，中文可转拼音")
-    if name.upper() in _WINDOWS_RESERVED:
-        return f"problem=角色名是 Windows 保留名；cause={name} 为系统保留；fix=换一个名称"
-    return None
+# E4（2026-12-08 批次）：实现迁入 utils/digital_human_models.py（角色库语义
+# 唯一归属，一处实现四处接入：训练表单/delete/validate_switch/回填脚本）——
+# 此处 re-export 保持既有 import 面兼容。
+from utils.digital_human_models import (  # noqa: F401  (re-export)
+    validate_role_name,
+    find_workspace_junctions,  # E1：阶段 1 × 工作区反向 junction 互斥检测
+)
 
 
 def build_audio2mouth_args(form: dict) -> list:
@@ -364,10 +347,20 @@ class TrainPipeline:
         global training_running
         if training_running:
             return "problem=已有训练任务在进行中；cause=防重入保护；fix=等待当前训练完成或先停止它"
-        # 角色名校验（design D4：目录名安全性）
+        # 角色名校验（design D4：目录名安全性；实现已迁 utils/digital_human_models）
         name_err = validate_role_name(self.role_name)
         if name_err:
             return name_err
+        # E1（Eng F1）：阶段 1 × 工作区反向 junction 互斥——预处理会就地重写
+        # 五类推理子目录，junction 存在时写路径穿透进部署包（数据毁灭）。
+        # fail-closed：拒绝并提示摘链（恢复脚本 --remove-links 或手动删除链接）。
+        if 1 in self.stages:
+            links = find_workspace_junctions(self.video_dir)
+            if links:
+                return (f"problem=工作区数据目录存在 {len(links)} 个 junction（如 {os.path.basename(links[0])}）；"
+                        f"cause=阶段 1 预处理将就地重写这些目录，写路径会穿透 junction 破坏部署包数据；"
+                        f"fix=先运行 Scripts/recover_digital_human_model.py --remove-links 摘链"
+                        f"（或手动删除链接目录后重试）")
         if not self.video_dir or not os.path.isdir(self.video_dir):
             return f"problem=视频目录不存在；cause={self.video_dir}；fix=检查路径或重新上传视频"
         if not os.path.isdir(os.path.join(self.video_dir, "original_videos")):
