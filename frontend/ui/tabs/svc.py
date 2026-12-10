@@ -434,6 +434,14 @@ def create_svc_tab(
         model_label_cache = {"pth": None}
 
         async def _poll():
+            # 元素已删（页面重建/clear）→ timer 自杀。NiceGUI 对已删元素
+            # set_text 不再抛 RuntimeError（只 warn_once），原 "has been
+            # deleted" RuntimeError 兜底永远触发不了，须主动检查 is_deleted
+            if status_label.is_deleted:
+                t = _poll_timer_ref[0]
+                if t is not None:
+                    t.active = False
+                return
             try:
                 try:
                     st = await run.io_bound(client.status)
