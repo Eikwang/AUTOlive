@@ -146,7 +146,8 @@ curl -X POST http://127.0.0.1:8000/repair/params -H "Content-Type: application/j
 | 键 | 默认 | 含义 |
 |----|------|------|
 | `restart_interval_s` | **0（禁用）** | T3 空闲自愈重启——**2026-12-10 退役为手动兜底**（F2：忙直播无 60s 空闲窗口自愈永不触发；F1：服务进程独占虚拟摄像头/音频，重启即 OBS 空窗）；画面设置页可手动重启 |
-| `maintain_interval_s` | 1200（20min） | **B 层帧边界周期维护**（d1a 终门=常开；0=禁用）：缓冲深度≥6 时空闲帧边界执行 synchronize+empty_cache（每 3 次加 gc，实测超 80ms 自动停用）——忙直播可执行的 WDDM 防护，移植自训练侧先例 |
+| `maintain_interval_s` | 1200（20min） | **B 层帧边界周期维护**（d1a 终门=常开；0=禁用）：缓冲深度≥6 时空闲帧边界执行 synchronize+empty_cache（每 3 次加 gc，实测超 80ms 自动停用）——忙直播可执行的 WDDM 防护，移植自训练侧先例。**2026-12-10 本批 T2 修订**：空转跳过仅 normal 态生效（degraded/persistent 强制执行——稳态推流 allocator 平台期不再误判空闲，修复 S1 实测 4.7h 维护饿死）；推理在途（`_push_inference_busy`）顺延一拍，独立计数 `maintain_defers` |
+| `gaze_min_buffer_s` | —（环境变量 `EDTALK_GAZE_MIN_BUFFER`，默认 4） | **视线门阈值分离**（2026-12-10 本批 T3a）：grace 清除后 adaptive 视线门的放行线（repair 门维持 6 不动）——深度 4-5 时生产 ≈22.8ms<40ms 自持；段首脆弱区与句中震荡不再关视线。深度 3↔4 边界的开关抖动为**已知形态**（gzoff 可观测；滞回双常量缓行） |
 | `degrade_window_s` | 600 | 劣化检测滑窗（秒） |
 | `degrade_gen_ratio` | 1.5 | gen p50 触发倍数（超基线 ×1.5） |
 | `degrade_underrun_ratio` | 0.3 | buffer:0 占比触发阈值（服务端 5s 采样口径） |
@@ -156,7 +157,23 @@ curl -X POST http://127.0.0.1:8000/repair/params -H "Content-Type: application/j
 帧边界周期维护（20min 一次，不依赖空闲窗口）→ 每次维护登记观察窗，10min
 观察窗内仍劣化 → 升级「持续劣化」告警（=未来 C 层热重建的数据门）；恢复为
 info 不告警。告警经主进程 edtalk_client 轮询 `/status` 的 `degrade_state`
-变化转发 alarm_notifier（服务进程不引主进程依赖）。
+变化转发 alarm_notifier（服务进程不引主进程依赖）。**2026-12-10 本批 T1
+根修**：滑窗 gen p50 改为全局排序后取中位（旧实现取时间中点单样本=推送
+争抢尖峰帧 → S1 实测误报 degraded 卡死 4.2h）；正向守卫保证真劣化仍触发。
+
+**FPS 行观测位（2026-12-10 本批新增，追加式）**：
+- `gzoff:N`——视线门 adaptive 拒绝帧累计（`gaze_mode='off'` 帧不计）；健康
+  直播增速应趋零，持续增长=深度长期低于 4（查 GPU 负载/争抢）。
+- `gzab:N`——推送纪元作废/改存累计（T3b 释锁守卫）；常态应为 0（客户端
+  飞行等待串行化推送），增长=并发推送竞态发生（观测无损语义：改存 pending）。
+- `df:N`（maint 标签旁）——维护在途顺延计数（`maintain_defers`，独立于
+  maint_skips）；持续增长=推理长期占用 GPU，维护被持续让位（2am 排障：
+  区分「合理顺延」与「标志泄漏」——泄漏形态为 df 高涨且维护 count 停涨）。
+
+**长直播漂移判据（C 层立项机械触发，2026-12-10 本批）**：T2 修复后实播
+`gen95` 每小时漂移率应较 2026-12-10 场次基线（约 +4%/h）显著压平——**维护
+按设计频度执行而漂移不降，即为 C 层热重建的立项证据**（TODOS #401）。
+**适用界**：本批复测验收界定 ≤6h 场次；>6h 长场由漂移判据+C 层触发条件承接。
 
 **空闲重启窗口判定（fail-safe，默认禁用）**：无活跃语音段（`/status
 seg_chunk_total` 为 0）且 60s 内无推送（主系统 `/edtalk_status` last_push_time）

@@ -400,3 +400,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 
 1. **C 层热重建（数据门控）**（P2, M）——persistent 且 B 层维护无效时立项：帧边界暂停产帧→重建 ModelManager/GazeCorrector（重捕获 graph，eager 兜底在库）+ORT 会话→empty_cache→恢复续产。**前置=实测模型重载+graph 重捕获耗时**（决定蓄能缓冲扩容量与静音窗长度）。依赖：12h 浸泡数据（degrade_state=persistent 反复出现即立项）。
 2. **F4 微加固：gaze 域守卫回读融合**（P3, S）——_validate_input 两次回读融合为一次 abs().max()（NaN/inf 传播到 max 单同步兼查有限性与值域），省 ~0.5-1ms/帧常量开销。依赖：本批实施后按 gen 基线收益评估。
+
+## Deferred Items from /autoplan (2026-12-10) — 长直播残留修复批次（main-autoplan-20261210-170104，审查中）
+1. **推理独立 CUDA stream/切片**（P3, L）— T3b 释锁后仍存在 GPU 争抢（串行化靠 `_infer_lock`）；切片/独立 stream 是 M1 欠载的真解。**重启触发器=gen95 每小时漂移率在 T2 修复后不降（≈+4%/h 基线）**，非笼统 persistent 复现。依赖：本批实播漂移数据。
+2. **消除级杠杆：预热输出管线/双缓冲交叉激活**（P3, M）— 「每句激活→缓冲归零」的结构性土壤（CEO 发现 1；视线症状已两次复发）。**触发=第三次复发即立项**。上游关联：97% 冷激活源于客户端推送调度（上句播完才推），同条留痕。依赖：实播复发观察。

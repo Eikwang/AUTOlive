@@ -12,6 +12,7 @@ Key design: producer-consumer decoupling via FrameBuffer/OutputStreamer.
 - Audio playback is triggered by OutputStreamer when it pops the frame
   marked as the start of a new audio segment.
 """
+import contextlib
 import os
 import time
 import threading
@@ -89,6 +90,10 @@ class DegradationDetector:
         self._last_maintain_at = 0.0
         self._maintain_count = 0
         self._maintain_skips = 0
+        # 在途顺延计数（2026-12-10 本批 T2/Eng F2）：推理占用 GPU 时维护顺延
+        # 一拍——独立于 maint_skips（验收判据「degraded 期 maint_skips 不增长」
+        # 口径纯净），排障可区分「合理顺延」与「标志泄漏」。
+        self._maintain_defers = 0
         self._maintain_gc_enabled = True
         self._last_maintain_reserved = -1
         self._last_maintain_retries = -1
@@ -135,8 +140,15 @@ class DegradationDetector:
             self._gen_buckets.popleft()
 
     def _window_gen_p50(self) -> Optional[float]:
-        """滑窗 gen p50（快照复制后计算）。样本不足返回 None。"""
-        snap = [x for _, samples in list(self._gen_buckets) for x in samples]
+        """滑窗 gen p50（快照复制后计算）。样本不足返回 None。
+
+        2026-12-10 根修（本批 T1）：桶内 insort 有序、跨桶按时间序拼接——
+        拼接序列并非全局有序，直接取中点元素=时间中点的单个样本（常为推送
+        争抢尖峰帧），不是中位数（S1 实测：误报 gen p50=20.3ms 时真值 10.0）。
+        修复=合并后全局 sorted 再取中位；~15k 样本/600s 窗、每 5s tick 一次
+        （~2ms），为批准成本（对照同文件 _maybe_calibrate_baseline :176-177
+        既有 sorted 先例）。"""
+        snap = sorted(x for _, samples in list(self._gen_buckets) for x in samples)
         if len(snap) < 50:
             return None
         return snap[len(snap) // 2]
@@ -227,15 +239,23 @@ class DegradationDetector:
     MAINTAIN_MIN_DEPTH = 6  # 深度门：≥6 帧=240ms 消费余量（buffer_frames=8 配置下）
     MAINTAIN_GC_BUDGET_MS = 80.0  # gc 计时护栏（C4 定案）：超限本进程停用 gc
 
-    def maybe_maintain(self, depth: int) -> Optional[dict]:
-        """B 层周期维护（帧边界/深度门/空转跳过/gc 护栏）。全捕获（E1）。
+    def maybe_maintain(self, depth: int,
+                       inference_busy: bool = False) -> Optional[dict]:
+        """B 层周期维护（帧边界/深度门/在途顺延/空转跳过/gc 护栏）。全捕获（E1）。
 
-        门控链（全部 autoplan 定案）：
+        门控链（全部 autoplan 定案；Eng F4 钉死门序）：
         - 间隔门：maintain_interval_s（EDTALK_MAINTAIN_INTERVAL_S 注入，默认
           1200=20min；0=禁用）——d1' 终门裁决：常开（WDDM 防护先例语义）
         - 深度门：buffer 深度 ≥6（240ms 消费跑道 > 维护自耗 10-80ms 上界）——
           忙直播可执行，**不需要空闲窗口**（前批 F2 死锁的修复核心）
-        - 空转跳过（c1'）：reserved 与 alloc_retries 均未变 → 无可回收，跳过
+        - 在途门（Eng F2）：`inference_busy`（push 侧推理占用 GPU）时顺延一拍
+          ——维护的 synchronize 是全设备等待，会阻塞到在途推理完成（T3b 释锁
+          后新形态）；顺延单独计数 maintain_defers（不并入 maint_skips），
+          间隔不推进（下个 tick 重试，与深度门同精神）
+        - 空转跳过（c1' 修订，本批 T2）：reserved 与 alloc_retries 均未变 →
+          跳过——**仅 normal 态生效**；degraded/persistent 态跳过条件不适用
+          （S1 实证：稳态推流 reserved 平台期被误判空闲 → 4.7h 零维护 →
+          B 层自愈与观察窗升级链全灭）
         - 执行：帧边界 synchronize+empty_cache（渲染线程内，缓冲续播观众无感）；
           每 3 次加 gc.collect()，实测超 80ms 预算则本进程停用 gc（C4）
         - 回灌（C2 接线）：完成后 note_empty_cache_done(ok) 登记观察窗——
@@ -253,13 +273,20 @@ class DegradationDetector:
                 return None
             if depth < self.MAINTAIN_MIN_DEPTH:
                 return None  # 深度门：余量不足时维护会挤占消费跑道
+            if inference_busy:
+                # 在途门（Eng F2）：推理占用 GPU，维护顺延一拍（间隔不推进，
+                # 下个 tick 重试）；独立计数保 maint_skips 验收口径纯净。
+                self._maintain_defers += 1
+                return None
             try:
                 stats = torch.cuda.memory_stats()
                 reserved = int(stats.get('reserved_bytes.all.current', 0))
                 retries = int(stats.get('num_alloc_retries', 0))
             except Exception:
                 reserved = retries = -1  # 统计不可得 → 不空转跳过（保守执行）
-            if (reserved >= 0 and reserved == self._last_maintain_reserved
+            if (self._state == 'normal'
+                    and reserved >= 0
+                    and reserved == self._last_maintain_reserved
                     and retries == self._last_maintain_retries):
                 self._last_maintain_at = now  # 空转也推进间隔（防每 tick 重试）
                 self._maintain_skips += 1
@@ -335,6 +362,7 @@ class DegradationDetector:
             # B 层维护观测（2026-12-10 四层方案 D 层面）
             'maintain_count': self._maintain_count,
             'maintain_skips': self._maintain_skips,
+            'maintain_defers': self._maintain_defers,
             'maintain_gc_enabled': self._maintain_gc_enabled,
             'maintain_last': self._last_maintain_record,
         }
@@ -580,6 +608,19 @@ class RenderLoop:
 
         # Serializes full-audio pushes (each push resets the player).
         self._push_lock = threading.Lock()
+        # 推送纪元 + 推理串行化（2026-12-10 本批 T3b，autoplan rec 批准）：
+        # - _push_epoch 仅在 process_full_audio 首次取 _push_lock 时递增（重取
+        #   不递增；_maybe_activate_pending/_activate_segment 一律不递增——
+        #   渲染线程激活绝不触发作废）。释锁窗口内纪元不匹配 → 改存 pending
+        #   （无损）/immediate 丢弃（声明式替换），gzab 计数可观测。
+        # - _infer_lock 串行化 push 侧推理全路径（Eng F1 前置条件）：释锁后
+        #   两个整段推理永不真并发；渲染线程绝不取它（冻结消除语义不变）。
+        # - _push_inference_busy 推理在途标志（T2 维护顺延数据源；Eng F2
+        #   生命周期=释锁前置 True、try/finally 同段恒清 False）。
+        self._push_epoch: int = 0
+        self._infer_lock = threading.Lock()
+        self._push_inference_busy: bool = False
+        self._abandoned_pushes: int = 0
 
         # Idle lip coefficient cache
         self._idle_lip_cache: Optional[torch.Tensor] = None
@@ -631,6 +672,17 @@ class RenderLoop:
         # ≈6s，防生产端长期欠速时长开）后回归深度门控（GPU 余量保护不丢）。
         self._gaze_grace = 0
         self._gaze_grace_max = 0
+        # 视线门阈值分离（2026-12-10 本批 T3a，autoplan rec 批准）：adaptive
+        # 门（grace 清除后的放行线）用 _gaze_min_buffer（EDTALK_GAZE_MIN_BUFFER
+        # 注入，默认 4，对齐 from_env 的 EDTALK_MAINTAIN_INTERVAL_S 先例）；
+        # grace 清除条件维持 REPAIR_MIN_BUFFER=6 不动（grace 保到 6、门放 4，
+        # 暴露区从 <6 收缩到 <4）。数学依据：深度 4-5 时生产 ≈ gen 11.6 +
+        # gaze 10.6（S1 实测 p50；下方 _gaze_allowed docstring「~2-3ms」已
+        # 过时修正）+ comp 0.6 ≈ 22.8ms < 40ms 消费间隔（自持不下坠）。
+        self._gaze_min_buffer: float = max(1.0, _env_float('EDTALK_GAZE_MIN_BUFFER', 4.0))
+        # gzoff 计数（T3c）：adaptive 门拒绝帧累计（gaze_mode=='off' 帧不计
+        # ——恒 False 会污染「增速趋零」观测信号）；FPS 行 gzoff:N 出口。
+        self._gaze_gate_offs: int = 0
 
         self._debug_audio_chunks = 0
 
@@ -954,13 +1006,29 @@ class RenderLoop:
                     if det is not None:
                         if det._last_maintain_record is not None:
                             rec = det._last_maintain_record
+                            # T2/Eng F2：df=维护在途顺延计数（独立于 skips，
+                            # 排障可区分「合理顺延」与「标志泄漏」）
                             maint_tag = (f" maint:{rec['count']}/"
-                                         f"{rec['elapsed_ms']}ms")
+                                         f"{rec['elapsed_ms']}ms"
+                                         f" df:{det._maintain_defers}")
                         if ret_tag == '' and det._last_maintain_retries > 0:
                             ret_tag = f" ret:{det._last_maintain_retries}"
                 except Exception:
                     pass
-                extra = f" underruns:{underrun_n}"
+                # T3c/T3b 观测位（2026-12-10 本批）：gzoff=视线门 adaptive 拒绝
+                # 帧累计（off 帧不计）；gzab=推送纪元作废/改存累计。
+                gzoff_n = 0
+                gzab_n = 0
+                try:
+                    gzoff_n = int(self._gaze_gate_offs)
+                except Exception:
+                    pass
+                try:
+                    gzab_n = int(self._abandoned_pushes)
+                except Exception:
+                    pass
+                extra = (f" underruns:{underrun_n}"
+                         f" gzoff:{gzoff_n} gzab:{gzab_n}")
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
                 if degrade_tag:
@@ -1268,17 +1336,63 @@ class RenderLoop:
         替换当前段（原 d3 替换语义），不存 pending——避免连续切片被缓冲覆盖
         丢句。帧锁定音频：PCM 切为每帧 640 采样挂 frame meta，OutputStreamer
         在显示时刻 push 给 player → 音频位置 ≡ 显示帧位置。
+
+        2026-12-10 本批 T3b（autoplan rec 批准；Eng F1-F6 前置/钉死）：推理段
+        释放 _push_lock（此前全程持锁 → 渲染线程每帧头经 _maybe_activate_
+        pending 取同一把锁被冻结 4-8 帧=逐句欠载与段首低深度重启的根因 M1）。
+        纪律（义务块钉死条款）：
+        - `_push_epoch` 仅在本方法首次取 _push_lock 时递增（重取不递增）；
+          _maybe_activate_pending/_activate_segment 一律不递增——渲染线程
+          激活/pending 兑现绝不触发作废。
+        - 推理全路径持 _infer_lock（Eng F1：释锁后两整段推理永不真并发；
+          渲染线程绝不取它，冻结消除语义不变）+ `_push_inference_busy`
+          标志（T2 维护顺延数据源；Eng F2 生命周期=_inference_window 内
+          try/finally 恒清）。
+        - 重取锁后纪元不匹配：非 immediate → 改存 pending（无损；已有
+          pending 则保留已存、丢弃本句——Eng F3 覆盖语义=接受项）；
+          immediate → 丢弃（声明式替换语义，并发推送方必已激活某段，无死
+          air）。全部 gzab 计数（FPS 行 gzab:N）。
+        - 重取锁后 `_segment_active()`（渲染线程在窗口内兑现了陈旧 pending）
+          → 改存 pending，不直接激活（不截断在播段；现状锁挡激活语义等价）。
+        - 推理段异常经 _inference_window 的 finally 恒清 busy，不吞帧错误
+          断路器。
         """
         if self.audio_processor is None or self.model_manager is None:
             return
 
+        # ① 取锁+纪元递增（仅此一处；重取不递增——义务块①钉死）
         with self._push_lock:
+            self._push_epoch += 1
+            epoch = self._push_epoch
             self._debug_audio_chunks += 1
-            if not immediate and self._segment_active():
+            pending_eligible = (not immediate and self._segment_active())
+
+        if pending_eligible:
+            # pending 路径：上段仍在显示 → 整段预推理存 _next_*（推理在锁外）
+            with self._inference_window():
                 res = self._infer_segment(pcm_float)
-                if res is None:
+            if res is None:
+                return
+            lip_all, chunks, T, tail_frames, pcm_duration = res
+            with self._push_lock:
+                if self._push_epoch != epoch:
+                    # ③' 纪元不匹配（非 immediate）：改存 pending（无损）；
+                    # 已有 pending（新 push 已存/已激活）→ 保留已存、丢弃本
+                    # 句（Eng F3 覆盖语义=接受项，注释明示）。全部 gzab 计数。
+                    self._abandoned_pushes += 1
+                    if self._next_ready:
+                        print(f"[RenderLoop] push 纪元过期：已有 pending，"
+                              f"丢弃本句 gzab={self._abandoned_pushes}")
+                    else:
+                        self._next_lip_coeffs = lip_all
+                        self._next_audio_chunks = chunks
+                        self._next_total = T
+                        self._next_tail_frames = tail_frames
+                        self._next_pcm_duration = pcm_duration
+                        self._next_ready = True
+                        print(f"[RenderLoop] push 纪元过期：本句改存 pending "
+                              f"T={T} gzab={self._abandoned_pushes}")
                     return
-                lip_all, chunks, T, tail_frames, pcm_duration = res
                 self._next_lip_coeffs = lip_all
                 self._next_audio_chunks = chunks
                 self._next_total = T
@@ -1287,51 +1401,114 @@ class RenderLoop:
                 self._next_ready = True
                 print(f"[RenderLoop] pending buffered: T={T} "
                       f"voice={max(0, T - tail_frames)}")
-                return
-            # 直接激活（idle→audio 首启 / immediate 打断）：仅"真 idle"
-            # （_lip_coeffs is None，闭嘴）走起音渐变 ramp——posthold 内嘴仍
-            # 保持张开，若强加 ramp 会先闭合再张开造成多余跳变；immediate 打
-            # 断也不加 ramp。_lip_coeffs 引用读受 GIL 保护，仅用于决定渐变。
-            if immediate:
-                # 2026-11-27 人声对齐根修（方案一·流式激活+先断后推）：旧语义
-                # =整段口型推理（song 切片 T~1900/2700 帧，GPU 3-4s；被并发
-                # TTS 合成抢占时更久）完成后才 flush+起播——插播音频在整个推
-                # 理期继续外放，人声首帧比推送晚 3-4s，与伴奏时间轴失步（且
-                # 推理在 _push_lock 内，后续推送全部排队）。现改：
-                # ① 先断：清活跃段+stage flush——旧音频下一帧头即停（插播不
-                #    再"还在响"），数字人闭嘴 idle；
-                # ② 首块推理（125 帧，~0.3s）即激活起播——人声首帧≈push+0.3s；
-                # ③ _start_stream_fill 后台续推剩余块，渲染按 _lip_filled 水
-                #    位 'hold'（音频帧锁定随口型同停不失步）。
-                # 推理 ~500fps ≫ 播放 25fps，水位等待仅极端 GPU 竞争时出现。
+            return
+
+        if immediate:
+            # immediate 打断路径（2026-11-27 流式激活+先断后推；本批 T3b 释锁）：
+            # ① 先断（持锁）：清活跃段+stage flush——旧音频下一帧头即停（插播
+            #    不再"还在响"），数字人闭嘴 idle；先断不受作废影响（Eng C2 ②）。
+            # ② mel 制备+首块推理在锁外（_infer_lock 串行化，busy 标志护住）。
+            # ③ 重取锁激活（纪元不匹配 → 丢弃本推理=声明式替换语义，gzab）。
+            # ④ _start_stream_fill 后台续推剩余块。
+            # 推理 ~500fps ≫ 播放 25fps，水位等待仅极端 GPU 竞争时出现。
+            with self._push_lock:
                 with self._audio_lock:
                     self._lip_coeffs = None      # 旧段即刻断供（idle 闭嘴）
                     self._audio_chunks = None
                 self._flush_buffer()             # stage：下一帧头排空旧帧+FIFO
+            with self._inference_window():
                 res = self._prepare_segment(pcm_float, from_idle=False)
-                if res is None:
-                    return
-                mel_input, chunks, T, tail_frames, pcm_duration = res
-                _first = min(self.LIP_CHUNK_FRAMES, T)
-                lip_all = torch.zeros(T, 20, dtype=torch.float32)
-                if self.lip_mode != 'on':
-                    # 口型推理关闭（画外音）：系数全置零，音频照常帧锁定播放
-                    self._activate_segment(lip_all, chunks, T, tail_frames,
-                                           pcm_duration)
-                    return
-                lip0 = self._infer_lip_chunk(mel_input, 0, _first, T)
-                if lip0 is not None:
-                    lip_all[0:_first] = lip0
-                self._activate_segment(lip_all, chunks, T, tail_frames,
-                                       pcm_duration, filled_frames=_first)
-                if _first < T:
-                    self._start_stream_fill(mel_input, lip_all, T, _first)
-                return
-            from_idle = self._lip_coeffs is None
-            res = self._infer_segment(pcm_float, from_idle=from_idle)
             if res is None:
                 return
+            mel_input, chunks, T, tail_frames, pcm_duration = res
+            _first = min(self.LIP_CHUNK_FRAMES, T)
+            lip_all = torch.zeros(T, 20, dtype=torch.float32)
+            if self.lip_mode != 'on':
+                # 口型推理关闭（画外音）：系数全置零，音频照常帧锁定播放
+                with self._push_lock:
+                    if self._push_epoch == epoch:
+                        self._activate_segment(lip_all, chunks, T, tail_frames,
+                                               pcm_duration)
+                    else:
+                        self._abandoned_pushes += 1
+                return
+            with self._inference_window():
+                lip0 = self._infer_lip_chunk(mel_input, 0, _first, T)
+            if lip0 is not None:
+                lip_all[0:_first] = lip0
+            with self._push_lock:
+                if self._push_epoch != epoch:
+                    # immediate 声明式替换：并发推送方已接管（必已激活某段，
+                    # 无死 air）→ 丢弃本推理。
+                    self._abandoned_pushes += 1
+                    print(f"[RenderLoop] immediate 纪元过期：丢弃本推理 "
+                          f"gzab={self._abandoned_pushes}")
+                    return
+                self._activate_segment(lip_all, chunks, T, tail_frames,
+                                       pcm_duration, filled_frames=_first)
+            if _first < T:
+                self._start_stream_fill(mel_input, lip_all, T, _first)
+            return
+
+        # 冷激活路径（idle→audio 首启）：整段推理在锁外；仅"真 idle"（_lip_
+        # coeffs is None，闭嘴）走起音渐变 ramp——posthold 内嘴仍保持张开，
+        # 若强加 ramp 会先闭合再张开造成多余跳变。_lip_coeffs 引用读受 GIL
+        # 保护，仅用于决定渐变（重取锁后还有纪元/段态复查兜底）。
+        from_idle = self._lip_coeffs is None
+        with self._inference_window():
+            res = self._infer_segment(pcm_float, from_idle=from_idle)
+        if res is None:
+            return
+        with self._push_lock:
+            if self._push_epoch != epoch:
+                # ③' 纪元不匹配（非 immediate）：改存 pending（无损）；已有
+                # pending → 保留已存、丢弃本句（Eng F3 覆盖语义）。
+                self._abandoned_pushes += 1
+                if self._next_ready:
+                    print(f"[RenderLoop] push 纪元过期：已有 pending，"
+                          f"丢弃本句 gzab={self._abandoned_pushes}")
+                else:
+                    lip_all, chunks, T, tail_frames, pcm_duration = res
+                    self._next_lip_coeffs = lip_all
+                    self._next_audio_chunks = chunks
+                    self._next_total = T
+                    self._next_tail_frames = tail_frames
+                    self._next_pcm_duration = pcm_duration
+                    self._next_ready = True
+                    print(f"[RenderLoop] push 纪元过期：本句改存 pending "
+                          f"T={T} gzab={self._abandoned_pushes}")
+                return
+            if self._segment_active():
+                # ③ 释锁窗口内渲染线程兑现了陈旧 pending → 改存 pending
+                # （不截断在播段；现状锁挡激活语义的等价保持）
+                lip_all, chunks, T, tail_frames, pcm_duration = res
+                self._next_lip_coeffs = lip_all
+                self._next_audio_chunks = chunks
+                self._next_total = T
+                self._next_tail_frames = tail_frames
+                self._next_pcm_duration = pcm_duration
+                self._next_ready = True
+                print(f"[RenderLoop] 冷激活改存 pending（窗口内已激活）: T={T}")
+                return
             self._activate_segment(*res)
+
+    @contextlib.contextmanager
+    def _inference_window(self):
+        """T3b 推理窗口（Eng F1/F2 前置条件）：_infer_lock 串行化 + 在途标志。
+
+        - push 侧推理全路径经此窗口（_infer_segment/_prepare_segment/
+          _infer_lip_chunk 的调用点；_start_stream_fill 续推线程逐块同锁）
+          ——两个整段推理永不真并发；渲染线程绝不取 _infer_lock（冻结消除
+          语义不变，锁序 _infer_lock→_audio_lock 与既有次序无环）。
+        - busy 标志与 try/finally 同段恒清（Eng F2 异常路径清位纪律）——
+          T2 维护在途顺延的数据源；标志泄漏=维护静默饿死的新形态，故此处
+          是唯一置位/清位点。"""
+        with self._infer_lock:
+            self._push_inference_busy = True
+            try:
+                yield
+            finally:
+                self._push_inference_busy = False
 
     def _start_stream_fill(self, mel_input, lip_all, T: int, filled: int) -> None:
         """流式激活的后台续推线程（2026-11-27 方案一）：逐块推理剩余口型系数
@@ -1355,7 +1532,11 @@ class RenderLoop:
                 if self._stream_gen != gen:
                     return  # 快路径作废检查（权威检查在锁内）
                 try:
-                    lip = self._infer_lip_chunk(mel_input, s, e, T)
+                    # Eng F1（2026-12-10 本批 T3b）：续推块推理同入 _infer_lock
+                    # ——与 push 侧整段推理串行（永不真并发）；逐块持锁，push
+                    # 等待 ≤ 单块时长。锁内不做其他事，锁序无环。
+                    with self._infer_lock:
+                        lip = self._infer_lip_chunk(mel_input, s, e, T)
                 except Exception:
                     print(f"[RenderLoop] stream_fill 块推理异常（口型置零降级）"
                           f"[{s},{e})")
@@ -1857,9 +2038,12 @@ class RenderLoop:
 
         'off': never (runtime hot switch may set this while the corrector
         stays constructed). 'on': every frame. 'adaptive': gaze costs
-        ~2-3ms/frame of GPU work; adaptive shares the repair headroom
-        threshold (REPAIR_MIN_BUFFER) — at that depth production is
-        comfortably ahead of the 25fps output line.
+        ~10.6ms/frame of GPU work（2026-12-10 修正：原 docstring「~2-3ms」
+        为过时估计，S1 实测 p50=10.6ms）; adaptive 门用 _gaze_min_buffer
+        （默认 4）与 repair 门（REPAIR_MIN_BUFFER=6）分离——深度 4-5 时
+        生产 ≈22.8ms<40ms 消费间隔自持，句中 4-5 震荡与段首脆弱区不再
+        关门（M2/M3 收敛）。段首宽限（armed）期间强制放行；深度达标
+        （≥REPAIR_MIN_BUFFER）或帧数兜底耗尽后清宽限、落本门。
         """
         if self.gaze_mode == 'off':
             return False
@@ -1877,7 +2061,13 @@ class RenderLoop:
                     or self._gaze_grace_max <= 0):
                 self._gaze_grace = 0
             return True
-        return self.frame_buffer.depth >= self.REPAIR_MIN_BUFFER
+        # T3a：仅此处（grace 清除后的放行线）改用 _gaze_min_buffer；
+        # 上方清除条件维持 REPAIR_MIN_BUFFER 不动（M2 叙事前提）。
+        # T3c gzoff：adaptive 门拒绝帧计数（off 帧在上方已 return，不计）。
+        allowed = self.frame_buffer.depth >= self._gaze_min_buffer
+        if not allowed:
+            self._gaze_gate_offs += 1
+        return allowed
 
     def _record_timings(self, timings: dict):
         """Append timings to rolling histogram."""
@@ -1915,7 +2105,9 @@ class RenderLoop:
                 return
             det.record_fps_sample(int(depth))
             det.check()
-            det.maybe_maintain(int(depth))
+            # T2 在途门（Eng F2）：推理占用 GPU 时维护顺延一拍（maintain_defers）
+            det.maybe_maintain(int(depth),
+                               inference_busy=self._push_inference_busy)
         except Exception as e:
             print(f"[DegradationDetector] status tick 异常（E1 隔离）: {e}")
 

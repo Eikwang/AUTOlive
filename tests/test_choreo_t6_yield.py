@@ -227,13 +227,16 @@ def test_gaze_grace_allows_segment_start():
     rl.frame_buffer = FrameBuffer(capacity=16, reserve=5)  # 空（深度 0）
     rl._gaze_grace = 1
     rl._gaze_grace_max = 150
+    rl._gaze_min_buffer = 4.0   # T3a（2026-12-10）：实例属性（__new__ 装置手设）
+    rl._gaze_gate_offs = 0      # T3c gzoff 计数
     for _ in range(20):
         assert rl._gaze_allowed() is True  # 宽限内放行（深度 0 也修正）
     assert rl._gaze_grace == 1  # 深度未达标 → 宽限保持（原固定 6 帧已耗尽）
     rl._gaze_grace_max = 1
     assert rl._gaze_allowed() is True   # 兜底最后一帧仍放行
     assert rl._gaze_grace == 0          # 兜底耗尽 → 退出宽限
-    assert rl._gaze_allowed() is False  # 回归深度门控（0 < 6 拒绝）
+    assert rl._gaze_allowed() is False  # 回归深度门控（0 < 4 拒绝，T3a 阈值）
+    assert rl._gaze_gate_offs == 1      # T3c：adaptive 拒绝计数
     # 深度重建达标 → 宽限自然退出且门控通过
     rl._gaze_grace = 1
     rl._gaze_grace_max = 150
@@ -290,10 +293,13 @@ def test_gaze_grace_default_off_and_deep_buffer_normal():
     rl.gaze_mode = 'adaptive'
     rl.frame_buffer = FrameBuffer(capacity=16, reserve=5)
     rl._gaze_grace = 0
+    rl._gaze_min_buffer = 4.0   # T3a（2026-12-10）：实例属性（__new__ 装置手设）
+    rl._gaze_gate_offs = 0      # T3c gzoff 计数
     for _ in range(RenderLoop.REPAIR_MIN_BUFFER):
         rl.frame_buffer.put(np.zeros((2, 2), dtype='uint8'))
     assert rl._gaze_allowed() is True
     assert rl._gaze_grace == 0  # 深度路径不触碰宽限计数
+    assert rl._gaze_gate_offs == 0  # 深度达标放行不计拒绝
 
 
 def test_streamer_seg_displayed_counting():

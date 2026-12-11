@@ -237,3 +237,35 @@ def test_never_raises_on_garbage():
     det.check()
     det.note_empty_cache_done(ok=False)
     assert det.state == 'normal'  # 状态机未被垃圾输入破坏
+
+
+# ---------------------------------------------------- T1 中位数根修（2026-12-10 本批）
+
+def test_window_gen_p50_cross_bucket_true_median():
+    """T1 红绿对照：跨桶样本的时间中点桶为尖峰值、全局真中位数为正常值
+    ——旧实现（拼接后直接取 snap[len//2]）会返回尖峰单样本（S1 误报形态：
+    11:42 报 gen p50=20.3ms 时 FPS 行真值 10.0），修复后必须返回真中位数。"""
+    clock = FakeClock()
+    det = _make_detector(clock)
+    # 桶 1（时间最早）：40 样本 10ms；桶 2（时间中点）：20 样本 25ms 尖峰；
+    # 桶 3（时间最晚）：40 样本 10ms。拼接序 flat[50] 落桶 2 → 旧实现取 25；
+    # 全局排序后 sorted[50] = 10（真中位数）。
+    _feed_gen(det, clock, ms=10.0, minutes=1.2)   # ~144 样本 @0.5s 步进
+    _feed_gen(det, clock, ms=25.0, minutes=1.2)
+    _feed_gen(det, clock, ms=10.0, minutes=1.2)
+    p50 = det._window_gen_p50()
+    assert p50 == pytest.approx(10.0, abs=0.1), (
+        f"跨桶中位数必须为全局真中位数 10.0（旧实现取时间中点单样本 25.0），got {p50}")
+
+
+def test_degraded_still_triggers_on_true_sustained_elevation():
+    """Eng F7 正向守卫：T1 修复不得静默真劣化——跨桶均匀高位样本（>600s
+    窗、跨 ≥11 个 60s 桶）仍须触发 degraded（两级告警链与 C 层触发的前提）。"""
+    clock = FakeClock()
+    det = _make_detector(clock)
+    _feed_gen(det, clock, ms=10.0, minutes=32.0)  # 基线 10ms
+    det.check()
+    assert det.state == 'normal'
+    _feed_gen(det, clock, ms=20.0, minutes=11.0)  # 均匀高位，跨 11 个桶
+    det.check()
+    assert det.snapshot()['degrade_state'] == 'degraded'
