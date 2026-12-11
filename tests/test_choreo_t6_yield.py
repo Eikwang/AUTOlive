@@ -361,6 +361,64 @@ def test_two_segments_reset_displayed_counter():
     assert st.stats()['seg_displayed'] == 2
 
 
+def test_seg_displayed_attribution():
+    """seg_id 归属记账（2026-12-11 截断残留根修）：reset 切换计数段后，
+    上段残留帧（旧 seg_id）不计入下段 displayed——无归属校验时错误计入 →
+    displayed 虚高 → 客户端误判 seg_done 提前推段 → flush 丢尾音。"""
+    from realtime_serve.output_buffer import FrameBuffer, OutputStreamer
+    fb = FrameBuffer(capacity=4)
+    st = OutputStreamer(frame_buffer=fb, target_fps=25, sender=lambda f: True,
+                        audio_player=None, preroll_frames=0)
+    st.reset_seg_displayed(seg_id=2)
+    st._count_seg_displayed({'seg': True, 'seg_id': 1})    # 上段残留帧 → 不计
+    assert st.stats()['seg_displayed'] == 0
+    st._count_seg_displayed({'seg': True, 'seg_id': 2})    # 本段帧 → 计入
+    assert st.stats()['seg_displayed'] == 1
+    st._count_seg_displayed({'seg': True})                 # legacy 无标帧 → 计入
+    assert st.stats()['seg_displayed'] == 2
+    st._count_seg_displayed({'audio': None})               # 无 seg 标 → 不计
+    st._count_seg_displayed(None)
+    assert st.stats()['seg_displayed'] == 2
+
+
+def test_seg_displayed_legacy_reset_counts_all():
+    """reset 未带 seg_id（legacy 调用方）：不过滤归属，全部计入（兼容既有
+    调用点与无标 meta）。"""
+    from realtime_serve.output_buffer import FrameBuffer, OutputStreamer
+    fb = FrameBuffer(capacity=4)
+    st = OutputStreamer(frame_buffer=fb, target_fps=25, sender=lambda f: True,
+                        audio_player=None, preroll_frames=0)
+    st.reset_seg_displayed()
+    st._count_seg_displayed({'seg': True, 'seg_id': 7})
+    assert st.stats()['seg_displayed'] == 1
+
+
+def test_two_segments_attribution_displayed_counter():
+    """段切换 + 归属记账端到端：reset(seg_id=2) 后，旧段残留帧（含 reset
+    后才入队显示的）不计入本段 displayed，A 类虚高竞态从计数源头关闭。"""
+    import time as _t
+    import numpy as np
+    from realtime_serve.output_buffer import FrameBuffer, OutputStreamer
+    fb = FrameBuffer(capacity=8)
+    sent = []
+    st = OutputStreamer(frame_buffer=fb, target_fps=25, sender=_bool_sender(sent),
+                        audio_player=None, preroll_frames=0)
+    st.start()
+    frame = np.zeros((2, 2), dtype='uint8')
+    for _ in range(3):  # 第一段 3 个 seg 帧
+        fb.put(frame, {'seg': True, 'seg_id': 1, 'audio_start': False})
+    _t.sleep(0.3)
+    assert st.stats()['seg_displayed'] == 3
+    st.reset_seg_displayed(seg_id=2)
+    fb.put(frame, {'seg': True, 'seg_id': 1, 'audio_start': False})  # 残留帧
+    for _ in range(2):  # 第二段 2 个 seg 帧
+        fb.put(frame, {'seg': True, 'seg_id': 2, 'audio_start': False})
+    _t.sleep(0.4)
+    st.stop()
+    # 只计本段 2 帧；旧段残留帧（含 reset 后入队的）不计
+    assert st.stats()['seg_displayed'] == 2
+
+
 def test_streamer_underrun_pushes_silence_to_audio_player():
     """buffer 欠载（推理抖动致 frame_buffer 短暂排空）时也喂一帧静音，
     防 AudioPlayer 缓冲跑空 → WASAPI 补零 → 音节中插静音（拖音）。
@@ -401,9 +459,13 @@ def test_hold_silent_block_and_seg_marker_structure():
     assert "np.zeros(16000 // self.target_fps" in src
     assert "'audio_start': False" in src
     # chunk 分支：seg 标（仅有效语音帧，tail 静音不打标——2026-11-23 拖音
-    # 修复）+ produced 计数（wait_flight 精确判定基线）
-    assert "'seg': is_voice" in src
-    assert "is_voice = _lip_idx < self._seg_chunk_total" in src
+    # 修复）+ produced 计数（wait_flight 精确判定基线）。2026-12-11 归属
+    # 记账：is_voice 用消费时快照 total 判定，meta 打 seg_id 标，仅同段
+    # （消费后未换段）才计 produced——激活落在消费与产出之间时按旧段记账。
+    assert "'seg': is_voice and _same_seg" in src
+    assert "is_voice = _lip_idx < self._cur_lip_seg_total" in src
+    assert "'seg_id': self._cur_lip_seg_id" in src
+    assert "if is_voice and _same_seg:" in src
     assert "self._seg_chunk_produced += 1" in src
 
 
@@ -435,9 +497,14 @@ def test_flush_paths_arm_grace_and_seg_baseline():
     # 批次六：激活路径排空整个尾部（语音尾截断 + idle/hold 尾清空），
     # 新句不排队 → 消除首音延迟拖音（详见 flush_for_new_audio 注释）。
     # 显示序时钟：激活/切换路径经 staged 标志，帧头统一执行 flush。
-    assert "self._flush_buffer()" in src_act
-    assert "self._flush_buffer()" in src_ss
+    # （T12 参数化语义：激活=换音频段全清 reset_displayed=True；画面切换=
+    # 保留语音帧 keep_seg=True。原裸调用断言在 T12 后即失效，此处同步。）
+    assert "self._flush_buffer(reset_displayed=True)" in src_act
+    assert "self._flush_buffer(keep_seg=True)" in src_ss
     assert "flush_for_new_audio()" in src_flush
+    # 2026-12-11 seg_id 归属记账：激活与帧头 reset 均切换计数段归属。
+    assert "seg_id=self._seg_id" in src_act
+    assert "seg_id=self._seg_id" in src_flush
     # 显示序记账：被丢弃帧永不显示 → 计入 _flushed_frames（体态零跳变）。
     assert "last_flush_total" in src_flush
     assert "self._flushed_frames +=" in src_flush

@@ -2049,30 +2049,6 @@ class PlaybackMixin:
                 # 伴奏线程悬挂至超时）。push_full 内部全捕获不抛，finally
                 # 兜底 CancelledError 等 BaseException 穿透场景。
                 _backing_gate.set()
-        # #region debug-point flight-timing（H2/H3 取证：只读日志，不改业务）
-        # H2：验证 trends 段间距修复后是否仍 60s+/段；H3：验证 push 间隔
-        # 是否 ≥ 上段时长（若间隔 < 上段时长 = 飞行提前返回导致尾字截断）。
-        try:
-            _dur = float(getattr(self.edtalk_client, "last_duration_s", 0.0) or 0.0)
-            _now_m = time.monotonic()
-            _prev = getattr(self, "_dbg_prev_push_accept", None)
-            _prev_dur = getattr(self, "_dbg_prev_push_dur", None)
-            _gap = (_now_m - _prev) if _prev is not None else None
-            _trunc_risk = (_prev_dur is not None and _gap is not None
-                           and _prev_dur > 0 and _gap < _prev_dur)
-            logger.info(
-                f"[debug-point flight] type={data_json.get('type')} "
-                f"link={data_json.get('reply_link')} wait_flight={_wait_flight} "
-                f"dur_s={_dur:.2f} gap_to_prev_s="
-                f"{(f'{_gap:.2f}' if _gap is not None else 'NA')} "
-                f"prev_dur_s={(f'{_prev_dur:.2f}' if _prev_dur is not None else 'NA')} "
-                f"trunc_risk={_trunc_risk} "
-                f"content={str(data_json.get('content', ''))[:24]!r}")
-            self._dbg_prev_push_accept = _now_m
-            self._dbg_prev_push_dur = _dur
-        except Exception:
-            pass
-        # #endregion
         # 序列锚更新（2026-11-09 失步根修）：受理时刻=段起播锚（帧锁定出声
         # preroll ~0.3s）；last_end=受理+段时长×margin（播完保底——服务端
         # 渐进推理慢于实时时窗口门取 max(due, last_end)，宁可人声延后不

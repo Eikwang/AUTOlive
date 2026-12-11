@@ -656,6 +656,13 @@ class RenderLoop:
         # 丢尾）。_seg_id 每激活一段递增，客户端据此串行（等期望 seg_id 完成
         # 才推下一段，避免覆盖 pending）。
         self._seg_id = 0
+        # 消费时快照（2026-12-11 seg_id 归属记账）：_next_lip_frame 在
+        # _audio_lock 内分配 chunk 时捕获 (seg_id, total)，_process_frame 用它
+        # 打 meta 标 + 判 is_voice——激活（换段）落在「消费」与「产出」之间时，
+        # 该帧仍按所属旧段记账（不计入新段 produced/displayed），消除
+        # produced 虚高/displayed 缺口的跨线程竞态（失败方向=延迟而非丢尾）。
+        self._cur_lip_seg_id: Optional[int] = None
+        self._cur_lip_seg_total = 0
         self._next_ready = False
         self._next_lip_coeffs: Optional[torch.Tensor] = None
         self._next_audio_chunks: Optional[list] = None
@@ -1240,8 +1247,6 @@ class RenderLoop:
         断 → 无 1 帧画面冻结）、不 reset 音频/不 prime。上段残留帧数计入
         leftover 偏移，防止误判下段提前播完。"""
         cont = bool(continuous and self._seamless())
-        # 保存上段 total（下段装载会覆盖 _seg_chunk_total），用于计算残留偏移。
-        prev_total = int(self._seg_chunk_total)
         self._next_ready = False
         self._next_lip_coeffs = None
         self._next_audio_chunks = None
@@ -1291,14 +1296,18 @@ class RenderLoop:
             # 下段激活时 flush 丢弃它们（静音，听感无损）且不计 dropped。
             self._seg_chunk_total = max(0, T - tail_frames)
             self._seg_chunk_produced = 0
+            # seg_id 递增并入音频锁（2026-12-11 归属记账）：与 coeffs swap、
+            # total/produced 基线同锁原子——_next_lip_frame 持锁消费新 coeffs
+            # 时读到的 _seg_id 必为新段 id，快照一致（递增原在锁外，存在新段
+            # 帧被旧 id 标记 → displayed 永不达标 → 客户端轮询超时的竞态）。
+            self._seg_id += 1
             if self.output_streamer is not None:
-                # 连续流：上段残留语音帧 = 上段 total − 上段已显（已扣除前次
-                # leftover）。作为偏移传入，防止这些帧先于下段显示时把下段已显
-                # 计数撑高 → 误判下段提前播完 → 级联丢尾音。
+                # 归属记账（2026-12-11）：cont 模式上段残留帧自带旧 seg_id，
+                # 显示时不再计入下段 → leftover 偏移退役（恒 0），此处切换
+                # 计数段即完成基线重置。
                 if cont:
-                    _disp = self.output_streamer.seg_displayed_count()
-                    _left = max(0, prev_total - int(_disp))
-                    self.output_streamer.reset_seg_displayed(leftover=_left)
+                    self.output_streamer.reset_seg_displayed(
+                        leftover=0, seg_id=self._seg_id)
                 # 非 cont 模式：reset 延迟到 _do_frame_flush 的 flush 之后执行
                 # （T5 2026-11-30 截断根修）。此处 _flush_buffer() 仅置 staged
                 # 标志，真正 flush 在渲染帧头；若在此立即 reset，flush 前的窗口
@@ -1314,7 +1323,6 @@ class RenderLoop:
             # 已根治段间间隙且 prime 反而引入声领先口型 ~39ms 回归。seamless
             # 模式不走 prime——下段 chunk 经 FIFO 按序自然接续上段。
             self.output_streamer.prime_new_segment_audio(chunks)
-        self._seg_id += 1
         duration_s = T / self.target_fps
         if filled_frames is not None and int(filled_frames) < T:
             print(f"[RenderLoop] Ready seg#{self._seg_id} (streaming "
@@ -1632,6 +1640,11 @@ class RenderLoop:
             self._audio_arm_start = False
             chunk = (self._audio_chunks[nxt]
                      if self._audio_chunks is not None else None)
+            # 原子捕获归属（2026-12-11）：idx 与 (seg_id, total) 必须同一次
+            # _audio_lock 持锁捕获——激活换段发生在锁内 swap，此后消费的帧
+            # 天然归属新段；换段前消费的帧归属旧段（见 __init__ 快照注释）。
+            self._cur_lip_seg_id = self._seg_id
+            self._cur_lip_seg_total = self._seg_chunk_total
             return ('play', self._lip_coeffs[nxt:nxt + 1], nxt, first, chunk)
 
     def _pad_mel_chunk(self, mel_rows: torch.Tensor) -> torch.Tensor:
@@ -1820,10 +1833,16 @@ class RenderLoop:
                 # 仍推 chunk 给 DAC 保活（口型收口 + 设备不断流），但不打 seg
                 # 标、不计完成度——它们不是有效语音，不应阻塞下一句推送；下段
                 # flush 丢弃它们也不计入 dropped（无尾音截断）。
-                is_voice = _lip_idx < self._seg_chunk_total
+                # 2026-12-11 归属记账：is_voice 与 seg_id 用 _next_lip_frame
+                # 持锁捕获的快照（同一次分配）——激活换段落在消费与产出之间
+                # 时，本帧按旧段记账：打旧 seg_id 标（显示侧不计入新段）、
+                # produced 也不递增（下方归属守卫），两侧口径一致。
+                is_voice = _lip_idx < self._cur_lip_seg_total
+                _same_seg = self._cur_lip_seg_id == self._seg_id
                 audio_meta = {'audio': chunk, 'audio_start': bool(first),
-                              'seg': is_voice}
-                if is_voice:
+                              'seg': is_voice and _same_seg,
+                              'seg_id': self._cur_lip_seg_id}
+                if is_voice and _same_seg:
                     self._seg_chunk_produced += 1
             else:
                 # 句后 hold（nxt 越过 total）：保持收口口型显示，但向 DAC 喂
@@ -2207,7 +2226,10 @@ class RenderLoop:
             # reset 与 flush 原子化执行，消除 reset→帧头 flush 窗口内
             # OutputStreamer 消费上段残留帧导致的下段 displayed 虚高竞态。
             if _do_reset and self.output_streamer is not None:
-                self.output_streamer.reset_seg_displayed(leftover=0)
+                # 归属记账（2026-12-11）：切换计数段到本段——flush 后上段残留
+                # 帧已清空，残余竞态帧按旧 seg_id 也不再计入（双保险）。
+                self.output_streamer.reset_seg_displayed(
+                    leftover=0, seg_id=self._seg_id)
         # 拖音修复语义：段切换同步排空音频预缓冲 FIFO，防旧段垫底音频在新段
         # 激活后外泄；新段首帧 chunk 在本帧头之后才入队（_next_lip_frame 消费
         # 在 flush 之后）。

@@ -435,7 +435,15 @@ class OutputStreamer:
         self._seg_displayed = 0
         # EDTALK_SEAMLESS 连续流：段切换时上段残留（未显示）语音帧仍会先于下
         # 段显示并计入 _seg_displayed，需扣除此偏移才得到下段真实已显帧数。
+        # （2026-12-11 seg_id 归属记账后残留帧按旧 seg_id 天然不计入，leftover
+        # 恒 0，字段保留兼容诊断面。）
         self._seg_displayed_leftover = 0
+        # 段归属记账（2026-12-11 截断低频残留根修）：_seg_displayed 只统计
+        # seg_id 与 _seg_count_id 匹配的语音帧——上段残留帧在 reset 切换计数段
+        # 后仍会被显示线程消费，无归属校验时错误计入下段 → displayed 虚高 →
+        # 客户端误判 seg_done 提前推段 → flush 丢上段尾音（每次 ~8 帧=0.3s）。
+        # None=legacy（不过滤，计入所有 seg 帧——兼容无标测试/旧 meta）。
+        self._seg_count_id: Optional[int] = None
         # P3 静音填充（2026-11-21 用户实测批次）：闭口 idle 帧供给方
         # （RenderLoop.get_idle_frame）——preroll 等待/underrun 期间以闭口帧
         # 喂 sink，不再冻结/重发在上一句开口尾帧（「音频间隙张嘴」根因）。
@@ -471,7 +479,7 @@ class OutputStreamer:
         self._preroll_ready.clear()
         self._preroll_progress = (0, frames)
 
-    def reset_seg_displayed(self, leftover: int = 0) -> None:
+    def reset_seg_displayed(self, leftover: int = 0, seg_id: Optional[int] = None) -> None:
         """段切换基线：清零当前段显示计数（2026-11-21 拖音/跳帧修复批次）。
 
         _seg_displayed 此前跨段累计不重置，而 _seg_chunk_total/_produced 每段
@@ -481,13 +489,26 @@ class OutputStreamer:
         /status 三字段语义一致：total=本段总数 / produced=本段已产 /
         displayed=本段已显，wait_flight 精确判定才真正成立。
 
-        leftover（EDTALK_SEAMLESS 连续流）：段切换不 flush 时，上段残留的未
-        显示语音帧会先于下段显示并计入 _seg_displayed；记录该数量，
-        seg_displayed_count 扣除后才是下段真实已显帧数，避免下段被误判提前
-        播完 → 级联丢尾音。"""
+        seg_id（2026-12-11 段归属记账）：切换计数段归属——此后只统计
+        meta['seg_id']==seg_id 的语音帧，上段残留帧（旧 seg_id）显示时不计入，
+        天然隔离 reset→帧头 flush 窗口与 cont 模式残留消费两处虚高源。
+        None=legacy（不过滤）。
+
+        leftover（EDTALK_SEAMLESS 连续流，遗留参数）：归属记账后残留帧不再
+        计入，恒传 0；保留参数兼容诊断面。"""
         with self._lock:
             self._seg_displayed = 0
             self._seg_displayed_leftover = max(0, int(leftover))
+            self._seg_count_id = seg_id
+
+    def _count_seg_displayed(self, meta: Optional[dict]) -> None:
+        """显示线程 seg 帧计数入口（2026-12-11 归属记账）：只统计 seg_id 与
+        当前计数段匹配的帧；seg_id 缺失（legacy meta）或计数段未指定时全收。"""
+        if not (meta and meta.get('seg')):
+            return
+        sid = meta.get('seg_id')
+        if sid is None or self._seg_count_id is None or sid == self._seg_count_id:
+            self._seg_displayed += 1
 
     def seg_displayed_count(self) -> int:
         """当前段已显示的 seg 语音帧数（pending 自动衔接用，轻量读）。"""
@@ -758,8 +779,7 @@ class OutputStreamer:
                     # No sink: drop the frame but keep last_sent for underrun.
                     self._last_sent = frame
 
-                if meta and meta.get('seg'):
-                    self._seg_displayed += 1
+                self._count_seg_displayed(meta)
                 with self._lock:
                     self._output_frames += 1
             else:

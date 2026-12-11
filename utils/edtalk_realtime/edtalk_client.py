@@ -314,13 +314,6 @@ class EDTalkClient:
         seg_done = False
         pending_early = False
         target = self._expected_seg_id
-        # T4 截断兜底（2026-11-30）：seg_done 判定满足后，等 frame_buffer 消费
-        # 到只剩 tail（<=TAIL_FRAMES 帧）再推下段，防止 displayed 虚高导致上段
-        # 有效语音帧被服务端 flush 丢尾（实测每次丢 ~8 帧=0.3s）。
-        _drain_deadline = None
-        drain_waited = False
-        _DRAIN_THRESHOLD = 8
-        _DRAIN_TIMEOUT = 1.0
         while True:
             status = await self._get_status(session)
             if not status:
@@ -342,25 +335,17 @@ class EDTalkClient:
             else:
                 produced = status.get("seg_chunk_produced", 0)
                 displayed = status.get("seg_chunk_displayed", 0)
+                buffer_depth = status.get("buffer_depth")
                 if seg_id >= target:
                     # 期望段（上次 push 的段）已激活：等它显示完成才放行下一段。
                     # 2026-11-21 跳帧修复：只认精确完成判定，不用深度宽松放行，
                     # 否则上段仍有已产出未显示帧时提前推下段 → flush 丢尾 → 跳帧。
                     if produced >= seg_total and displayed >= produced:
-                        # 段完成判定已满足。T4 兜底（2026-11-30 截断根修）：
-                        # 再确认 frame_buffer 已消费到只剩 tail（<=8 帧）——
-                        # displayed 可能因段切换竞态虚高（报告播完但 buf 仍有
-                        # seg 帧），此时推下段会被服务端 flush 丢尾。buffer_depth
-                        # 为 None（旧服务端/异常）时不阻塞，降级放行。
-                        bd = status.get("buffer_depth")
-                        buffer_depth = bd
-                        if bd is None or bd <= _DRAIN_THRESHOLD:
-                            seg_done = True
-                            break
-                        if _drain_deadline is None:
-                            _drain_deadline = time.monotonic() + _DRAIN_TIMEOUT
-                        drain_waited = True
-                        # 不 break：继续轮询等 buffer 下降
+                        # 段完成判定满足即放行。T4 drain 兜底已移除（2026-12-11
+                        # T10）：阈值=稳态深度恒放行（no-op），displayed 虚高
+                        # 根因在服务端记账，已由 seg_id 归属记账根治。
+                        seg_done = True
+                        break
                     if (pending_supported and produced >= seg_total
                             and self._pending_early_enabled()):
                         # 2026-11-23 pending 自动衔接：上一段已激活且有效语音
@@ -384,10 +369,6 @@ class EDTalkClient:
                 buffer_depth = status.get("buffer_depth")
                 if buffer_depth is None or buffer_depth <= status.get("preroll_frames", 8):
                     break
-            if _drain_deadline is not None and time.monotonic() >= _drain_deadline:
-                # T4 排空等待超时：强制放行（避免服务端卡顿导致死锁），记录告警。
-                timed_out = True
-                break
             if time.monotonic() >= deadline:
                 timed_out = True  # 轮询超时强制放行（避免死锁）
                 break
@@ -414,7 +395,6 @@ class EDTalkClient:
             f"轮询 {poll_s:.2f}s buffer_depth={buffer_depth} "
             f"seg_id={self._last_seg_id} target={target}"
             + ("（句段完成判定）" if seg_done else "")
-            + ("（drain 排空等待）" if drain_waited else "")
             + ("（pending 提前放行）" if pending_early else "")
             + ("（轮询超时放行）" if timed_out else "")
         )
