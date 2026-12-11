@@ -89,7 +89,7 @@ manifest = {
     "source_commit": src_commit,
     "layout": "models/ 统一根 + 首启 junction 重建（zip 无链接）",
     "junctions_first_run": [
-        "edtalk/ckpts -> models/edtalk",
+        "realface/ckpts -> models/realface",
         "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
         "apps/gpt-sovits/runtime -> runtime312",
     ],

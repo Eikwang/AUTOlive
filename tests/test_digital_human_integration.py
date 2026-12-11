@@ -2,9 +2,9 @@
 """数字人功能优化批次守卫测试（2026-10-26 /goal 数字人优化）。
 
 三大优化：
-1. 口型推理：/lip/params 画外音总开关 + 无人脸帧直通（EDTalk 侧，源级守卫——
+1. 口型推理：/lip/params 画外音总开关 + 无人脸帧直通（RealFace 侧，源级守卫——
    realtime_serve 模块顶层 import torch，测试环境无 torch，不能行为导入）；
-2. 动作编排素材管理：materials.py 增删素材（行为级）+ /edtalk_materials* 路由
+2. 动作编排素材管理：materials.py 增删素材（行为级）+ /realface_materials* 路由
    （TestClient）+ 二级菜单注册（源级）；
 3. 整合方案：gaze/repair/lip 三路运行中热切（visual_body 源级守卫）。
 """
@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from utils.edtalk_realtime import materials
+from utils.realface_realtime import materials
 
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,19 +28,19 @@ def _src(rel: str) -> str:
 
 
 # ======================================================================
-# 1. EDTalk 服务端（源级——torch 顶层导入不可行为导入）
+# 1. RealFace 服务端（源级——torch 顶层导入不可行为导入）
 # ======================================================================
 
-class TestEdtalkSideSourceGuards:
+class TestRealfaceSideSourceGuards:
     def test_service_has_lip_gate(self):
-        src = _src("edtalk/realtime_serve/service.py")
+        src = _src("realface/realtime_serve/service.py")
         assert "_VALID_LIP_MODES = ('on', 'off')" in src
         assert "def set_lip_params" in src
         # 状态回显暴露 lip_mode（前端回显数据源）
         assert "status['lip_mode']" in src
 
     def test_service_has_segment_hot_add_remove(self):
-        src = _src("edtalk/realtime_serve/service.py")
+        src = _src("realface/realtime_serve/service.py")
         assert "def add_segment" in src
         assert "def remove_segment" in src
         # 未知段映射 404；调度引用/当前段拒绝
@@ -48,7 +48,7 @@ class TestEdtalkSideSourceGuards:
         assert "set_schedule" in src or "segment/schedule" in src
 
     def test_api_has_three_new_routes(self):
-        src = _src("edtalk/realtime_serve/api/app.py")
+        src = _src("realface/realtime_serve/api/app.py")
         assert '@app.post("/lip/params")' in src
         assert '@app.post("/segment/add")' in src
         assert '@app.post("/segment/remove")' in src
@@ -57,7 +57,7 @@ class TestEdtalkSideSourceGuards:
         assert "class SegmentRemoveRequest" in src
 
     def test_pack_has_face_stats_and_hot_api(self):
-        src = _src("edtalk/realtime_serve/sequence_frame_pack.py")
+        src = _src("realface/realtime_serve/sequence_frame_pack.py")
         assert "def add_segment" in src
         assert "def remove_segment" in src
         assert "def segment_info" in src
@@ -66,7 +66,7 @@ class TestEdtalkSideSourceGuards:
         assert "isnan" in src
 
     def test_render_loop_has_voiceover_passthrough(self):
-        src = _src("edtalk/realtime_serve/render_loop.py")
+        src = _src("realface/realtime_serve/render_loop.py")
         # 无人脸帧/口型关闭 → 原帧直出（跳过 infer 全链），音频照常帧锁定
         assert "np.isnan(facemark).any()" in src
         assert "self.lip_mode != 'on'" in src
@@ -78,7 +78,7 @@ class TestEdtalkSideSourceGuards:
     def test_render_loop_has_tail_silence_padding(self):
         # 2026-11-20 句尾静音填充守卫（原版 crop_pad_audio 机制还原）：
         # 整合时丢了句尾补静音 → 收口系数停留开口形状 → 句间/句尾嘴巴张开。
-        src = _src("edtalk/realtime_serve/render_loop.py")
+        src = _src("realface/realtime_serve/render_loop.py")
         assert "AUDIO_TAIL_SILENCE_S" in src
         # process_full_audio 在转 mel 前句尾补零（帧对齐）
         assert "tail_frames * (16000 // self.target_fps)" in src
@@ -131,7 +131,7 @@ class TestMaterialRefs:
                     "emotion_tiers": [{"max_count": 3, "segment_overrides": {"enter": "t_seg"}}]},
                 ],
             },
-            "edtalk_realtime": {"segments": "explicit_seg"},
+            "realface_realtime": {"segments": "explicit_seg"},
         }, ensure_ascii=False), encoding="utf-8")
         monkeypatch.chdir(tmp_path)
         refs = materials.collect_references({})
@@ -225,15 +225,15 @@ class TestMaterialRoutes:
 
     def test_get_list_ok(self, mat_env, monkeypatch):
         client = self._client(monkeypatch)
-        resp = client.get("/edtalk_materials")
+        resp = client.get("/realface_materials")
         assert resp.status_code == 200
         assert resp.json()["items"][0]["segment"] == "seg_a"
 
     def test_post_loopback_guard_403(self, mat_env, monkeypatch):
         client = self._client(monkeypatch)
-        assert client.post("/edtalk_materials/publish",
+        assert client.post("/realface_materials/publish",
                            json={"video_path": "x.mp4", "segment": "s"}).status_code == 403
-        assert client.post("/edtalk_materials/delete",
+        assert client.post("/realface_materials/delete",
                            json={"segment": "seg_a"}).status_code == 403
 
     def test_delete_via_route(self, mat_env, monkeypatch):
@@ -241,7 +241,7 @@ class TestMaterialRoutes:
         client = self._client(monkeypatch)
         client.app.dependency_overrides[_require_loopback] = lambda: None
         monkeypatch.setattr(materials, "collect_references", lambda cfg: {})
-        resp = client.post("/edtalk_materials/delete", json={"segment": "seg_a"})
+        resp = client.post("/realface_materials/delete", json={"segment": "seg_a"})
         assert resp.status_code == 200
         assert resp.json()["ok"] is True
 
@@ -251,7 +251,7 @@ class TestMaterialRoutes:
         client.app.dependency_overrides[_require_loopback] = lambda: None
         monkeypatch.setattr(materials, "collect_references",
                             lambda cfg: {"seg_a": ["编排默认画面池"]})
-        resp = client.post("/edtalk_materials/delete", json={"segment": "seg_a"})
+        resp = client.post("/realface_materials/delete", json={"segment": "seg_a"})
         assert resp.status_code == 422
         assert "被保护" in resp.json()["detail"]["message"]
 
@@ -281,9 +281,9 @@ class TestFrontendIntegration:
         src = _src("frontend/ui/tabs/choreography.py")
         assert "def create_choreography_tab" in src
         # 素材管理三端点 + 编排规则端点
-        assert "/edtalk_materials/publish" in src
-        assert "/edtalk_materials/delete" in src
-        assert "/edtalk_materials/task" in src
+        assert "/realface_materials/publish" in src
+        assert "/realface_materials/delete" in src
+        assert "/realface_materials/task" in src
         assert "/choreography/rules" in src
         # 画外音标注（步骤下拉）
         assert "画外音" in src
@@ -341,7 +341,7 @@ class TestFrontendIntegration:
         即可管理、无需启动主系统；main 进程 web_server.py 不再挂载（防双写者）。"""
         webui_src = _src("frontend/main.py")
         assert "register_material_routes" in webui_src
-        assert "edtalk_realtime.materials" in webui_src
+        assert "realface_realtime.materials" in webui_src
         main_src = _src("utils/web_server.py")
         assert "register_material_routes" not in main_src.replace(
             "素材管理路由已迁 webui 进程", ""), (
@@ -374,8 +374,8 @@ class TestFrontendIntegration:
         assert "webui 服务未就绪" in src
 
 
-class TestEdtalkConfigPageCleanup:
-    """EDTalk 实时推理配置页清理（2026-10-26）：死项退役 + 分组重组。
+class TestRealfaceConfigPageCleanup:
+    """RealFace 实时推理配置页清理（2026-10-26）：死项退役 + 分组重组。
 
     reaction_segment（弹幕触发切段）已被 choreography 编排规则取代，
     逻辑消费方为零——UI 控件/默认表/示例配置三处清除 + 退役键一次性告知。
@@ -398,7 +398,7 @@ class TestEdtalkConfigPageCleanup:
 
     def test_retired_keys_notice_registered(self):
         src = _src("frontend/main.py")
-        assert '("edtalk_realtime", "reaction_segment")' in src
+        assert '("realface_realtime", "reaction_segment")' in src
 
     def test_config_page_grouped_sections(self):
         """配置页收敛后结构：基础配置（无内部量控件）+ 推理配置合并卡。"""
@@ -418,13 +418,13 @@ class TestEdtalkConfigPageCleanup:
 
     def test_runtime_module_and_consumers(self):
         """端口/解释器内部量：runtime 模块存在，四类消费方统一解析。"""
-        rt = _src("utils/edtalk_realtime/runtime.py")
+        rt = _src("utils/realface_realtime/runtime.py")
         for fn in ("def resolve_api_base", "def resolve_interpreter",
                    "def find_free_port", "def probe_identity", "def write_runtime",
                    "def read_runtime"):
             assert fn in rt, fn
-        assert "resolve_api_base" in _src("utils/edtalk_realtime/edtalk_client.py")
-        mat = _src("utils/edtalk_realtime/materials.py")
+        assert "resolve_api_base" in _src("utils/realface_realtime/realface_client.py")
+        mat = _src("utils/realface_realtime/materials.py")
         assert "resolve_api_base" in mat and "resolve_interpreter" in mat
         assert "resolve_api_base" in _src("frontend/ui/tabs/visual_body.py")
         assert "resolve_api_base" in _src("frontend/ui/tabs/choreography.py")
@@ -444,21 +444,21 @@ class TestEdtalkConfigPageCleanup:
         ui_src = _src("frontend/ui/tabs/visual_body.py")
         assert "绑定地址 host" not in ui_src
         assert "API Token（可选）" not in ui_src
-        assert 'set_config_callback("edtalk_realtime", "host"' not in ui_src
-        assert 'set_config_callback("edtalk_realtime", "api_token"' not in ui_src
+        assert 'set_config_callback("realface_realtime", "host"' not in ui_src
+        assert 'set_config_callback("realface_realtime", "api_token"' not in ui_src
         settings_src = _src("frontend/config/settings.py")
         internal_keys = ("host", "api_token", "reaction_segment",
                          "port", "api_ip_port", "interpreter_path", "segments")
         for key in internal_keys:
-            assert f'"{key}":' not in settings_src.split("_EDTALK_REALTIME_DEFAULTS")[1].split("}")[0], key
+            assert f'"{key}":' not in settings_src.split("_REALFACE_REALTIME_DEFAULTS")[1].split("}")[0], key
         main_src = _src("frontend/main.py")
         # 启动映射固定回环、不再传 token
         assert 'cmd += ["--host", "127.0.0.1"]' in main_src
-        assert "--api-token" not in main_src.split("_start_edtalk_realtime")[1].split("def ")[0]
+        assert "--api-token" not in main_src.split("_start_realface_realtime")[1].split("def ")[0]
         # 退役键告知注册（7 键全量）
         for key in ("reaction_segment", "host", "api_token",
                     "port", "api_ip_port", "interpreter_path", "segments"):
-            assert f'("edtalk_realtime", "{key}")' in main_src, key
+            assert f'("realface_realtime", "{key}")' in main_src, key
 
     def test_all_remaining_keys_consumed(self):
         """配置页其余 8 键均有消费方（启动映射）——防再次死项。"""

@@ -2,7 +2,7 @@
 """
 内置 web 字幕打印机模块
 
-单例注册模式（照 utils/edtalk_realtime 的 register_client 先例）：
+单例注册模式（照 utils/realface_realtime 的 register_client 先例）：
 - Audio（主系统进程）初始化时 create + register CaptionsManager；
 - utils/web_server.py 经 get_captions_manager() 惰性获取（sio 挂载与
   FastAPI startup 捕获 loop），未注册时返回 None（连接方自行降级）。

@@ -142,7 +142,7 @@ class TestSongChoreoWiring:
 class TestMigrateMarkerLocal:
     def test_marker_in_char_dir_and_meta_cleaned(self, tmp_path, monkeypatch):
         """迁移标记写 char_dir 本地（tmp 隔离）+meta 存量 _migrated:* 剔除。"""
-        import utils.edtalk_realtime.materials as materials
+        import utils.realface_realtime.materials as materials
         char_dir = tmp_path / "char"
         (char_dir / "orifra" / "seg_a").mkdir(parents=True)
         meta_file = tmp_path / "meta.json"
@@ -173,7 +173,7 @@ class TestChoreographyStartupCheck:
     def test_missing_material_warns(self):
         """②引用段不在 meta/时长≤0 → 缺项清单 warn（erro3 场景）。"""
         from utils.startup_smoke import check_choreography_materials
-        import utils.edtalk_realtime.materials as materials
+        import utils.realface_realtime.materials as materials
         cfg = {"choreography": {"enable": True, "rules": [
             {"rule_id": "r1", "sequence": {
                 "enter": {"segment": "不存在段"}, "main": {"segment": "m"},
@@ -182,7 +182,7 @@ class TestChoreographyStartupCheck:
         orig = materials.get_material_meta
         import utils.startup_smoke as ss
         # startup_smoke 内部延迟 import——patch 源模块
-        import utils.edtalk_realtime.materials as m_mod
+        import utils.realface_realtime.materials as m_mod
         orig_get = m_mod.get_material_meta
         m_mod.get_material_meta = lambda seg: (
             monkey_meta.get(seg) or {"duration_s": None, "type": None})
@@ -219,7 +219,7 @@ class TestErro3Scenario:
             clock=lambda: 1000.0)
         ch._worker = None
         ch._ensure_worker = lambda enable=None: True
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         return ch, client
 
     def test_missing_duration_falls_back_and_reentry_ignored(self):
@@ -228,7 +228,7 @@ class TestErro3Scenario:
         =「编排无法触发」根因）。修复后：显式时长保留、零 60s 兜底；sidecar
         有效值仍覆盖（R-ceo4 系统接管语义保持）。"""
         import unittest.mock
-        import utils.edtalk_realtime.materials as m_mod
+        import utils.realface_realtime.materials as m_mod
         ch, client = self._harness(True)
         node = make_cfg_node()
         node["rules"][0]["pred_version"] = "new"  # 物化仅处理 new 语义规则
@@ -258,7 +258,7 @@ class TestErro3Scenario:
     def test_sidecar_valid_value_still_overrides(self):
         """R-ceo4 接管语义保持：sidecar 有效时长覆盖 load 显式配置。"""
         import unittest.mock
-        import utils.edtalk_realtime.materials as m_mod
+        import utils.realface_realtime.materials as m_mod
         ch, client = self._harness(True)
         node = make_cfg_node()
         node["rules"][0]["pred_version"] = "new"
@@ -276,7 +276,7 @@ class TestErro3Scenario:
         apply_config**——重启系统后规则以裸 None 进引擎，触发即 60s 兜底
         （sidecar 时长明明都在）。修复=__init__ load 后即物化。"""
         import unittest.mock
-        import utils.edtalk_realtime.materials as m_mod
+        import utils.realface_realtime.materials as m_mod
         node = make_cfg_node()
         node["rules"][0]["pred_version"] = "new"
         for n in ("enter", "main", "exit"):
@@ -324,13 +324,13 @@ class TestOverrideSegmentProps:
             clock=lambda: now["t"])
         ch._worker = None
         ch._ensure_worker = lambda enable=None: True
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch._clock_box = now
         return ch
 
     def _apply(self, ch, node, meta_by_seg):
         import unittest.mock
-        import utils.edtalk_realtime.materials as m_mod
+        import utils.realface_realtime.materials as m_mod
         node["rules"][0]["pred_version"] = "new"  # 物化仅处理 new 语义规则
         with unittest.mock.patch.object(
                 m_mod, "get_material_meta",

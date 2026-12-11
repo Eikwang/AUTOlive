@@ -8,7 +8,7 @@
   空 silences=整曲单段）
 - d20/F-C：惰性解析时序（首播固定切片不等待/解析完成后第二播语义切片/
   in-flight 去重/超时放弃+观测桶/仅 covers 有 vocal 分轨才调度）
-- 三态路由（F-D/e1）：EDTalk 激活=语义优先；未激活=45s 现行为（vocal 静音窗
+- 三态路由（F-D/e1）：RealFace 激活=语义优先；未激活=45s 现行为（vocal 静音窗
   对整曲混音无意义）；uc4b 双轨逐片=伴奏仅首片承载
 """
 import json
@@ -291,27 +291,27 @@ def _song_message(full, backing=""):
             "backing_path": backing, "backing_volume": 0.8}
 
 
-def test_route_edtalk_active_semantic(tmp_path, fake_pydub, monkeypatch):
+def test_route_realface_active_semantic(tmp_path, fake_pydub, monkeypatch):
     vocal = tmp_path / "e__p1_vocal.wav"
     vocal.write_bytes(b"fake")
     (tmp_path / "e__p1.wav").write_bytes(b"fake-mix")
     vs.write_silences_file(str(tmp_path / "e__p1.silences.json"),
                            [{"start_s": 1.0, "end_s": 2.0}])
     fx = _SynFixture(seg=45)
-    monkeypatch.setattr(sm, "is_edtalk_active", lambda cfg: True)
+    monkeypatch.setattr(sm, "is_realface_active", lambda cfg: True)
     fx.audio_synthesis(_song_message(str(tmp_path / "e__p1.wav")))
     assert len(fx.captured) == 2
     assert fx.captured[0]["song_segment"]["seq"] == 0
     assert fx.captured[0]["gap_after_s"] == 1.0  # 语义切片（无 backing 键=纯人声路径）
 
 
-def test_route_edtalk_inactive_fixed(tmp_path, fake_pydub, monkeypatch):
+def test_route_realface_inactive_fixed(tmp_path, fake_pydub, monkeypatch):
     full = tmp_path / "f__p1.wav"
     full.write_bytes(b"fake")
     vs.write_silences_file(str(tmp_path / "f__p1.silences.json"),
                            [{"start_s": 1.0, "end_s": 2.0}])  # 有数据文件也不用于 builtin
     fx = _SynFixture(seg=1)
-    monkeypatch.setattr(sm, "is_edtalk_active", lambda cfg: False)
+    monkeypatch.setattr(sm, "is_realface_active", lambda cfg: False)
     fx.audio_synthesis(_song_message(str(full)))
     assert len(fx.captured) == 3  # 45s（此处 1s）固定切片（F-D：builtin 不走语义切片）
     assert all("gap_after_s" not in c for c in fx.captured)
@@ -324,7 +324,7 @@ def test_uc4b_dual_track_backing_on_first_slice_only(tmp_path, fake_pydub, monke
     vs.write_silences_file(str(tmp_path / "g__p1.silences.json"),
                            [{"start_s": 1.0, "end_s": 2.0}])
     fx = _SynFixture(seg=45)
-    monkeypatch.setattr(sm, "is_edtalk_active", lambda cfg: True)
+    monkeypatch.setattr(sm, "is_realface_active", lambda cfg: True)
     backing = tmp_path / "g__p1_inst.wav"
     backing.write_bytes(b"fake-inst")
     fx.audio_synthesis(_song_message(str(tmp_path / "g__p1.wav"), backing=str(backing)))

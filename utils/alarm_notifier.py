@@ -15,7 +15,7 @@
 
 设计约束：
 - 配置读 config.json（abnormal_alarm.modules / abnormal_alarm.webhook），mtime 缓存
-  热生效——编排器/EDTalk 客户端等拿不到全量 config 的调用点零接线接入
+  热生效——编排器/RealFace 客户端等拿不到全量 config 的调用点零接线接入
 - 发送走后台守护线程（5s 连接/10s 读取超时），绝不阻塞直播主流程；
   发送失败仅记日志，不重试不抛出
 - 报警类消息 60s 模块级冷却（LLM 故障 + 弹幕风暴场景每条都报会刷屏），

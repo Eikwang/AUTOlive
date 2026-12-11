@@ -13,7 +13,7 @@
    延迟导入（utils 层），进页零导入成本。
 3. 三个图表查询同步跑在 UI 线程（词云 jieba 全表分词随数据量线性变卡）。
    改为进页先渲占位图，ui.timer 异步经 asyncio.to_thread 后台取数，
-   完成后 _set_option 原地更新（clear+update 底层 dict——EDTalk runtime312
+   完成后 _set_option 原地更新（clear+update 底层 dict——RealFace runtime312
    的 NiceGUI EChart.options 为只读 property，整体赋值会抛 no setter）。
    手动更新按钮同模式，不再 remove(0)+重建+move。
 """
@@ -58,7 +58,7 @@ def _placeholder_option(title: str, loading: bool) -> dict:
 def _set_option(echart, option: dict):
     """echart options 原地更新。
 
-    2026-10-24 实测修复：EDTalk runtime312 的 NiceGUI 中 EChart.options 为
+    2026-10-24 实测修复：RealFace runtime312 的 NiceGUI 中 EChart.options 为
     只读 property（整体赋值抛 AttributeError: no setter）——必须修改底层
     dict 后调 update() 推送全量 props。
     """

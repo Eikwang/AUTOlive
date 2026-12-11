@@ -6,7 +6,7 @@
 
 工程要点（勘察 14 条隐式契约 + spike 实测补充，全部 file:line 出处见
 specs/integration/RVC深化整合计划.md §2.1）：
-- 子进程 cwd=RVC 副本根（相对路径依赖），python=runtime312（EDTalk）
+- 子进程 cwd=RVC 副本根（相对路径依赖），python=runtime312（RealFace）
 - logs/{exp}/ 目录预建（spike 实测：preprocess.py:26 以 "a+" 打开日志文件）
 - config.json 特判：v2+40k 共用 configs/v1/40k.json 蓝本（上游 infer-web.py:575-578）
 - filelist：四目录文件名交集 + 路径 \\\\ 转义 + spk_id 行尾 + 2 条 mute 行 + shuffle

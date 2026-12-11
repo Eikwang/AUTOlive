@@ -22,8 +22,8 @@ from utils.audio import builtin_play_center as builtin_play_center_mod
 from utils.audio.builtin_play_center import AUDIO_PLAY_CENTER as BUILTIN_PLAY_CENTER
 from utils.web_captions import register_captions_manager
 from utils.web_captions.captions_manager import CaptionsManager
-from utils.edtalk_realtime import EDTalkClient, is_edtalk_active
-from utils.edtalk_realtime.edtalk_client import register_client
+from utils.realface_realtime import RealFaceClient, is_realface_active
+from utils.realface_realtime.realface_client import register_client
 
 # 导入子模块
 from .queue_manager import QueueMixin
@@ -98,7 +98,7 @@ class Audio(QueueMixin, PlaybackMixin, SynthesisMixin, UtilsMixin):
         # 参数退役移除（回路死链；_fire_completion 对 None 回调自检跳过）。
         # 2026-11-15 批次：999 release hook（A7/T1 active 标记联动）随 999 机制
         # 退役一并移除（无生产者）。2026-11-16 段间让位批次：barge-in 打断钩子
-        # （_edtalk_barge_in_hook）随打断即弃机制退役一并移除——插播语义收敛为
+        # （_realface_barge_in_hook）随打断即弃机制退役一并移除——插播语义收敛为
         # 「切分段 + 权重排序段间让位」（播完当前段再插播，剩余段自然续播）。
         # A5：权威优先级表读取器（Config 内存视图——合并迁移即时可见，不等落盘）
         Audio.audio_player.set_priority_provider(
@@ -114,7 +114,7 @@ class Audio(QueueMixin, PlaybackMixin, SynthesisMixin, UtilsMixin):
         self.captions_manager.set_error_notifier(self._captions_error_to_player)
         # F3（义务 Eng T1：独立注册点，不复用 set_completion_callback——其载荷固定
         # 且被挂起续播复用）：builtin 开播时推送字幕，时点=实际播放时点，
-        # 载荷 content/type/voice_path 三键。EDTalk 模式字幕走 playback_manager
+        # 载荷 content/type/voice_path 三键。RealFace 模式字幕走 playback_manager
         # 公共段推送（push_full 返回后）。
         if Audio.audio_player is not None and hasattr(Audio.audio_player, "set_started_callback"):
             Audio.audio_player.set_started_callback(
@@ -141,18 +141,18 @@ class Audio(QueueMixin, PlaybackMixin, SynthesisMixin, UtilsMixin):
 
             Audio.audio_player.set_completion_callback(_choreo_completion_cb)
 
-        # EDTalk 实时推理客户端（EDTalk功能集成计划 §4.3.1）：
-        # 无论是否激活都创建（构造廉价），is_edtalk_active() 在使用点判定；
-        # 注册到模块级 holder，供 main.py 运行时 /edtalk_status 健康度端点读取。
+        # RealFace 实时推理客户端（RealFace功能集成计划 §4.3.1）：
+        # 无论是否激活都创建（构造廉价），is_realface_active() 在使用点判定；
+        # 注册到模块级 holder，供 main.py 运行时 /realface_status 健康度端点读取。
         # （2026-10-20 实测修复：原两行被缩进进 _captions_error_to_player 尾部，
-        # 仅字幕错误回调触发时才创建——正常启动 self.edtalk_client 恒缺失，
+        # 仅字幕错误回调触发时才创建——正常启动 self.realface_client 恒缺失，
         # playback_manager.only_play_audio 每条音频 AttributeError）
         # 2026-11-17 热切机制批次：注入共享 Config 实例——连接地址/api_token/
-        # enable 改运行期现读（原构造快照 dict，运行中改 edtalk_realtime 不生效）；
+        # enable 改运行期现读（原构造快照 dict，运行中改 realface_realtime 不生效）；
         # HTTP 通道每请求独立 session，地址/令牌变更下次请求即生效（无重连概念）
-        self.edtalk_client = EDTalkClient(self.config.get("edtalk_realtime"),
+        self.realface_client = RealFaceClient(self.config.get("realface_realtime"),
                                           config_obj=self.config)
-        register_client(self.edtalk_client)
+        register_client(self.realface_client)
 
     def _merge_legacy_priority_mapping(self):
         """A5/F-4/F-6：audio_player.priority_mapping → filter.priority_mapping 一次性

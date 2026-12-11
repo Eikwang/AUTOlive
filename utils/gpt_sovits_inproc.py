@@ -18,7 +18,7 @@ GPT-SoVITS 进程内推理引擎（深化整合 R-1/R-3/R-4）
    （prompt_cache 共享），并发请求排队等待。
 5. 换模=实例重建式事务：新 TTS 对象构建成功才 swap 引用，失败旧对象继续服务
    （CEO-S2 语义平移），加载排队在无推理时执行。
-6. EDTalk 实时链路=R-3 裁决：合成落盘→playback_manager 既有通道（is_edtalk_active
+6. RealFace 实时链路=R-3 裁决：合成落盘→playback_manager 既有通道（is_realface_active
    分流）零改动复用；本引擎 on_chunk 回调仅作为观测接口（真流式 NOT in scope）。
 7. 全局副作用落点声明：主进程启动需保证 ./音频输出/ 目录存在（TextPreprocessor
    写 ./音频输出/tts-out.txt，相对 cwd=AUTOlive 根）。

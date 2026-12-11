@@ -4,11 +4,11 @@
 
 覆盖：
 - 就绪注册表语义：mark/is_ready/wait/幂等/超时兜底/多键 AND/诊断快照
-- required_keys 按 config 动态确定（GSV/EDTalk 启用组合、dict 与 Config 形态、
+- required_keys 按 config 动态确定（GSV/RealFace 启用组合、dict 与 Config 形态、
   共享 Config 类级缓存回退、RVC 不设键）
 - 快模块入口 wait 调用源级守卫（task_scheduler 三线程 + danmaku_consumer
   连接动作先于 _inject_rooms）
-- mark_ready 接线点守卫（GSV 引擎就绪/预热完成、EDTalk 连接成功探测、
+- mark_ready 接线点守卫（GSV 引擎就绪/预热完成、RealFace 连接成功探测、
   外部 api_v2 健康探测）
 """
 import os
@@ -90,9 +90,9 @@ class TestRegistrySemantics:
     def test_multi_key_and_semantics(self):
         mark_ready("gsv")
         # 单键就绪、另一键未就绪 → 仍等待（AND 语义）
-        assert wait_ready(["gsv", "edtalk"], timeout_s=0.3) is False
-        mark_ready("edtalk")
-        assert wait_ready(["gsv", "edtalk"], timeout_s=1) is True
+        assert wait_ready(["gsv", "realface"], timeout_s=0.3) is False
+        mark_ready("realface")
+        assert wait_ready(["gsv", "realface"], timeout_s=1) is True
 
     def test_empty_keys_pass_through(self):
         assert wait_ready([], timeout_s=0.5) is True
@@ -113,15 +113,15 @@ class TestWaitReadyIntegration:
         results = {}
 
         def _waiter():
-            results["ok"] = wait_ready(["gsv", "edtalk"], timeout_s=5)
+            results["ok"] = wait_ready(["gsv", "realface"], timeout_s=5)
 
         th = threading.Thread(target=_waiter, daemon=True)
         th.start()
         time.sleep(0.15)
         mark_ready("gsv")
         time.sleep(0.1)
-        assert th.is_alive()  # edtalk 未就绪仍等待（AND）
-        mark_ready("edtalk")
+        assert th.is_alive()  # realface 未就绪仍等待（AND）
+        mark_ready("realface")
         th.join(timeout=3)
         assert results.get("ok") is True
 
@@ -131,38 +131,38 @@ class TestRequiredKeysFromConfig:
 
     CFG_BOTH = {
         "audio_synthesis_type": "gpt_sovits",
-        "visual_body": "edtalk_realtime",
-        "edtalk_realtime": {"enable": True},
+        "visual_body": "realface_realtime",
+        "realface_realtime": {"enable": True},
     }
 
     def test_both_enabled_config_instance(self):
-        assert required_keys(FakeConfig(self.CFG_BOTH)) == ("gsv", "edtalk")
+        assert required_keys(FakeConfig(self.CFG_BOTH)) == ("gsv", "realface")
 
     def test_both_enabled_dict_form(self):
-        assert required_keys(self.CFG_BOTH) == ("gsv", "edtalk")
+        assert required_keys(self.CFG_BOTH) == ("gsv", "realface")
 
     def test_gsv_only(self):
         cfg = {"audio_synthesis_type": "gpt_sovits", "visual_body": "video",
-               "edtalk_realtime": {"enable": True}}
+               "realface_realtime": {"enable": True}}
         assert required_keys(cfg) == ("gsv",)
 
-    def test_edtalk_only(self):
-        cfg = {"audio_synthesis_type": "edge_tts", "visual_body": "edtalk_realtime",
-               "edtalk_realtime": {"enable": True}}
-        assert required_keys(cfg) == ("edtalk",)
+    def test_realface_only(self):
+        cfg = {"audio_synthesis_type": "edge_tts", "visual_body": "realface_realtime",
+               "realface_realtime": {"enable": True}}
+        assert required_keys(cfg) == ("realface",)
 
     def test_none_enabled(self):
         cfg = {"audio_synthesis_type": "edge_tts", "visual_body": "video",
-               "edtalk_realtime": {"enable": False}}
+               "realface_realtime": {"enable": False}}
         assert required_keys(cfg) == ()
 
-    def test_edtalk_enable_false_keeps_gsv(self):
-        cfg = {"audio_synthesis_type": "gpt_sovits", "visual_body": "edtalk_realtime",
-               "edtalk_realtime": {"enable": False}}
+    def test_realface_enable_false_keeps_gsv(self):
+        cfg = {"audio_synthesis_type": "gpt_sovits", "visual_body": "realface_realtime",
+               "realface_realtime": {"enable": False}}
         assert required_keys(cfg) == ("gsv",)
 
-    def test_edtalk_missing_enable_key_keeps_gsv(self):
-        cfg = {"audio_synthesis_type": "gpt_sovits", "visual_body": "edtalk_realtime"}
+    def test_realface_missing_enable_key_keeps_gsv(self):
+        cfg = {"audio_synthesis_type": "gpt_sovits", "visual_body": "realface_realtime"}
         assert required_keys(cfg) == ("gsv",)
 
     def test_empty_config(self):
@@ -171,7 +171,7 @@ class TestRequiredKeysFromConfig:
     def test_none_falls_back_to_shared_config_cache(self, monkeypatch):
         from utils.config import Config
         monkeypatch.setattr(Config, "config", self.CFG_BOTH, raising=False)
-        assert required_keys(None) == ("gsv", "edtalk")
+        assert required_keys(None) == ("gsv", "realface")
 
     def test_rvc_never_sets_key(self):
         """RVC 变声无独立就绪判定（音频流后处理），不设键。"""
@@ -240,13 +240,13 @@ class TestMarkReadyWiringSourceGuard(_SourceGuard):
         warmup_done_pos = src.find("[gsv-inproc] 预热完成")
         assert 0 < warmup_done_pos < src.rfind('mark_ready("gsv")')
 
-    def test_main_edtalk_probe_marks_on_connect_success(self):
+    def test_main_realface_probe_marks_on_connect_success(self):
         src = self._read("main.py")
-        probe_pos = src.find("def _probe_edtalk_ready")
+        probe_pos = src.find("def _probe_realface_ready")
         get_status_pos = src.find("client.get_status()", probe_pos)
         # mark 从探测代码之后找（前文批注注释里也含该字面量）
-        mark_pos = src.find('mark_ready("edtalk")', get_status_pos)
-        thread_pos = src.find("edtalk-ready-probe")
+        mark_pos = src.find('mark_ready("realface")', get_status_pos)
+        thread_pos = src.find("realface-ready-probe")
         assert 0 < probe_pos < get_status_pos < mark_pos  # 探测成功→置位
         assert 0 < thread_pos  # 探测线程已拉起
 

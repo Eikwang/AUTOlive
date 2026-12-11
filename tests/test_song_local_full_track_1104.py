@@ -2,11 +2,11 @@
 
 背景：一键翻唱保留三产物——伴奏（_inst）/人声（_vocal）/完整歌曲
 （<song>__<profile>.wav 混音成品，前端预览即播此文件）。R6 双轨只覆盖
-EDTalk 激活场景（人声推数字人+伴奏本地外放）；EDTalk 未激活时原实现
+RealFace 激活场景（人声推数字人+伴奏本地外放）；RealFace 未激活时原实现
 data_json 重构丢弃伴奏轨、builtin 只播人声轨（清唱）。
 
 修复：song 消息携带 full_path（完整混音成品路径）全链透传
-（feature_handler → synthesis_manager → playback_manager），EDTalk 未激活
+（feature_handler → synthesis_manager → playback_manager），RealFace 未激活
 的本地分支播整轨而非清唱；整轨降级/翻唱自动插播消息本身即整轨
 （full_path 空→不替换），行为不变。
 """

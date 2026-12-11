@@ -45,10 +45,10 @@ def create_common_config_tab(
     chat_type_options = {'custom_llm': '自定义LLM', 'fastrag': 'fastrag知识库', 'local_qa': '本地问答'}
     # 2026-10-22 批次（G1）：chat_type 三通道——custom_llm（OpenAI-compatible 自定义）/
     # fastrag（本地知识库 RAG）/local_qa（本地词库直答）。失败→本地问答托底（llm_handle 共享层）。
-    # edtalk_realtime 为合法运行态值（EDTalk 整合，frontend/main.py 开关双检）——
-    # 漏列曾致通用配置页 "Invalid value: edtalk_realtime"（2026-10-06 基线既有问题，2026-10-12 修复）。
+    # realface_realtime 为合法运行态值（RealFace 整合，frontend/main.py 开关双检）——
+    # 漏列曾致通用配置页 "Invalid value: realface_realtime"（2026-10-06 基线既有问题，2026-10-12 修复）。
     # 2026-10-22 批次（G2）：metahuman_stream 选项退役移除。
-    visual_body_options = {'edtalk_realtime': 'EDTalk 实时驱动'}
+    visual_body_options = {'realface_realtime': 'RealFace 实时驱动'}
     audio_synthesis_type_options = {'gpt_sovits': 'GPT_SoVITS', 'edge_tts': 'edge-tts'}  # D-19：与合成测试处下拉保持一致
 
     # ========== 2026-11-17 前端布局全面调整批次：重组为三个分块卡片 ==========
@@ -70,7 +70,7 @@ def create_common_config_tab(
                 label='数字人',
                 options=visual_body_options,
                 value=get_nested_value(config, "visual_body")
-            ).style("width:100%;").tooltip('选用的数字人模型，用于直播形象。默认使用系统集成的 EDTalk 实时驱动模型'), ("visual_body",))
+            ).style("width:100%;").tooltip('选用的数字人模型，用于直播形象。默认使用系统集成的 RealFace 实时驱动模型'), ("visual_body",))
 
             _auto_save(ui.select(
                 label='语音合成',

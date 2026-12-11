@@ -3,7 +3,7 @@
 
 根因链（调查结论）：
 1. 离场步 switch_at 被 loader 强制 segment_end（过渡片段固定边界续接）；
-2. EDTalk 对 segment_end 只排队（render_loop M16 pending_switch），受理≠执行
+2. RealFace 对 segment_end 只排队（render_loop M16 pending_switch），受理≠执行
    ——实际显示要等当前素材（长主线）自然播完的边界；
 3. 旧实现离场 deadline 从受理起算 → 早于边界到期 → 序列收尾
    RestoreDefault(align=True) 清掉排队离场（M3/L3 last-write-wins）→ 离场从未
@@ -172,7 +172,7 @@ def test_seamless_mode_short_audio_exit_waits_boundary():
     # 边界未到：离场时长窗口内不推进（修复前此处会恢复默认清掉排队离场）
     NOW[0] += 3.0
     assert eng.on_tick(NOW[0]) == []
-    # 边界执行回填（EDTalk current_segment 达成）→ 计时起点=实际显示
+    # 边界执行回填（RealFace current_segment 达成）→ 计时起点=实际显示
     eng.on_switch_executed(eng.seq["steps"][eng.seq["idx"]]["step_id"], NOW[0])
     assert eng.seq["boundary_wait"] is False
     assert eng.seq["current_deadline"] == NOW[0] + 2.0
@@ -183,7 +183,7 @@ def test_seamless_mode_short_audio_exit_waits_boundary():
 
 
 def test_seamless_mode_boundary_watchdog_fallback():
-    """无缝模式兜底：边界迟迟未执行（EDTalk 异常）→ 临时上限到期看门狗
+    """无缝模式兜底：边界迟迟未执行（RealFace 异常）→ 临时上限到期看门狗
     降级推进收尾回默认（不悬挂）+ 遥测计数。"""
     NOW[0] = 1000.0
     eng = _engine([_dt_rule(main_at="segment_end")])

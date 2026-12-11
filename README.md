@@ -13,7 +13,7 @@
 - **弹幕互动（收与发）**：内置弹幕监听组件覆盖 **12 个直播平台**（抖音、斗鱼、哔哩哔哩、快手、虎牙、微信视频号、淘宝、1688、美团、小红书、拼多多、京东），进程内运行、逐引擎隔离；支持配置期扫码登录、多房间监听、关键词屏蔽；弹幕发送为第一阶段能力（实验性）。
 - **对话链**：LLM 通道统一 **OpenAI-compatible** 三字段接入（base_url/model/api_key，兼容 DeepSeek/Qwen/GLM/Moonshot/Ollama 等主流平台），弹幕/礼物/进场/关注事件驱动回复，fastrag 本地知识库问答，积分体系（签到/礼物/入场/关注计分与查询）。
 - **语音链路**：TTS 与实时变声的托管服务——[GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)（文本转语音）、RVC（实时变声热切换）、AICoverGen（一键翻唱）作为一等公民随系统拉起，含声音训练流水线（训练声音页）。
-- **数字人**：[EDTalk](https://github.com/References-of-Talk/EDTalk) 实时推理驱动（音频推送、口型同步），配套"训练主播"一键全链路训练（audio2lip ckpt）。
+- **数字人**：[RealFace](https://github.com/References-of-Talk/RealFace) 实时推理驱动（音频推送、口型同步），配套"训练主播"一键全链路训练（audio2lip ckpt）。
 - **字幕与播放**：内置字幕前端（web_captions），音频播放器/字幕打印内置化，断线自检。
 
 ## 🚀 快速开始
@@ -23,7 +23,7 @@
    git clone https://github.com/Eikwang/AUTOlive.git
    cd AUTOlive
    ```
-2. 统一 Python 运行时 `runtime312` **已内置于项目根**（`AUTOlive\runtime312\`，2026-11-06 自 EDTalk 物理迁入；`.gitignore` 排除，整合包打包时附带），环境补丁清单见 [docs/开发环境搭建.md](./docs/开发环境搭建.md)；
+2. 统一 Python 运行时 `runtime312` **已内置于项目根**（`AUTOlive\runtime312\`，2026-11-06 自 RealFace 物理迁入；`.gitignore` 排除，整合包打包时附带），环境补丁清单见 [docs/开发环境搭建.md](./docs/开发环境搭建.md)；
    - **ffmpeg**：安装后配置到系统环境变量 PATH（用于音频变速、变调等功能）。视频教程：https://www.bilibili.com/video/BV1S14y1Q799
 3. 双击 `启动程序.bat` 启动 WebUI（默认 `http://127.0.0.1:8086`）；
    - **发行包用户**：双击 `AUTOlive.exe` 直接弹出独立应用窗口（无控制台、免浏览器；
@@ -36,7 +36,7 @@
 WebUI(8086) + 主循环（对话链）
  ├── DanmakuListener：进程内 12 平台弹幕引擎（逐引擎隔离）
  ├── GPT-SoVITS / RVC：托管子进程（apps/ 一等公民，hosted 可关）
- └── EDTalk realtime：HTTP 音频推送（16kHz），外部 runtime
+ └── RealFace realtime：HTTP 音频推送（16kHz），外部 runtime
 ```
 
 细节见 [docs/architecture/系统拓扑.md](./docs/architecture/系统拓扑.md) 与 [docs/danmaku_module.md](./docs/danmaku_module.md)。

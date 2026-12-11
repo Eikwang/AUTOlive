@@ -114,7 +114,7 @@ def create_llm_tab(
             "各平台差异仅在 base_url / model / api_key 三项（人设提示词可选），示例见 docs/llm-request-template.md。"
         ).style("color: var(--text-hint); font-size: var(--font-size-body)")
 
-    # ================= fastrag 知识库卡片（EDTalk功能集成计划 §6.1） =================
+    # ================= fastrag 知识库卡片（RealFace功能集成计划 §6.1） =================
     _create_fastrag_card(config, theme_config, set_config_callback)
 
 
@@ -132,7 +132,7 @@ def _create_fastrag_card(
     card_css = theme_config.get("card", "")
 
     def _fastrag_dir() -> str:
-        return os.path.join(str(get_base_path()), "edtalk", "fastrag")
+        return os.path.join(str(get_base_path()), "realface", "fastrag")
 
     def _check_build_prereq() -> str | None:
         """构建前置校验（design 义务⑤：空目录提示）。"""
@@ -140,7 +140,7 @@ def _create_fastrag_card(
         if not os.path.isdir(kb) or not any(
             f.endswith((".md", ".txt")) for f in os.listdir(kb)
         ):
-            return "请先放入 .md/.txt 文件到 edtalk/fastrag/knowledgebase/ 目录"
+            return "请先放入 .md/.txt 文件到 realface/fastrag/knowledgebase/ 目录"
         return None
 
     # 停服实现已收编至 frontend/main.py（AutoliveApp.stop_fastrag_server，
@@ -176,11 +176,11 @@ def _create_fastrag_card(
             AutoliveApp.stop_fastrag_server()
             # 解释器解析与启动路径同源（Eng A1：resolve_interpreter 四级链，
             # 消除硬编码默认 llm.py:159 旧分叉——解释器挪位后构建/启动不再分裂）
-            from utils.edtalk_realtime.runtime import resolve_interpreter
+            from utils.realface_realtime.runtime import resolve_interpreter
             interpreter = resolve_interpreter(config)
             if not interpreter or not os.path.exists(interpreter):
                 _notify_alive("negative",
-                              "problem=解释器未找到；cause=runtime312 缺失；fix=系统设置页配置 edtalk_realtime 解释器路径")
+                              "problem=解释器未找到；cause=runtime312 缺失；fix=系统设置页配置 realface_realtime 解释器路径")
                 return
             env = os.environ.copy()
             # 子进程中文编码：Windows 管道默认 GBK，父进程按 UTF-8 解读→
@@ -307,7 +307,7 @@ def _create_fastrag_card(
             )
             FormField.create_input(
                 label="知识库目录",
-                value="edtalk/fastrag/knowledgebase/",
+                value="realface/fastrag/knowledgebase/",
                 style="width:100%;",
             ).props("disable")
 
@@ -345,7 +345,7 @@ def _create_fastrag_card(
                 with doc_status_col:
                     ui.label(f"✓ 已落盘：{os.path.basename(target)}——点『构建索引』生成索引").style(
                         "font-size: var(--font-size-assist, 12px); color: var(--color-positive, #16a34a);")
-                upload_docs_label.set_text("已落盘到 edtalk/fastrag/knowledgebase/（点『构建索引』生效）")
+                upload_docs_label.set_text("已落盘到 realface/fastrag/knowledgebase/（点『构建索引』生效）")
                 _refresh_kb_list()
             except Exception as ex:
                 ui.notify(position="top", type="negative",
@@ -394,7 +394,7 @@ def _create_fastrag_card(
         # ---------- 已入库文档列表（D4：读 knowledgebase/ 目录+删除按钮） ----------
         # 说明：utils/fastrag 服务端点仅 /health /query /batch_query /clear_cache，无上传 API——
         # 前端直写 knowledgebase/ 目录即入库源（构建索引后生效），无需动 utils/fastrag。
-        ui.label("已入库文档（edtalk/fastrag/knowledgebase/）").style(
+        ui.label("已入库文档（realface/fastrag/knowledgebase/）").style(
             "font-size: var(--font-size-body, 14px);")
         ui.label("删除文档后需重新『构建索引』生成索引").style(
             "color: var(--text-hint); font-size: var(--font-size-assist, 12px);")
@@ -446,7 +446,7 @@ def _create_fastrag_card(
                     label="对话模型",
                 ).props("outlined").style("width:100%;").tooltip(
                     "知识库问答/闲聊/动态文案共用的对话 LLM，模型位于 "
-                    "edtalk/fastrag/chekpoint/（相对路径随仓库部署便携）")
+                    "realface/fastrag/chekpoint/（相对路径随仓库部署便携）")
                 ui.select(
                     options={4: "INT4（省约 1.0GB）", 8: "INT8（省约 0.5GB）", 16: "BF16（默认，无量化）"},
                     value=get_nested_value(config, "fastrag", "llm_quant_bits", default=16),

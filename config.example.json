@@ -17,7 +17,7 @@
     "username_max_len": 10,
     "copywriting": "回复{username}，{data}\n{username}你好，{data}"
   },
-  "visual_body": "edtalk_realtime",
+  "visual_body": "realface_realtime",
   "play_audio": {
     "enable": true,
     "text_split_enable": true,
@@ -1382,7 +1382,7 @@
     ],
     "dark_mode": true
   },
-  "edtalk_realtime": {
+  "realface_realtime": {
     "enable": true,
     "character_dir": "wy",
     "target_fps": 25,
@@ -1475,7 +1475,7 @@
     "uvr5_models": "",
     "rvc_models": "",
     "gpt_sovits_models": "",
-    "edtalk_ckpts": "",
+    "realface_ckpts": "",
     "tuber_root": "",
     "song_root": ""
   },

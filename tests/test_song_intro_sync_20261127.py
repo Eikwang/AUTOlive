@@ -37,7 +37,7 @@ def _pb(flight_accept: float = 0.0, flight_dur: float = 0.0):
     pb.voice_tmp_path_queue = []
     if flight_accept or flight_dur:
         # 模拟在飞消息：受理时刻+时长 → _inflight_remaining_s 据此估算
-        pb.edtalk_client = SimpleNamespace(
+        pb.realface_client = SimpleNamespace(
             _flight_until=flight_accept, last_duration_s=flight_dur)
     # 伴奏闪避 no-op（借位任务体调用）
     pb._backing_duck_hold = lambda: None
@@ -83,7 +83,7 @@ def _install_consume(pb, seconds: float, state: dict):
             await asyncio.sleep(seconds)
         state["finished"] = True
 
-    pb._consume_edtalk_entry = _fake_consume
+    pb._consume_realface_entry = _fake_consume
 
 
 def test_due_hard_cut_cancels_pending_borrow():

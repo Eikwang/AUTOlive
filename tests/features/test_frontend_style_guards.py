@@ -37,11 +37,11 @@ TAILWORLD_PALETTE_PREFIXES = (
 
 # F-1b 白名单：有意跨 tab 共享的绑定键（新增共享须在此登记理由）
 SHARED_BINDING_WHITELIST = {
-    # EDTalk 配置跨页共享：visual_body 为主配置页，llm/train_streamer 引用同值
-    # （edtalk 整合既有形态；收敛候选——收敛后从白名单移除）
-    ("edtalk_realtime", "interpreter_path"),
-    ("edtalk_realtime", "port"),
-    ("edtalk_realtime", "enable"),
+    # RealFace 配置跨页共享：visual_body 为主配置页，llm/train_streamer 引用同值
+    # （realface 整合既有形态；收敛候选——收敛后从白名单移除）
+    ("realface_realtime", "interpreter_path"),
+    ("realface_realtime", "port"),
+    ("realface_realtime", "enable"),
 }
 
 

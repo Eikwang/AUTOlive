@@ -4,7 +4,7 @@
 
 24h 直播自动播报系统（PowerShell7 + Python runtime312）的消息处理流水线有 4 个反复复发病症，历经多轮修复仍未解决。前序轮次已完成静态修复 H1/H2/H3/H4/H6/H7 并通过单测，但**缺乏运行时证据**确认修复在生产配置下生效。
 
-用户于 2026-11-30 重启系统（PID 24356，13:41:56 启动），生成 `log/log-2026-11-30.txt`（413KB，2004 行，13:42:50–14:11:06，约 28 分钟）和服务端日志 `log/edtalk_realtime.log`（37 万行）。本 spec 基于这批运行时证据，**逐项判定四病症是否闭合，定位未闭合病症的根因，并给出根修方案**。
+用户于 2026-11-30 重启系统（PID 24356，13:41:56 启动），生成 `log/log-2026-11-30.txt`（413KB，2004 行，13:42:50–14:11:06，约 28 分钟）和服务端日志 `log/realface_realtime.log`（37 万行）。本 spec 基于这批运行时证据，**逐项判定四病症是否闭合，定位未闭合病症的根因，并给出根修方案**。
 
 目标：让系统恢复正确，四病症全部消失，且修复有运行时证据支撑（不再"打地鼠"）。
 
@@ -12,7 +12,7 @@
 
 ### 修复加载确认
 - `[log] 文件日志 sink 已挂载` 1 次、`[debug-point flight]` 133 次、`trunc_risk` 133 次——全部插桩生效。
-- 客户端 H3 修复（`pending_early` 默认关）确认生效：`[edtalk-wait]` 判定分布 = 130 次 seg_done、**5 次轮询超时放行**、**0 次 pending_early**。
+- 客户端 H3 修复（`pending_early` 默认关）确认生效：`[realface-wait]` 判定分布 = 130 次 seg_done、**5 次轮询超时放行**、**0 次 pending_early**。
 
 ### 四病症判定
 
@@ -55,7 +55,7 @@
 ### 阶段 1：插桩采证（必须先做，TRAE-debugger 铁律）
 **无运行时证据不改业务逻辑。** 在服务端 flush 执行点加诊断日志，精确确认 dropped>0 时 displayed/total/produced/buffer 的真实值。
 
-**变更文件**：`edtalk/realtime_serve/render_loop.py`
+**变更文件**：`realface/realtime_serve/render_loop.py`
 **变更位置**：`_do_frame_flush`（L1513-1533），在 `dropped = self.frame_buffer.flush_for_new_audio()`（L1523）之后、`if dropped:` 日志（L1527）处，扩展诊断字段。
 
 **诊断内容**（仅 dropped>0 时打印，避免日志洪水）：
@@ -74,7 +74,7 @@
 - **若根因 2（leftover 偏小）**：在 `_activate_segment` L825 读取 `_disp` 时，持 output_streamer 的锁快照，或改用"段激活时 buffer 内剩余 seg 帧数"作为 leftover 真值。
 - **若根因 3（快照不同步）**：service.py `get_status` 中对 total/produced/displayed 加同一把锁快照，或客户端 seg_done 判定增加 `buffer_depth <= tail_frames` 兜底条件（等 buffer 消费到只剩 tail 再放行）。
 
-**客户端兜底（低风险，可与服务端诊断并行，不阻塞）**：在 `_wait_flight_complete`（edtalk_client.py L284-359）的 seg_done 判定（L330-332）通过后，**增加一个 buffer 排空确认**：继续轮询直到 `buffer_depth <= tail_frames`（约 8）或再等一个 tail 周期（0.3s），确保 frame_buffer 里的上段有效语音帧被消费完再推下段。这是客户端侧的"宁可延迟不截断"兜底，不触碰服务端敏感时钟，风险最低。
+**客户端兜底（低风险，可与服务端诊断并行，不阻塞）**：在 `_wait_flight_complete`（realface_client.py L284-359）的 seg_done 判定（L330-332）通过后，**增加一个 buffer 排空确认**：继续轮询直到 `buffer_depth <= tail_frames`（约 8）或再等一个 tail 周期（0.3s），确保 frame_buffer 里的上段有效语音帧被消费完再推下段。这是客户端侧的"宁可延迟不截断"兜底，不触碰服务端敏感时钟，风险最低。
 
 ### 病症③验证（并行，无需改代码）
 提取全日志 trends 段的 `gap_to_prev_s`，对 60s+ 的大间距，回溯期间消费的内容（是否在消费念白/答复/唱歌）。若为合理让位则病症③闭合；若为 stall（队列空转）则需排查 H2 计数泄漏是否仍有残留。
@@ -84,7 +84,7 @@
 2. 服务端 `Flushed N unplayed speech frames` 次数降为 0（tail 静音 flush 不计 dropped，应消失）。
 3. 病症③：trends 段无 60s+ stall 间隔（让位除外）。
 4. 病症①④：回归确认无穿插（已有扫描，复测确认）。
-5. 现有单测零回归：`test_post_song_ordering_integration.py` 7/7、`test_copy_yield_no_stall.py` 5/5、`test_read_reply_gate.py` 23/23、`test_edtalk_wait_flight.py` 13/13。
+5. 现有单测零回归：`test_post_song_ordering_integration.py` 7/7、`test_copy_yield_no_stall.py` 5/5、`test_read_reply_gate.py` 23/23、`test_realface_wait_flight.py` 13/13。
 
 ## 需要用户批准的决策点
 1. **是否同意先做阶段 1 诊断（重启服务端加日志跑 5-10 分钟）再修服务端**——这会多一轮重启，但能避免盲改服务端敏感时钟导致的回归（服务端音视频同步是反复修过的高危区）。

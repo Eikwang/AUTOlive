@@ -1,4 +1,4 @@
-# EDTalk 实时数字人服务器架构梳理（B1 交付，2026-10-27 画面输出批次）
+# RealFace 实时数字人服务器架构梳理（B1 交付，2026-10-27 画面输出批次）
 
 > 产出依据：Phase 0 磁盘实证 + 源码逐行核验（autoplan main-20261027-120103）。
 > 本文档为批次 R-ceo8 的持久化交付——批次结束后作为数字人链路的权威速查。
@@ -56,9 +56,9 @@ orifra——pristine 纪律 render_loop.py:757-763/825-829）。
   受理点接线）。
 - legacy 语义：旧谓词 audio_mode==none/file 音轨维持至重存（零静默行为变化）；
   min_retrigger_s/min_sequence_hold_s 已退役（R-ceo5/uc2a，读取兼容+告警）。
-- 素材元数据 sidecar（data/edtalk_materials_meta.json，R-eng2）：type/lip_flag/
+- 素材元数据 sidecar（data/realface_materials_meta.json，R-eng2）：type/lip_flag/
   duration_s/fps/background/head_position/head_scale/composite/closeup/preview/conflict；
-  红线=不写 edtalk/ 四件套数据格式。X3 迁移定型：规则步骤引用先行（跨类冲突标记）、
+  红线=不写 realface/ 四件套数据格式。X3 迁移定型：规则步骤引用先行（跨类冲突标记）、
   未引用默认主线、存量特写回溯标记。
 
 ## 四、F3 调查报告：step_timeout_s「步骤超时上限」
@@ -77,7 +77,7 @@ segment_end 等待悬挂卡死序列。双路径（choreographer.py）：
 
 ## 五、残留风险与观察项
 
-- 合成层 A 方案实施时：edtalk/ realtime_serve 首次分叉（18 文件现与上游 md5 全同）
+- 合成层 A 方案实施时：realface/ realtime_serve 首次分叉（18 文件现与上游 md5 全同）
   ——补丁台账随首分叉建立（R-eng11）。
 - 混合分辨率素材共存（E4）：统一画布政策落地前，避免同会话混用不同分辨率素材
   （逐段摄像头重建抖动）。

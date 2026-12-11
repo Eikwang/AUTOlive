@@ -5,9 +5,9 @@ d19 让位编排改 barge-in 打断即弃，钩子路由测试保留）。
 - d4：动态文案源直连接线——facade on_dynamic_text（task_scheduler 格式化路径
   +keyword_hub copywriting 源）；dynamic_text 规则经内容整段匹配
 - d3/e5：song 切片跳过飞行等待（人声起即停答谢=push 即 flush 替换）+替换
-  分桶（edtalk_answer_replaced；e5 口径=替换生效时刻为 push 受理时刻）
+  分桶（realface_answer_replaced；e5 口径=替换生效时刻为 push 受理时刻）
 - d16：队列插序——答谢(20)条目位次<下一段 song 切片（权重排序自然插队）
-- d19（2026-11-15 改写）：EDTalk 路径 barge-in 打断即弃钩子路由（钩子受理
+- d19（2026-11-15 改写）：RealFace 路径 barge-in 打断即弃钩子路由（钩子受理
   终止让位链；非本路径回落 builtin d12 b 让位）
 """
 import asyncio
@@ -125,8 +125,8 @@ def test_keyword_event_path_unchanged():
 def test_d3_push_full_wait_flight_param():
     """push_full wait_flight 参数存在（song 切片传 False=跳过飞行等待）。"""
     import inspect
-    from utils.edtalk_realtime.edtalk_client import EDTalkClient
-    sig = inspect.signature(EDTalkClient.push_full)
+    from utils.realface_realtime.realface_client import RealFaceClient
+    sig = inspect.signature(RealFaceClient.push_full)
     assert "wait_flight" in sig.parameters
     assert sig.parameters["wait_flight"].default is True
 
@@ -142,12 +142,12 @@ def test_d3_song_slice_skips_flight_playback_manager():
 
 
 def test_d3_replacement_bucket_wiring():
-    """d3/e5：替换分桶接线（song push 且上一条目非 song → edtalk_answer_replaced）。"""
+    """d3/e5：替换分桶接线（song push 且上一条目非 song → realface_answer_replaced）。"""
     import inspect
     src = inspect.getsource(__import__("utils.audio.playback_manager",
                                        fromlist=["only_play_audio"]))
-    assert "edtalk_answer_replaced" in src
-    assert "_edtalk_prev_type" in src
+    assert "realface_answer_replaced" in src
+    assert "_realface_prev_type" in src
 
 
 # ------------------------------------------------- d16 队列插序
@@ -211,13 +211,13 @@ def test_d16_answer_lands_before_next_song_slice():
 
 # ------------------------------------------------- d19 让位裁决（2026-11-16 段间让位批次改写）
 
-def test_d19_priority_yield_edtalk_same_channel_gate():
-    """让位裁决（原 barge-in 钩子路由测试随打断即弃退役改写）：EDTalk 路由
-    的插播者不触发 builtin 让位（同声道前提）；非 EDTalk 路由（同声道）→
-    d12 b 让位（权重门生效）。EDTalk 路径插播由队列权重排序段间完成，
+def test_d19_priority_yield_realface_same_channel_gate():
+    """让位裁决（原 barge-in 钩子路由测试随打断即弃退役改写）：RealFace 路由
+    的插播者不触发 builtin 让位（同声道前提）；非 RealFace 路由（同声道）→
+    d12 b 让位（权重门生效）。RealFace 路径插播由队列权重排序段间完成，
     不再打断在播条目。"""
     from tests.test_choreo_t6_yield import _QueueFixture as _T6Queue, _YieldPlayer
-    # d12 原始场景（EDTalk 未激活=同声道）：comment(20) > song(10) → 让位
+    # d12 原始场景（RealFace 未激活=同声道）：comment(20) > song(10) → 让位
     q = _T6Queue({"comment": 20, "reread_top_priority": 500},
                  _YieldPlayer(playing_weight=10))
     q._maybe_priority_yield_for({"type": "comment", "voice_path": "x.mp3"})

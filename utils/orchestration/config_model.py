@@ -3,7 +3,7 @@
 动作编排配置模型（/autoplan 2026-10-21 批次 T4）
 
 choreography 节的解析 + 结构校验（装载期 fail-fast，逐规则拒绝）+ 第二段
-段名存在性校验（EDTalk 就绪后，失败规则 disabled + 资产清单缺口报告）。
+段名存在性校验（RealFace 就绪后，失败规则 disabled + 资产清单缺口报告）。
 
 权威结构（CEO 审查 R2 C2-1 修正后 = 扁平）见 config.example.json choreography 节。
 校验规则表（义务 CL-5/WP-8）：必填字段 / trigger_type 值域 / switch_at 值域 /
@@ -177,7 +177,7 @@ def _parse_step(rule_id: str, name: str, raw, rejections: list,
     if audio_mode == "none" and (duration_s is None or duration_s <= 0):
         if pred_version == "new":
             # R-ceo7：new 规则时长=素材时长（apply 二段从 sidecar 解析后回填），
-            # FB-2 守卫由「素材时长>0」接替（apply 二段+on_edtalk_ready 双链 R-eng6③）
+            # FB-2 守卫由「素材时长>0」接替（apply 二段+on_realface_ready 双链 R-eng6③）
             pass
         else:
             # FB-2：无 audio 步骤必须 duration_s>0（拦截单槽 pending 静默跳段）
@@ -432,7 +432,7 @@ def load_choreography_config(config) -> ChoreographyConfig:
 
 
 def validate_rule_segments(rules: list, available_segments: set) -> dict:
-    """第二段校验（EDTalk 就绪后）：段名存在性 + 资产清单缺口报告（义务 F2）。
+    """第二段校验（RealFace 就绪后）：段名存在性 + 资产清单缺口报告（义务 F2）。
 
     Returns:
         {"enabled_rules": [rule_id...], "disabled_rules": [(rule_id, [缺失段名...])...],
@@ -454,7 +454,7 @@ def validate_rule_segments(rules: list, available_segments: set) -> dict:
             missing_all.update(missing)
             logger.error(
                 f"编排规则 [{rule.rule_id}] 段名校验失败已禁用：problem=引用的素材段不存在；"
-                f"cause=缺失 {missing}（可用段见 EDTalk /status available_segments）；"
+                f"cause=缺失 {missing}（可用段见 RealFace /status available_segments）；"
                 f"fix=制作对应素材段或修正规则段名（资产清单缺口，义务 F2）"
             )
         else:

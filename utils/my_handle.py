@@ -144,14 +144,14 @@ class My_handle(metaclass=SingletonMeta):
             self.comment_handler.preheat_badwords()
 
             # 动作编排器（/autoplan 2026-10-21 批次 T1）：全部依赖就绪后装配
-            # （config/event_handler/audio.edtalk_client 均已在位）。enable=false
-            # 或 EDTalk 客户端缺失时 worker 不启动，订阅点短路直通——
+            # （config/event_handler/audio.realface_client 均已在位）。enable=false
+            # 或 RealFace 客户端缺失时 worker 不启动，订阅点短路直通——
             # 关闭=全链零行为变化（义务"总开关"）。
             try:
                 from utils.orchestration import ActionChoreographer, register_choreographer
                 self.choreographer = ActionChoreographer(
                     config=My_handle.config,
-                    edtalk_client=getattr(My_handle.audio, "edtalk_client", None),
+                    realface_client=getattr(My_handle.audio, "realface_client", None),
                     audio_enqueue=self.audio_synthesis_handle,
                     thanks_generate=self.event_handler._thanks_generate,
                     # O8：打断撤旧音轨——cancel_choreo_audio 定义于 QueueMixin

@@ -11,7 +11,7 @@
   2.0s timeout（Windows 防火墙对环回 SYN 静默丢弃 → connect 重试至超时，
   而非快速拒绝）；`list_materials` 全链 2.05s/2.03s（冷/热）；delete 含
   GB 级 rmtree。
-- 原 `GET /edtalk_materials` 等 async def handler 在事件循环上同步执行
+- 原 `GET /realface_materials` 等 async def handler 在事件循环上同步执行
   上述阻塞体——动作编排页 0.1s(进入 once)+8s(轮询) 驱动该端点，每轮冻结
   循环 ≥2s 击穿 ping_timeout → WS 判死 → 浏览器重连整页重载。
 
@@ -38,7 +38,7 @@ from fastapi import FastAPI
 
 from utils import cover_endpoints
 from utils.cover_endpoints import CoverDeleteResult
-from utils.edtalk_realtime import materials
+from utils.realface_realtime import materials
 
 MAIN_PY = Path(__file__).resolve().parents[2] / "frontend" / "main.py"
 
@@ -53,7 +53,7 @@ def _material_endpoints() -> dict:
     materials.register_material_routes(app, {})
     return {getattr(r, "path", ""): getattr(r, "endpoint", None)
             for r in app.routes
-            if str(getattr(r, "path", "")).startswith("/edtalk_materials")}
+            if str(getattr(r, "path", "")).startswith("/realface_materials")}
 
 
 def _cover_endpoints() -> dict:
@@ -65,7 +65,7 @@ def _cover_endpoints() -> dict:
 
 
 # ======================================================================
-# 1) off-loop 断言：/edtalk_materials 五 handler + /cover delete/enqueue
+# 1) off-loop 断言：/realface_materials 五 handler + /cover delete/enqueue
 # ======================================================================
 
 def _assert_off_loop(ep, monkeypatch, module, attr, stub_ret, **kwargs):
@@ -93,14 +93,14 @@ def _assert_off_loop(ep, monkeypatch, module, attr, stub_ret, **kwargs):
 
 def test_materials_list_off_loop(monkeypatch):
     eps = _material_endpoints()
-    _assert_off_loop(eps["/edtalk_materials"], monkeypatch,
+    _assert_off_loop(eps["/realface_materials"], monkeypatch,
                      materials, "list_materials", {"items": []})
 
 
 def test_materials_publish_off_loop(monkeypatch):
     eps = _material_endpoints()
     r = _assert_off_loop(
-        eps["/edtalk_materials/publish"], monkeypatch,
+        eps["/realface_materials/publish"], monkeypatch,
         materials, "publish_material", {},
         payload={"video_path": "x.mp4", "segment": "seg"})
     assert r == {"accepted": True, "task": {}}
@@ -109,7 +109,7 @@ def test_materials_publish_off_loop(monkeypatch):
 def test_materials_set_meta_off_loop(monkeypatch):
     eps = _material_endpoints()
     _assert_off_loop(
-        eps["/edtalk_materials/set_meta"], monkeypatch,
+        eps["/realface_materials/set_meta"], monkeypatch,
         materials, "set_material_meta", {},
         payload={"segment": "seg", "type": "main"})
 
@@ -117,7 +117,7 @@ def test_materials_set_meta_off_loop(monkeypatch):
 def test_materials_reprocess_off_loop(monkeypatch):
     eps = _material_endpoints()
     _assert_off_loop(
-        eps["/edtalk_materials/reprocess"], monkeypatch,
+        eps["/realface_materials/reprocess"], monkeypatch,
         materials, "_reprocess_material", {},
         payload={"segment": "seg", "lip_flag": True})
 
@@ -125,7 +125,7 @@ def test_materials_reprocess_off_loop(monkeypatch):
 def test_materials_delete_off_loop(monkeypatch):
     eps = _material_endpoints()
     r = _assert_off_loop(
-        eps["/edtalk_materials/delete"], monkeypatch,
+        eps["/realface_materials/delete"], monkeypatch,
         materials, "delete_material", {"ok": True},
         payload={"segment": "seg"})
     assert r == {"ok": True}
@@ -176,7 +176,7 @@ def test_event_loop_stays_responsive_during_materials_list(monkeypatch):
 
         hb = asyncio.create_task(_heartbeat())
         t0 = time.monotonic()
-        result = await eps["/edtalk_materials"]()
+        result = await eps["/realface_materials"]()
         took = time.monotonic() - t0
         await hb
         return result, took, gaps

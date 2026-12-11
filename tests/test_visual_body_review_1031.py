@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from utils.edtalk_realtime.helpers import install_unity_capture
+from utils.realface_realtime.helpers import install_unity_capture
 
 _FRONTEND_TAB = Path(__file__).resolve().parent.parent / "frontend" / "ui" / "tabs" / "visual_body.py"
 _FRONTEND_MAIN = Path(__file__).resolve().parent.parent / "frontend" / "main.py"
@@ -44,7 +44,7 @@ def test_install_accepts_chinese_name_then_fails_on_missing_dll(tmp_path):
 def test_install_builds_regsvr32_arglist(tmp_path, monkeypatch):
     """安装=参数列表传值（powershell 列表 args，无 shell 拼接），命令串含
     regsvr32 / 静默 / 名称注入三要素。"""
-    dll = tmp_path / "edtalk" / "UnityCapture-master" / "Install" / "UnityCaptureFilter64.dll"
+    dll = tmp_path / "realface" / "UnityCapture-master" / "Install" / "UnityCaptureFilter64.dll"
     dll.parent.parent.mkdir(parents=True)
     dll.parent.mkdir(parents=True)
     dll.write_bytes(b"MZ")
@@ -73,7 +73,7 @@ def test_install_builds_regsvr32_arglist(tmp_path, monkeypatch):
 
 def test_install_raises_on_nonzero_regsvr32(tmp_path, monkeypatch):
     """regsvr32 非零（含用户拒绝 UAC）→ RuntimeError 带问题规格文案。"""
-    dll = tmp_path / "edtalk" / "UnityCapture-master" / "Install" / "UnityCaptureFilter64.dll"
+    dll = tmp_path / "realface" / "UnityCapture-master" / "Install" / "UnityCaptureFilter64.dll"
     dll.parent.parent.mkdir(parents=True)
     dll.parent.mkdir(parents=True)
     dll.write_bytes(b"MZ")
@@ -128,7 +128,7 @@ def test_frontend_safe_int_parsing():
 # ================= F2/F3/F4 启动链源码守卫 =================
 
 def test_startup_chain_camera_detect_and_install():
-    """F2 守卫：_start_edtalk_realtime 启动前检测摄像头，未安装自动执行安装
+    """F2 守卫：_start_realface_realtime 启动前检测摄像头，未安装自动执行安装
     （默认名与前端一致）。"""
     src = _FRONTEND_MAIN.read_text(encoding="utf-8")
     assert "cam_ok, cam_name = query_unity_capture()" in src
@@ -150,6 +150,6 @@ def test_startup_chain_character_dir_retired_key_registered():
     tuber 角色库（2026-11-10 架构改造：键值=当前启用角色，服务加载
     tuber/{角色} 数据包）。"""
     src = _FRONTEND_MAIN.read_text(encoding="utf-8")
-    assert '(("edtalk_realtime", "character_dir")' in src
+    assert '(("realface_realtime", "character_dir")' in src
     # 2026-11-22 阶段 A3：角色库路径委托注册中心（models/tuber/{角色}）
     assert '"--character-dir", str(resource_paths.tuber_root(' in src

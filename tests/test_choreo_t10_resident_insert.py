@@ -78,7 +78,7 @@ def _hit(eng, t, match=""):
 
 
 def _accept_current(eng):
-    """接受当前步切换（生产=EDTalk 回填；deadline 在接受点建立）。"""
+    """接受当前步切换（生产=RealFace 回填；deadline 在接受点建立）。"""
     step = eng.seq["steps"][eng.seq["idx"]]
     return eng.on_switch_result(step["step_id"], True, NOW[0])
 

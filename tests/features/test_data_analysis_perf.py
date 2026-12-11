@@ -65,7 +65,7 @@ class TestFrontendTabAsyncLoading:
     def test_options_inplace_update(self):
         """图表更新为 options 原地更新（禁 remove(0)+重建+move 抖动模式）。
 
-        2026-10-24 实测：EDTalk runtime312 的 NiceGUI EChart.options 为只读
+        2026-10-24 实测：RealFace runtime312 的 NiceGUI EChart.options 为只读
         property（整体赋值抛 no setter）——必须 _set_option（clear+update
         底层 dict 后 update() 推送）。
         """

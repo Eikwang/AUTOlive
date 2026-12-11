@@ -4,7 +4,7 @@
 ├── rvc/          RVC 变声模型
 ├── asr/          SenseVoice + VAD（原 models/iic）
 ├── uvr5/         MDXNet 等人声分离模型（原 models/mdxnet）
-├── edtalk/       EDTalk 底模权重（原 edtalk/ckpts；edtalk/ckpts 为 junction 回指）
+├── realface/       RealFace 底模权重（原 realface/ckpts；realface/ckpts 为 junction 回指）
 └── tuber/        数字人角色包（原根级 tuber/，按角色分子目录）
 
 config.json `paths` 节同名键（非空）可覆盖以上默认位置。

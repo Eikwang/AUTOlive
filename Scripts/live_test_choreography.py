@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-动作编排实测驱动（真实 EDTalk 服务 + 真实切段，/autoplan 20261021 批次验收）
+动作编排实测驱动（真实 RealFace 服务 + 真实切段，/autoplan 20261021 批次验收）
 
-前置：EDTalk realtime_serve 已运行（GET /status 可用），OBS 捕获 UnityCapture 虚拟摄像头。
-驱动方式：构造真实 ActionChoreographer（真实 EDTalkClient HTTP 切段），按场景触发
+前置：RealFace realtime_serve 已运行（GET /status 可用），OBS 捕获 UnityCapture 虚拟摄像头。
+驱动方式：构造真实 ActionChoreographer（真实 RealFaceClient HTTP 切段），按场景触发
 on_gift/on_keyword/on_song——与 handler 订阅点同构入口；none 步以 duration 完成真实链路。
 
 用法（仓库根，用项目内环境解释器）：
@@ -20,15 +20,15 @@ import time
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 sys.path.insert(0, ".")
 
-from utils.edtalk_realtime.edtalk_client import EDTalkClient
+from utils.realface_realtime.realface_client import RealFaceClient
 from utils.orchestration.choreographer import ActionChoreographer
 
 # ---------- 配置（真实服务参数取自 config.json，规则用 immediate 保证可见性） ----------
 
 APP_CFG = json.load(open("config.json", encoding="utf-8"))
-ERT = APP_CFG.get("edtalk_realtime", {})
+ERT = APP_CFG.get("realface_realtime", {})
 
-CLIENT = EDTalkClient(ERT)
+CLIENT = RealFaceClient(ERT)
 
 
 class DottedConfig:
@@ -128,7 +128,7 @@ def transitions_after(t0):
 def main():
     global T0
     threading.Thread(target=monitor, daemon=True).start()
-    print("=== 动作编排实测（真实 EDTalk 切段）===")
+    print("=== 动作编排实测（真实 RealFace 切段）===")
     print(f"规则：A(小心心):55→44→55 | B(玫瑰):44→55→44 | kw(跳舞):55→44→55 | song:44→55→44")
     print(f"hold=5s 节流=2s 步长 3/5/3s（immediate 硬切）\n")
 
@@ -236,7 +236,7 @@ def main():
 if __name__ == "__main__":
     ch = ActionChoreographer(CFG, CLIENT, audio_enqueue=lambda m: None,
                              thanks_generate=lambda *a, **k: None)
-    print("编排器已构造（enable=True，真实 EDTalk 客户端）")
+    print("编排器已构造（enable=True，真实 RealFace 客户端）")
     # 等就绪探测完成
     for _ in range(20):
         if ch.engine.get_state()["ready"]:

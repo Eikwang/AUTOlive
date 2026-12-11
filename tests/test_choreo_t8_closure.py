@@ -8,7 +8,7 @@
 - d6 矩阵格：(a) 999×普通序列=999 抢占（权重门）；(c) 挂起×song 播完=切回
   （单槽语义：最新挂起覆盖——深层嵌套挂起栈不做，d22 看门狗兜底）
 - F-F：N 条答谢竞争一间奏窗（队列序=权重；切片 no-wait push 截断尾条=d3 机制）
-- X1/e7：间奏插播桶（song_interlude_insert/backlog+edtalk_answer_replaced）
+- X1/e7：间奏插播桶（song_interlude_insert/backlog+realface_answer_replaced）
 - X4：lip_mode 切换观测桶（record_lip_switch）
 """
 import threading
@@ -176,7 +176,7 @@ def test_n2_no_rule_no_choreo_behavior():
 
 def test_ff_n_answers_compete_queue_order():
     """F-F：N 条答谢竞争一间奏窗——队列序=权重（同权 FIFO），切片 no-wait push
-    截断尾条（d3 机制承接：edtalk_answer_replaced）。"""
+    截断尾条（d3 机制承接：realface_answer_replaced）。"""
     from utils.audio.queue_manager import QueueMixin
 
     class _Cfg:
@@ -216,7 +216,7 @@ def test_ff_n_answers_compete_queue_order():
     paths = [e["voice_path"] for e in q.voice_tmp_path_queue]
     assert paths == ["ans1.mp3", "ans2.mp3", "seg1.mp3"]
     # 串行消费：ans1 播于窗内；ans2 越界→切片 no-wait push 截断（d3 替换；
-    # 机制由 T7 wait_flight=False+edtalk_answer_replaced 承接——此处固化
+    # 机制由 T7 wait_flight=False+realface_answer_replaced 承接——此处固化
     # 队列序不变量）
 
 
@@ -229,7 +229,7 @@ def test_x1_interlude_buckets_wired():
     src = inspect.getsource(playback_manager)
     assert "song_interlude_insert" in src
     assert "song_interlude_backlog" in src
-    assert "edtalk_answer_replaced" in src
+    assert "realface_answer_replaced" in src
 
 
 def test_x4_lip_switch_bucket_wired():

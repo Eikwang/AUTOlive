@@ -334,12 +334,12 @@ def test_wrapping_only_read_comments_with_pending_waits():
 
 # ------------------------------------------------- H7：前奏借位旁路簿记贯通
 # （2026-11-30 病症④残留孔根修）
-# 前奏借位 _intro_borrow_consume 是旁路消费循环，此前只调 _consume_edtalk_entry，
+# 前奏借位 _intro_borrow_consume 是旁路消费循环，此前只调 _consume_realface_entry，
 # 绕过主循环的 reply_gate_track_popped → 借位消费的 read_comment 不登记 pending，
 # 配对门漏保护。修复后借位消费必须与主循环一致地登记/解除 pending。
 
 class _BorrowFixture(QueueMixin):
-    """驱动 _intro_borrow_consume 的最小宿主：stub 掉 EDTalk push 与伴奏闪避。"""
+    """驱动 _intro_borrow_consume 的最小宿主：stub 掉 RealFace push 与伴奏闪避。"""
 
     def __init__(self):
         self.voice_tmp_path_queue = []
@@ -351,7 +351,7 @@ class _BorrowFixture(QueueMixin):
 
     _intro_borrow_consume = PlaybackMixin._intro_borrow_consume
 
-    async def _consume_edtalk_entry(self, data_json, voice_tmp_path):
+    async def _consume_realface_entry(self, data_json, voice_tmp_path):
         return  # stub：不发起 HTTP push
 
     def _backing_duck_hold(self):

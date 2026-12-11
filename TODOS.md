@@ -7,7 +7,7 @@
 
 ## Deferred Items from /autoplan (2026-12-08) — 数字人模型管理「无底模」误报与恢复批次（main-autoplan-20261208-165901，Eng 阶段挂账）
 
-1. **wy_runC 旧谱系权重长期处置**（P2, S）——外部 `D:\AI\EDTalk\ckpt_models\wy_runC`（035000.pt 614MB + log tfevents）：R2① 仅做评估择优；其长期归属（认领迁入/确认弃用删除）需用户裁决训练谱系后定案。依赖：R2 评估结论。
+1. **wy_runC 旧谱系权重长期处置**（P2, S）——外部 `D:\AI\RealFace\ckpt_models\wy_runC`（035000.pt 614MB + log tfevents）：R2① 仅做评估择优；其长期归属（认领迁入/确认弃用删除）需用户裁决训练谱系后定案。依赖：R2 评估结论。
 2. **管理页「重部署」常驻按钮**（P3, M）——CEO 阶段 defer：一次性恢复走 Scripts 脚本+R7 一键回填已覆盖主路径；全量「重部署」（含推理帧重建）待双角色实践验证需求后立项。依赖：本批实播验收。
 3. **_dir_size 列表页开销缓存**（P3, S）——Eng Section 4：管理页刷新每角色递归 walk 为既有成本，R6 审计仅 stat 级；角色数增长或刷新卡顿时加 mtime memo。依赖：实播观察。
 
@@ -57,13 +57,13 @@
 
 ## Deferred Items from /autoplan (2026-11-04) — 动作编排缺陷修复批次（main-20261104-211016，CEO/ENG 终门 rec 批准，T1-T6 已实施待验收）
 
-1. **启动默认轮播与就绪时序的观感交互**（P3, S；Native CEO F4）— 启动系统后编排器立即接管默认轮播（从片段池开播），用户观感"立刻切换第一个入场"；已确认属正常语义（RestoreDefault 下发，choreographer.py:107-113 用户裁决注释），tooltip 已澄清。**可选后续**：EDTalk 就绪延迟起播或渐入过渡——是否需要等实播反馈。依赖：无。
-2. **素材 meta sidecar 的 pytest 污染存量善后**（P3, S；T1 实证）— data/edtalk_materials_meta.json 曾被测试写入 291 条 `_migrated:<tmp路径>` 垃圾键；迁移标记已移 char_dir 本地 marker + 迁移重跑时自动剔除，**若历史文件未触发重跑，可手动删除该文件由下次迁移重建**。依赖：无。
+1. **启动默认轮播与就绪时序的观感交互**（P3, S；Native CEO F4）— 启动系统后编排器立即接管默认轮播（从片段池开播），用户观感"立刻切换第一个入场"；已确认属正常语义（RestoreDefault 下发，choreographer.py:107-113 用户裁决注释），tooltip 已澄清。**可选后续**：RealFace 就绪延迟起播或渐入过渡——是否需要等实播反馈。依赖：无。
+2. **素材 meta sidecar 的 pytest 污染存量善后**（P3, S；T1 实证）— data/realface_materials_meta.json 曾被测试写入 291 条 `_migrated:<tmp路径>` 垃圾键；迁移标记已移 char_dir 本地 marker + 迁移重跑时自动剔除，**若历史文件未触发重跑，可手动删除该文件由下次迁移重建**。依赖：无。
 
 ## Deferred Items from /autoplan (2026-11-03) — 一键翻唱整合运行机制治理批次（main-20261103-102228，CEO/ENG/DX 三阶段审查完毕待终门）
 
 1. **P2 机制本体缺陷两项**（P2, M；D-5/spec Q3）— ServiceRegistry.register 同名覆盖不 stop 旧实例子进程 + ManagedProcess 健康检查探 URL 不认进程（utils/service_orchestrator.py:380-382/:296-309）——影响所有 ManagedProcess 用户（gpt_sovits/rvc-vc 共用）。**触发条件：任一托管服务再现孤儿/双拉即升 P0**。依赖：无。
-2. **「GPU 服务按需治理」命名批次**（P2, L；native F1）— GPT-SoVITS/rvc-vc/EDTalk/AICoverGen 统一按需策略引擎（用才拉/完即退/闲置自退）——12 个月理想态「GPU 服务全部按需」的承接批次，防 Dream State 无归属。依赖：uc1 终门裁决结果；C6 量化数据（rvc-vc 常驻成本基线）为输入。**【2026-11-07 显存残留排查并入】**用户曾报"翻唱后残留 1.5G 显存"：实测排除翻唱（cover.log GPU 前/后快照零 python 进程）+ 用户全流程复查零残留——疑似当时 GSV 等常驻消费者在跑（设计内）或瞬时波动，**未定案**；用户裁决留待办，再现时按既有工具定位：`Scripts/gpu_memory_report.py`（PDH 双路，PID+进程名+MB）+ 停止后自动快照（stop_programs ⑤层）+ 翻唱前/后快照（[cover][GPU前/后]）——冷基线 485~651 MB 全为系统桌面进程，模块排除矩阵见脚本 docstring。
+2. **「GPU 服务按需治理」命名批次**（P2, L；native F1）— GPT-SoVITS/rvc-vc/RealFace/AICoverGen 统一按需策略引擎（用才拉/完即退/闲置自退）——12 个月理想态「GPU 服务全部按需」的承接批次，防 Dream State 无归属。依赖：uc1 终门裁决结果；C6 量化数据（rvc-vc 常驻成本基线）为输入。**【2026-11-07 显存残留排查并入】**用户曾报"翻唱后残留 1.5G 显存"：实测排除翻唱（cover.log GPU 前/后快照零 python 进程）+ 用户全流程复查零残留——疑似当时 GSV 等常驻消费者在跑（设计内）或瞬时波动，**未定案**；用户裁决留待办，再现时按既有工具定位：`Scripts/gpu_memory_report.py`（PDH 双路，PID+进程名+MB）+ 停止后自动快照（stop_programs ⑤层）+ 翻唱前/后快照（[cover][GPU前/后]）——冷基线 485~651 MB 全为系统桌面进程，模块排除矩阵见脚本 docstring。
 3. **跨进程双拉**（P3, S；ENG-4）— ServiceRegistry 进程内单例，主系统与 webui 注册表互不可见——webui starting 就绪窗内点「启动系统」仍会双拉（后绑定方端口冲突升级）。归入 GPU 治理批次。依赖：条目 2。
 4. **webui 事件循环阻塞源确诊可修项**（P2, ?；D-6）— 实施期 /investigate 确诊产出：S 级可修项已按 F2 规则入批顺手修；M 级以上落此（含 alive 复查 to_thread 记名，ENG-12——script mode 重入 __init__ 事件循环线程内同步 urlopen 至多阻塞 2s）。依赖：实施期确诊记录。
 5. **erro5.log 类实测日志卫生门禁**（P3, S；native F9）— tests/test_repo_hygiene 风格拦截实测日志快照入库。依赖：无。
@@ -78,7 +78,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 
 1. **UI 面板类批次渲染 smoke 守卫流程纪律**（P2, S）— 第三起"UI 建好、守卫绿、入库，但从未真正渲染过一次正确画面"案例（音频播放页 2026-11-06、数字人下级页 2026-11-11、队列观测面板 2026-11-30 引入→12-02 修复→**同日用户实测裁决无实际作用整批移除**——连根修后的正确实现也未通过用户价值验收：面板形态本身（人工盯只读列表）对用户排障无实际帮助）。流程纪律升级：凡 UI 面板/页面类批次，验收门必含一条渲染级 smoke 守卫 + **用户价值预检（这个面板解决用户哪个实际动作？上线前与用户对齐预期形态）**。依赖：无。
 2. **队列积压"可警化"**（P2, S）— 只读面板经用户裁决无实际作用（人工盯列表不解决排障）；积压依旧靠事故发现（S-3 阈值批次动机同源）。实施方向不变：队列积压阈值（复用 S-3 的 30/15s 口径）接入既有 alarm_notifier 六模块告警——"数据找人"而非"人找数据"，本条为队列观测问题的最终正解形态。依赖：无。
-3. **控制面 8082 端点契约清单**（P3, S）— /edtalk_status 等跨进程端点渐增，无注册表即无统一回归面/字段契约/鉴权全景（/queue_observation 随面板移除已退役，不再列入）。实施：一张端点契约清单（端点/字段/鉴权/消费方四列）。依赖：无，下次触碰 web_server.py 时顺带建单。
+3. **控制面 8082 端点契约清单**（P3, S）— /realface_status 等跨进程端点渐增，无注册表即无统一回归面/字段契约/鉴权全景（/queue_observation 随面板移除已退役，不再列入）。实施：一张端点契约清单（端点/字段/鉴权/消费方四列）。依赖：无，下次触碰 web_server.py 时顺带建单。
 
 ## Deferred Items from /autoplan (2026-11-02) — 一键翻唱三缺陷修复批次(main-20261102-104518,终门 rec 全推荐批准)
 
@@ -135,7 +135,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 ## Deferred Items from /autoplan (2026-10-23) — UI-16 批次（WebUI 功能调整与修复 16 项，终门 rec 批准实施）
 
 1. **~~F-1a 硬编码色值扫描 lint 守卫~~**（P2, S）— 【2026-10-24 已完成（提交 34fcf86c，已推）：tests/features/test_frontend_style_guards.py ——ast 精确提取样式串（跨行/tooltip 误报消除）+裸色值清零断言+Tailwind 调色类禁用；实测抓到 login.py:56 跨行裸色值并修复（var(--text-title)）。】原记录：本批 3 处暗色适配同病根（serial.py:83 bg-blue-100 硬编码 Tailwind 调色类）。
-2. **~~F-1b 配置参数唯一渲染断言守卫~~**（P2, S）— 【2026-10-24 已完成（提交 34fcf86c，已推）：同文件 TestF1bUniqueBindings——ast 提取 _auto_save 字面量 keys 跨 tab 重复检测+SHARED_BINDING_WHITELIST（edtalk_realtime 三键有意共享）+白名单腐化自检+历史三修复点防回退。摸底修正两误判（var 回退合法/button 默认值非键）。】原记录：本批三个同类 bug（字幕打印双开关/答谢双最低价/动态模板重复条目）=同一参数多处渲染。
+2. **~~F-1b 配置参数唯一渲染断言守卫~~**（P2, S）— 【2026-10-24 已完成（提交 34fcf86c，已推）：同文件 TestF1bUniqueBindings——ast 提取 _auto_save 字面量 keys 跨 tab 重复检测+SHARED_BINDING_WHITELIST（realface_realtime 三键有意共享）+白名单腐化自检+历史三修复点防回退。摸底修正两误判（var 回退合法/button 默认值非键）。】原记录：本批三个同类 bug（字幕打印双开关/答谢双最低价/动态模板重复条目）=同一参数多处渲染。
 3. **~~任务 12 丢数据风险根修欠账~~（已完成 2026-10-24，实施"组绑定+丢段可见面"根修）**— 缺陷机制实锤：play_audio.text_split_enable 切分的长回复 N 段逐条入队，与其它源竞争下队满丢弃（message_queue:213/音频规则 2 取代组首/规则 4 舍弃/未识别丢弃）——UI-16 R7 免责段按用户明令删除后该失效模式失去用户可见面。落地（Design 3.3 原文不可得，按 TODOS 根修方向的可见面分支实施）：①synthesis_manager 切分循环注入 split_group 组绑定（id=type+time_ns/seq/total）+入队前容量预检 warning（段数>余量即告警，fix 指引调大上限或关闭切分）②put_to_queue 组绑定透传音频条目 ③queue_manager 四丢弃/取代点统一 `_split_group_note` 组上下文附注+丢段 log info→warning（第几段/共几段，长回复缺句可定位）。"实际合成时长切分"候选（段长上限强制切分）暂不实施——split_sentences 短句合并已控段长下限，上限场景（无标点超长句）由 TTS 侧 text_split_method 兜底；若实播仍见单段过长再评估。守卫 2 项入 test_ui16_batch.py（TestTask12SplitGroupTrace）。
 
 ## Deferred Items from /autoplan (2026-10-23) — 点歌模式重构批次（R0-R13 义务块，用户预授权直接实施）
@@ -157,11 +157,11 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 2. **~~TODOS #9 失准台账修正~~**（P3, S）— 【2026-10-24 台账清洗闭环：本条即修正记录本身，措辞已按 spec N2 修正（tests/features 45 文件在库，git ls-files 核对）——修正动作完成，条目退役。】spec 第 2 轮 N2：#9 原文「.gitignore:286 使 42+ 测试文件不入库」已过时——实测 .gitignore:290 根锚定 `/test_*.py` 不匹配 tests/（:291 `!tests/` 反选），tests/features 86 文件在库。修正本条目措辞，防误导。依赖：无。
 3. **字幕差异化方向登记**（P3, M）— native 1.2+4.3+5.1 合并：字幕的 10x 价值=与弹幕/数字人/计费链路联动（弹幕问答上字幕、礼物计价信息上屏、数字人状态联动样式），而非继续追求孤立时序精度；平台自带 AI 字幕（抖音/B站直播伴侣）成熟后自建字幕差异化只剩联动能力。下次字幕相关规划先读此条。依赖：无。
 4. **builtin「无 speed 语义」假设失效条件 + :413 退役顺带项**【2026-10-23 已退役：builtin_play_center rate=speed×framerate 折算移除（恒 framerate）——A2 语义固化，防未来误透传致 keep_time 漂移；假设仍成立（playback_manager 条目重建硬编码 1 已核实）】（P3, S）— native 2.3+Eng A1：CaptionsManager keep_time 取文件时长依赖「builtin 条目 speed 恒 1」——失效条件=playback_manager 条目重建处（:152/:165 一带）speed 硬编码 1 被改为透传 synth_speed（届时 builtin_play_center.py:413 残留的采样率折算会生效，真实播放时长偏离文件时长 speed 倍）。下次触碰播放链路时：①确认该假设仍成立 ②顺带退役 :413 折算残留。依赖：播放链路触碰。
-5. **EDTalk「公共段后移=同步改善」推断收口**（P3, S）— native 2.4：对 pygame/外部模式公共段后移贴近开播成立；EDTalk 走数字人生成链路（音频→驱动→虚拟摄像头），改善幅度未证。随 R10-② 实测一并收口（见第 9 条）。依赖：第 9 条。
-6. **「实际播放者统一推送」替代方案评估**（P3, M）— native 4.1：本批 F3 已为 builtin 采用播放器回调推送（正确架构方向）；更内聚方案=谁实际开播谁推送+公共段仅兜底无回调能力的播放器（该方案下 F2 门控的 EDTalk 短路补丁不需要存在）。升级触发条件：下次触碰播放链路时重估（含 EDTalk 原生回调可用性）。依赖：播放链路触碰。
+5. **RealFace「公共段后移=同步改善」推断收口**（P3, S）— native 2.4：对 pygame/外部模式公共段后移贴近开播成立；RealFace 走数字人生成链路（音频→驱动→虚拟摄像头），改善幅度未证。随 R10-② 实测一并收口（见第 9 条）。依赖：第 9 条。
+6. **「实际播放者统一推送」替代方案评估**（P3, M）— native 4.1：本批 F3 已为 builtin 采用播放器回调推送（正确架构方向）；更内聚方案=谁实际开播谁推送+公共段仅兜底无回调能力的播放器（该方案下 F2 门控的 RealFace 短路补丁不需要存在）。升级触发条件：下次触碰播放链路时重估（含 RealFace 原生回调可用性）。依赖：播放链路触碰。
 7. **外部模式移除触发条件**（P3, S）— native 4.2：audio_player/audio_player_v2 外部模式保留（沿 2026-09-25 §7 兼容承诺），但与「不得回退外接 API」红线并存的混淆成本随时间累积。触发条件：下次触碰 captions_manager 时顺带评估移除（配合 sunset 判据，见 2026-09-25 节 #1）。依赖：captions_manager 触碰。
 8. **999 让位窗口绕过 E-4 暂停同步**【2026-10-23 核实已闭环：_wait_loop 让位分支已同置 pause_event+续播 clear（E-4 注记完整），台账描述过时】（P3, S）— Eng E1：builtin_play_center 让位分支（:258-266 一带）只 stop_stream 不置 pause_event——`get_status().paused=False`，CaptionsManager 的字幕挂起判定（E-4）在让位窗口失效，字幕继续走 keep_time 而音频已停，续播回退 1 秒后偏移=挂起时长。A7×E-4 批次交界缝隙。修复方向：让位分支同置 pause_event，或 get_status 增加 suspended 态并把字幕挂起判定纳入。依赖：A7 机制下次触碰。
-9. **R10-② EDTalk 字幕偏移实测【阻塞待测】**（P1, S）— 义务 R10-②（本批次完成定义项，M1 离线替代路径）：**阻塞原因**=实测需 EDTalk 实时推理服务在线（启动 EDTalk serve+虚拟摄像头链路），实施窗口内未满足。**复测条件**=EDTalk 模式开播任意一次直播/手动拉起推理服务后，运行 `python Scripts/smoke_builtin_captions.py --captions`（check_edtalk_offset 段）人工比对字幕 message 到达与 EDTalk 开口偏移，判据 <0.5s（冒烟脚本已锚定；自动化断言为既有 TODO 桩）。实测完成后据实更新 2026-09-25 节 #2「EDTalk 回调驱动字幕」条件触发状态，并收口第 5 条推断。依赖：EDTalk 实时推理服务可用。
+9. **R10-② RealFace 字幕偏移实测【阻塞待测】**（P1, S）— 义务 R10-②（本批次完成定义项，M1 离线替代路径）：**阻塞原因**=实测需 RealFace 实时推理服务在线（启动 RealFace serve+虚拟摄像头链路），实施窗口内未满足。**复测条件**=RealFace 模式开播任意一次直播/手动拉起推理服务后，运行 `python Scripts/smoke_builtin_captions.py --captions`（check_realface_offset 段）人工比对字幕 message 到达与 RealFace 开口偏移，判据 <0.5s（冒烟脚本已锚定；自动化断言为既有 TODO 桩）。实测完成后据实更新 2026-09-25 节 #2「RealFace 回调驱动字幕」条件触发状态，并收口第 5 条推断。依赖：RealFace 实时推理服务可用。
 
 ## Deferred Items from /autoplan (2026-10-22) — 系统流程审查批次（新版 flowchartTD 对齐，main-20261022-161815，终门 rec 全推荐批准）
 
@@ -229,14 +229,14 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 9. **~~D-15 首启"更新移除项"告知 UI~~（已完成 2026-10-24）**— frontend/main.py 落地 `_RETIRED_CONFIG_KEYS` 退役键面清单（metahuman_stream 节/game 节/audio_player.priority_mapping/filter.lang_filter 四键面）+`_notify_retired_config_keys`（首启 timer 2.5s 扫描存量命中→notify warning+log 一次性告知，标志 webui.retired_keys_notice_shown 防重复；notify 失败不设标志下轮再试）。迁移/清理职责仍归 _ensure_defaults 各迁移点（本项只做可见面）。守卫 2 项入 test_ui16_batch.py（TestD15RetiredKeysNotice）。
 10. **~~v2 backend=api 兜底数据链退役评估~~（已完成 2026-10-24，评估+实施）**— 评估结论：①兜底开关语义保留（inproc 异常逃逸口+回滚通道，my_tts inproc 异常文案已引用）②兜底数据链为死功能实锤——UI 参数卡（v2_api_0821/WebTTS 等）已随切片 3 退役且 config gpt_sovits 节（example+实盘）无任何旧 API 子节存量，backend=api 时 `data[data["type"]]` 必 KeyError 静默失败。随键迁移实施：my_tts.gpt_sovits_api 旧六分支（gradio_0322/api/api_0322/api_0706/v2_api_0821/webtts+file_to_data_url 死函数）退役为 v2 兜底单通道——请求体从 gpt_sovits.params 白名单（UI 唯一存活参数面）+data 运行时值装配（与 _gpt_sovits_inproc 同源，测试链 config 直读兜底）；synthesis_manager 弹幕链 data 构造同步清理死透传键。test_async_refactor gradio executor 断言随语义平移（run_in_executor 退役→to_thread）。守卫 3 项入 test_ui16_batch.py（TestV2FallbackSingleChannel）。
 
-## Deferred Items from /autoplan (2026-10-15) — EDTalk 全面整合（正式接入批次）
+## Deferred Items from /autoplan (2026-10-15) — RealFace 全面整合（正式接入批次）
 
 1. **片段编排能力**（P2, L）— 用户指示保留待办：realtime_serve 段播放调度增强（含 reaction_segment 弹幕→切段联动——配置键/UI/switch_segment 方法在但无回复分发点调用方，前端调查发现缺口）。依赖：本期推理模块托管+热切落地后评估。
 2. **训练断点续训增强**（P2, M）— 步骤级重跑（进度文件+start_stage）已兜底，本项为编排层状态记录增强（迭代级 checkpoint resume）。train_fine_tune/train_audio2mouth 原生支持 resume_ckpt，主要工作=编排层状态机。依赖：本期训练链路稳定。
 3. **多角色管理/训练队列**（P3, L）— 单角色全链路先落地；多角色需角色目录约定（名称派生表扩展）与训练排队 UI。依赖：第 2 条。
-4. **音频感知段边界切换**（P3, M）— 上游 EDTalk TODOS 既有项：播完当前音频再切段（替代按片段周期切）。依赖：上游音频播放优化。
+4. **音频感知段边界切换**（P3, M）— 上游 RealFace TODOS 既有项：播完当前音频再切段（替代按片段周期切）。依赖：上游音频播放优化。
 5. **EMBEDDING v0 缺口登记项**（P3, M）— 上游已登记：多角色 load_character/事件推送/参数持久化/gaze·repair off→on 懒初始化。依赖：上游演进。
-6. **解释器副本内 venv 方案评估**（P2, M）— F3 结构债带日期承诺（2026-Q1 前）：评估在 AUTOlive/edtalk 内建 venv 或首启引导创建，消除对 D:\AI\EDTalk\runtime312 的残余耦合。依赖：本期"唯一副本"纪律落地稳定后。
+6. **解释器副本内 venv 方案评估**（P2, M）— F3 结构债带日期承诺（2026-Q1 前）：评估在 AUTOlive/realface 内建 venv 或首启引导创建，消除对 D:\AI\RealFace\runtime312 的残余耦合。依赖：本期"唯一副本"纪律落地稳定后。
 7. **GPU 时间片方案**（P3, M）— F7 长期缓解：训练与直播的时间片调度（错峰自动化/资源预留），当前靠双向互斥+错峰引导。依赖：多角色队列。
 8. **训练四阶段接口化**（P3, M）— F2/F12 架构注记：preprocess→底模→评估→口型的可插拔接口，未来换口型引擎（MuseTalk/LatentSync 等快变量）时前端与编排复用。推理侧已有 EMBEDDING v0 契约，训练侧补齐等价边界。依赖：本期训练管线稳定运行一个版本。
 9. **虚拟摄像头选型分析**（P3, S）— F10：UnityCapture vs OBS Virtual Camera/pyvirtualcam/共享内存对比登记，以 F6 脆弱性（DirectShow 老滤镜+单读者）为重评触发条件。本期胜出理由=集成成本最低。
@@ -251,12 +251,12 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 1. **全面测试执行**（P1, M）— 整合浪潮（76 提交）后的系统级验证。**退出标准**：全链路冒烟通过（冷启动+弹幕监听+对话链+数字人+字幕）+ tests/features 29 文件入库裁决完成。测试入口清单见 [docs/开发记录/2026-10-12_整合阶段改动盘点.md](docs/开发记录/2026-10-12_整合阶段改动盘点.md)「全面测试准备清单」节。依赖：无（本批文档已就绪）。
 2. **CHANGELOG.md 创建**（P2, S）— 盘点报告是一次性快照，持续记录需机制。**触发时机：下个整合批次落地时**，以该批盘点报告为底稿建 Keep-a-Changelog 格式。
 3. **PNG 架构图**（P3, S）— README/拓扑文档的 ASCII 图已覆盖信息；渲染图需图形工具链。依赖：无。
-4. **各整合项目模块级独立文档**（P3, M）— 音频三项目/EDTalk/字幕播放器各建 docs/ 模块文档（弹幕已有 danmaku_module.md 范本）；盘点报告已承担浓缩角色。依赖：全面测试完成后按实测反馈写。
+4. **各整合项目模块级独立文档**（P3, M）— 音频三项目/RealFace/字幕播放器各建 docs/ 模块文档（弹幕已有 danmaku_module.md 范本）；盘点报告已承担浓缩角色。依赖：全面测试完成后按实测反馈写。
 5. **上游季度分诊巡检**（P3, S）— hard fork 独立演进后仍需季度 diff 分诊（Ikaros-521/AI-Vtuber 上游），决定取舍并记录漂移成本。依赖：无；随季度窗口执行。
 
-## Deferred Items from /autoplan (2026-09-24) — EDTalk 功能集成
+## Deferred Items from /autoplan (2026-09-24) — RealFace 功能集成
 
-1. **训练产物→推理服务自动接线**（P2, M）— CEO 阶段延期：训练主播产出 audio2lip ckpt 后自动替换实时推理角色权重。依赖：本期训练链路（train_streamer pipeline）落地并稳定。落地时注意 ckpt 格式（audio2lip 单独键 vs 完整格式，见 EDTalk 记忆「部署注意」）。
+1. **训练产物→推理服务自动接线**（P2, M）— CEO 阶段延期：训练主播产出 audio2lip ckpt 后自动替换实时推理角色权重。依赖：本期训练链路（train_streamer pipeline）落地并稳定。落地时注意 ckpt 格式（audio2lip 单独键 vs 完整格式，见 RealFace 记忆「部署注意」）。
 2. **多角色管理/训练队列**（P3, L）— CEO 阶段延期：单角色全链路先落地；多角色需角色目录约定与训练排队 UI。依赖：第 1 条。
 3. **训练断点续训**（P2, M）— CEO 阶段延期：长训练（底模微调+口型微调累计 ~15h）中断后从最近 checkpoint 恢复；当前为步骤级失败即停。train_fine_tune/train_audio2mouth 原生支持 resume_ckpt，主要工作是编排层的状态记录与 UI。
 
@@ -282,7 +282,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 
 1. **~~api_old.py 与 flask_socketio 处置**（P3, S）— 旧 API 入口是否保留/归档；flask_socketio 仅其使用（runtime312 未装）。全仓库依赖审计发现，非两 webui 入口所需。 【api_old.py/webui-bak.py 已随 2026-10-07 P3 退役批次删除（git 现状核对）——2026-10-24 台账清洗闭环】
 2. **users.pth 注入升级为整合正式议题**（P2, S）— runtime312 的 `Lib\site-packages\users.pth` 硬编码注入 6 个 GPT-SoVITS 路径进所有进程，存在模块遮蔽风险；启动脚本 sys.path 断言只是临时保险，应从源头移除或收编管理。
-3. **EDTalk 目录硬耦合的结构性解耦**（P3, M）— AUTOlive 启动命脉指向 `D:\AI\EDTalk\runtime312`，EDTalk 挪动/重装即断；环境复制/软链/搬迁方案待评估。启动预检已缓解。
+3. **RealFace 目录硬耦合的结构性解耦**（P3, M）— AUTOlive 启动命脉指向 `D:\AI\RealFace\runtime312`，RealFace 挪动/重装即断；环境复制/软链/搬迁方案待评估。启动预检已缓解。
 4. **~~UC-1 裁决联动**（P2, —）— 【已裁决 2026-09-22：B 带警告切换】1.bat 已照新模板改写并带警告头；webui-bak.py 的 nicegui 3.x 适配债保持挂起（与下方第 1 条 2026-09-02 项合并推进）。2 周退役线时复核是否升级为归档。UC-2 已裁决采纳导入守卫（zhipu.py/gemini.py 已落地），google-genai 迁移（选项②）未排期。 【webui-bak.py 已退役（2 周退役线完成，git 现状核对）；UC-2 导入守卫已落地——2026-10-24 台账清洗闭环】
 
 5. **utils/__init__.py 惰性化（PEP 562 `__getattr__`）**（P2, M）— 当前巨石顶层导入链（web_server→my_handle→gpt→zhipu/gemini）使可选 LLM 通道包成为所有入口的硬依赖，本次两类启动阻断皆源于此。守卫只是止血，惰性化才是根因修复；否则下一个可选通道包还会复现同类阻断。（Eng A1，2026-09-22）
@@ -291,7 +291,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 
 1. **gradio/pydantic 版本 API 差异适配**（P1, M）— 统一环境里 gradio 只能装一个版本、AUTOlive 需从 pydantic 1.x 适配 2.x。待统一环境落地后作为"后期适配"第一优先。阻塞：统一环境补装完成。
 2. **uv 化重建单一可复现环境**（P2, L）— 用 pyproject+lock 替代 conda+裸 pip 的 379+ 包混合环境（conda 导出 requirements 不可靠）。待统一环境稳定运行 1-2 个月后评估。
-3. **opencv 三变体收敛为 opencv-contrib-python**（P3, S）— 当前 opencv-python/-contrib/-headless 并存互覆盖；收敛需先冒烟 EDTalk 推理链。
+3. **opencv 三变体收敛为 opencv-contrib-python**（P3, S）— 当前 opencv-python/-contrib/-headless 并存互覆盖；收敛需先冒烟 RealFace 推理链。
 4. **开发/测试依赖与运行依赖分文件**（P3, M）— 统一环境稳定后整理。
 5. **start_all.bat 顶层编排一键启动**（P2, M）— 弹幕→中枢→TTS→数字人全链路一键拉起+健康检查；与 UC-1（编排优先还是环境优先）裁决联动。
 
@@ -319,7 +319,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 ## Deferred Items from /autoplan (2026-09-25) — audio_player/captions_printer 整合
 
 1. **外部播放器模式 sunset**（P3, S）— CEO F4：audio_player/audio_player_v2 外部模式在 builtin 稳定运行一个版本后从 UI 选项与 HTTP 客户端移除。移除判据：builtin 连续一个版本无 P1/P2 缺陷 + 用户确认不再使用外部服务。依赖：本期 builtin 落地并稳定。
-2. **EDTalk 回调驱动字幕**（P3, M）— CEO F3/R10 条件触发：仅当首日冒烟实测 EDTalk 模式字幕偏移明显（系统性超前 >500ms）时启动——让 EDTalk 端在开口时回调触发字幕显示，替代本地 dequeue 推送。依赖：EDTalk 契约是否提供音频开始播放回调端点。
+2. **RealFace 回调驱动字幕**（P3, M）— CEO F3/R10 条件触发：仅当首日冒烟实测 RealFace 模式字幕偏移明显（系统性超前 >500ms）时启动——让 RealFace 端在开口时回调触发字幕显示，替代本地 dequeue 推送。依赖：RealFace 契约是否提供音频开始播放回调端点。
 
 ## Deferred Items from /autoplan (2026-09-25) — 音频三项目整合
 
@@ -339,7 +339,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 
 1. **S7 多房间对话链扩展（2026-10-07 用户裁定语义变更：多房间全监听全互动已实现——活跃概念退役，本条收敛为多房间消息归账/答谢计费的精细化）**（P2, L）— Bridge 原生支持多房间监听（已落地：非活跃房间仅计数+行内明示"仅监听不互动"），但 my_handle 对话链为单直播间架构——多房间全量互动需产品级设计（消息路由/答谢计费/开播状态机多房间化）。rooms[].active 显式指定为正交扩展点。
 2. **S9 商用合规与隔离形态重评**（P1, M）— 商用签约前置：① 重新评估进程内隔离形态（引擎硬崩溃会带走数字人——回退方案 B：修复 serve 接线的托管子进程，见整合计划第 3 节 A/B/C 决策记录）；② 专用监听账号体系（严禁客户主账号）；③ web_console 无鉴权面复核。个人使用阶段不受阻。
-3. **~~edtalk_realtime 配置加载失败~~（已修复 2026-10-12）**——根因=通用配置页 visual_body select options 漏列合法运行态值 edtalk_realtime（EDTalk 整合设置）；common_config.py visual_body_options 已补该选项。
+3. **~~realface_realtime 配置加载失败~~（已修复 2026-10-12）**——根因=通用配置页 visual_body select options 漏列合法运行态值 realface_realtime（RealFace 整合设置）；common_config.py visual_body_options 已补该选项。
 4. **~~NiceGUI 3.16 "消息超过 WebSocket 大小限制"断联~~（已修复 2026-10-12）**——根因=nicegui/nicegui.py:52 硬编码 AsyncServer 无 buffer 配置通道（默认 1MB）；frontend/main.py 启动前猴补 socketio.AsyncServer 传 max_http_buffer_size=10MB（python-engineio snake_case 参数，实证 eio.max_http_buffer_size=10485760 生效）；NiceGUI 升级开放官方透传后移除补丁。
 
 ## Deferred Items from /autoplan (2026-10-11) — DanmakuListener v0.7.0 发送整合
@@ -350,19 +350,19 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 4. **DX 埋点（TTHW 自动度量）**（P3, S）— POLISH 裁决不强加；随 O2 原生发送层考虑。
 5. **契约层 room 维度扩展**（P3, M）— R39 去重的根治方案（上游契约变更）；O2 批量场景开工前评估。依赖：上游协作。
 
-## Deferred Items from /design-review (2026-10-15) — EDTalk 整合三页面视觉审查
+## Deferred Items from /design-review (2026-10-15) — RealFace 整合三页面视觉审查
 
 1. **uploader 空列表黑色死区**【2026-10-23 已修复：layout.py inject_global_styles 全局 CSS——空列表 min-height 收敛+empty 隐藏】（polish, S）— NiceGUI ui.upload 空态文件列表渲染为黑色矩形（训练页/llm 页两处）；改全局 .q-uploader 样式影响面超本批，单独任务处理（如空态高度收敛+虚线框提示）。
-2. **长值输入框截断无省略号**【2026-10-23 已修复：全局 .q-field__native text-overflow ellipsis】（polish, S）— 知识库目录等长路径值在固定宽度输入框被硬裁剪（如 `edtalk/fastrag/knowledgeba…`），无 ellipsis 视觉提示；统一输入框 text-overflow 行为。
+2. **长值输入框截断无省略号**【2026-10-23 已修复：全局 .q-field__native text-overflow ellipsis】（polish, S）— 知识库目录等长路径值在固定宽度输入框被硬裁剪（如 `realface/fastrag/knowledgeba…`），无 ellipsis 视觉提示；统一输入框 text-overflow 行为。
 3. **侧边栏主题切换按钮语义歧义**【2026-10-23 已修复：按钮文本改动作语义「切换到浅色/深色模式」（初始+toggle 两处对齐）】（polish, S，存量非本批）— label 显示当前模式（深色模式下显示"深色模式"）而点击执行切换，状态/动作语义混用；建议改为"切换到浅色模式"式动作文案。
 4. **三段式错误前缀 UI 格式化**（note, M）— `problem=/cause=/fix=` 机器格式直出用户界面（训练校验/摄像头重测等本批多处一致，属 /autoplan 义务口径）；如需人话排版另立任务统一改渲染层。
 5. **间距/字号令牌 Tab 层零引用**（仓库级既有债, M）— /design-review 子代理审计：三 Tab 文件对 --spacing-*/--font-size-* 零引用、全内联 px，与 tts/train_voice/svc 老基线一脉相承；系统性收敛属全局任务（本批数值多贴近档位、视觉不发散，不构成回归）。
 6. **三段式消息渲染面与覆盖面裁决**（M）— train/llm 走 toast、visual_body 落行内标签双通道并存，且同类错误约半数为自由文本（"获取失败/服务未连接"）；与延期项 4（三段式 UI 格式化）合并：统一渲染通道+格式化+覆盖清单。
 
-## Deferred Items from E2E 出画排障 (2026-10-16) — EDTalk 推理整合收官
+## Deferred Items from E2E 出画排障 (2026-10-16) — RealFace 推理整合收官
 
 1. **~~全量测试套件 149 项存量失败（features 历史验收测试漂移）~~（已完成 2026-10-20）**— 门禁 A 批次（74b932d1）150 失败→0：asyncio.run 根因修复×4+独立路径防竞争+按现行功能现实重写/退役过期断言，最终套件 619 passed + 72 retired skip。
-2. **虚拟摄像头"已安装"态无重装/改名入口**（P3, S）— visual_body 摄像头卡仅在未安装态渲染安装按钮；改名/重装需手动 regsvr32。旧安装 dll 指向 D:\AI\EDTalk\UNITYC~1（仍有效），清理该目录前须先重装（安装件在 edtalk/UnityCapture-master/Install/）。
+2. **虚拟摄像头"已安装"态无重装/改名入口**（P3, S）— visual_body 摄像头卡仅在未安装态渲染安装按钮；改名/重装需手动 regsvr32。旧安装 dll 指向 D:\AI\RealFace\UNITYC~1（仍有效），清理该目录前须先重装（安装件在 realface/UnityCapture-master/Install/）。
 3. **test_cover_queue GPU 环境依赖**【2026-10-23 核实已闭环：test_cover_queue 6 passed（GPU 断言已 mock 化），台账过时】（P3, S）— test_gpu_policy_returns_tuple 断言拒绝理由含"显存"，realtime_serve 运行时显存被占导致失败；测试应 mock GPU 查询或标注 needs-idle-gpu。
 4. **~~test_rvc_rc_integration GPU 门 patch 脱链挂死~~（已修 2026-11-07）**— 全量实跑 35 分钟卡 5%：patch 的是 is_background_task_allowed 而 _process 实调 background_task_gate（平行包装不在调用链）→ 真实显存判定泄漏（显存余量 <4GB 时 _stop.wait(30) 无限循环，历史绿=当时显存空闲）；同文件两处另修 _gpu_compute_snapshot 快照对 fake_popen 捕获的污染（c17293e2 快照新增的 subprocess 调用在 patch 环境同被劫持覆盖 cmds）。防御面：pytest.ini 全局 --timeout=180 --timeout_method=thread（挂死 180s 切断+栈 dump）。**遗留观察项**：test_gptsovits_deep_integration.py:82/102 的 is_background_task_allowed patch 同样无效（train_voice_pipeline 模块级 import 绑定脱链）——当前绿=准入被 fake _run 链覆盖不触发，无害；未来触碰训练链测试时一并改 patch train_voice_pipeline 命名空间。
 
@@ -392,7 +392,7 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 3. **webui 静音参数面板**（P3, M）— threshold_db/min_silence_s/min_interlude_s 可视化调参（choose_song tab），本批以 config 键 choose_song.min_interlude_s 兜底可调。依赖：本批落地+用户调参需求。
 4. **插播伴奏 ducking**（P3, M）— 插播答谢时伴奏音量闪避（音量包络），提升插播听感。依赖：实播反馈。
 5. **切片导出 wav 直切/增量导出**（P3, S）— 段数 10-25 放大合成线程 mp3 export 阻塞窗口（1-3s），触发条件=实播观测点歌频繁致答谢延迟可感知（song_gap_wait 桶）。依赖：实播数据。
-## Deferred from /autoplan 2026-12-09 — 长直播 EDTalk 劣化探针+自愈批次
+## Deferred from /autoplan 2026-12-09 — 长直播 RealFace 劣化探针+自愈批次
 
 1. **c4 WebUI 重启间隔可配界面**（P3, M）— restart_interval_s 等 5 个新键暂以 config 键兜底可调；可视化面板须过用户价值预检（queue-observation 面板教训：只读盯列表≠排障工具）。依赖：本批 T1-T4 落地+实播验证后，按实际调参需求评估。
 

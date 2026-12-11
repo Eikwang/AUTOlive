@@ -123,8 +123,8 @@ def test_exception_buffer_maxlen_ten():
 
 def test_exception_buffer_entry_shape():
     """条目结构：ts/module/message/fix_hint 齐全，模块名透传。"""
-    entry = AutoliveApp.push_exception("edtalk_realtime", "解释器不存在", fix_hint="修改解释器路径")
-    assert entry["module"] == "edtalk_realtime"
+    entry = AutoliveApp.push_exception("realface_realtime", "解释器不存在", fix_hint="修改解释器路径")
+    assert entry["module"] == "realface_realtime"
     assert entry["fix_hint"] == "修改解释器路径"
     assert entry["ts"] and entry["message"] == "解释器不存在"
 
@@ -185,7 +185,7 @@ def test_outer_failure_degrades_and_continues(tmp_path, monkeypatch):
 
     app = _fake_autolive(tmp_path)
     monkeypatch.setattr(app, "start_programs",
-                        lambda: [("edtalk_realtime", "EDTalk 解释器不存在", "修改解释器路径")])
+                        lambda: [("realface_realtime", "RealFace 解释器不存在", "修改解释器路径")])
     monkeypatch.setattr(app, "_start_main_system", lambda: (True, "", ""))
 
     result = app.run_external_program(type="webui")
@@ -193,10 +193,10 @@ def test_outer_failure_degrades_and_continues(tmp_path, monkeypatch):
     assert result["code"] == 200
     assert app.running_flag is True
     entries = AutoliveApp.recent_exceptions()
-    assert any(e["module"] == "edtalk_realtime" for e in entries)
+    assert any(e["module"] == "realface_realtime" for e in entries)
     warns = [c for c in nicegui_ui.NOTIFY_CALLS if c.get("type") == "warning"]
     assert len(warns) == 1
-    assert "部分启动" in warns[0]["message"] and "EDTalk 推理" in warns[0]["message"]
+    assert "部分启动" in warns[0]["message"] and "RealFace 推理" in warns[0]["message"]
 
 
 def test_full_success_sets_flag_no_exception(tmp_path, monkeypatch):
@@ -213,15 +213,15 @@ def test_full_success_sets_flag_no_exception(tmp_path, monkeypatch):
 
 
 def test_start_programs_collects_both_failures(tmp_path, monkeypatch):
-    """start_programs 汇总两个外围失败（edtalk + fastrag）。"""
+    """start_programs 汇总两个外围失败（realface + fastrag）。"""
     app = _fake_autolive(tmp_path)
-    monkeypatch.setattr(app, "_start_edtalk_realtime",
-                        lambda cfg: (False, "EDTalk 副本缺失", "运行复制脚本"))
+    monkeypatch.setattr(app, "_start_realface_realtime",
+                        lambda cfg: (False, "RealFace 副本缺失", "运行复制脚本"))
     monkeypatch.setattr(app, "_start_fastrag",
                         lambda cfg: (False, "fastrag 端口 11420 已被占用", "修改端口配置"))
     failures = app.start_programs()
     assert failures == [
-        ("edtalk_realtime", "EDTalk 副本缺失", "运行复制脚本"),
+        ("realface_realtime", "RealFace 副本缺失", "运行复制脚本"),
         ("fastrag", "fastrag 端口 11420 已被占用", "修改端口配置"),
     ]
 
@@ -229,7 +229,7 @@ def test_start_programs_collects_both_failures(tmp_path, monkeypatch):
 def test_start_programs_empty_when_ok_or_disabled(tmp_path, monkeypatch):
     """未启用/成功均不算失败（开关未启用返回 ok=True）。"""
     app = _fake_autolive(tmp_path)
-    monkeypatch.setattr(app, "_start_edtalk_realtime", lambda cfg: (True, "", ""))
+    monkeypatch.setattr(app, "_start_realface_realtime", lambda cfg: (True, "", ""))
     monkeypatch.setattr(app, "_start_fastrag", lambda cfg: (True, "", ""))
     assert app.start_programs() == []
 
@@ -278,7 +278,7 @@ def test_monitor_main_death_no_module_alarm(tmp_path, monkeypatch):
 
 
 def test_monitor_peripheral_death_module_alarm(tmp_path, monkeypatch):
-    """外围退出并入模块报警：edtalk_realtime→数字人服务，fastrag→LLM服务。"""
+    """外围退出并入模块报警：realface_realtime→数字人服务，fastrag→LLM服务。"""
     calls = []
 
     def _rec(module, message, fix_hint=""):
@@ -295,7 +295,7 @@ def test_monitor_peripheral_death_module_alarm(tmp_path, monkeypatch):
     dead_et.poll.return_value = 3
     dead_fr = MagicMock()
     dead_fr.poll.return_value = 4
-    app.my_subprocesses = {"edtalk_realtime": dead_et, "fastrag": dead_fr}
+    app.my_subprocesses = {"realface_realtime": dead_et, "fastrag": dead_fr}
 
     app._monitor_subprocesses()
 
@@ -427,13 +427,13 @@ def test_subprocess_health_snapshot(tmp_path):
     dead.poll.return_value = 3
     broken = MagicMock()
     broken.poll.side_effect = RuntimeError("句柄失效")
-    app.my_subprocesses = {"main": alive, "fastrag": dead, "edtalk_realtime": broken}
+    app.my_subprocesses = {"main": alive, "fastrag": dead, "realface_realtime": broken}
 
     snap = dict(app.subprocess_health())
 
     assert snap["main"] is True
     assert snap["fastrag"] is False
-    assert snap["edtalk_realtime"] is None
+    assert snap["realface_realtime"] is None
 
 
 def test_subprocess_health_empty(tmp_path):

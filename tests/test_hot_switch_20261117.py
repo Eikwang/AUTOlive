@@ -116,14 +116,14 @@ class TestLayoutHotApply(unittest.TestCase):
             _run(lay._hot_apply_enable(("choreography", "enable"), True))
         self.assertEqual(calls, [("/choreography/rules", node)])
 
-    def test_choreography_edtalk_unreachable_warns(self):
-        """EDTalk 不可达（已保存暂未生效）→ warning 提示，不误报已生效。"""
+    def test_choreography_realface_unreachable_warns(self):
+        """RealFace 不可达（已保存暂未生效）→ warning 提示，不误报已生效。"""
         from frontend.ui import layout as lay_mod
         lay = self._make_layout()
         toasts = []
         with patch.object(lay_mod, "_disk_choreography_node", lambda: {"enable": True}), \
              patch.object(lay_mod, "_hot_api_post",
-                          lambda p, b, timeout=30.0: {"applied": False, "reason": "edtalk_unreachable"}), \
+                          lambda p, b, timeout=30.0: {"applied": False, "reason": "realface_unreachable"}), \
              patch.object(lay_mod.ui, "notify", lambda **kw: toasts.append(kw)):
             _run(lay._hot_apply_enable(("choreography", "enable"), True))
         self.assertEqual(toasts[0]["type"], "warning")

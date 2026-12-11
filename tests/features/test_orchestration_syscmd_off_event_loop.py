@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """遗留债收编守卫：/sys_cmd 与 /choreography/*（2026-11-11 断联根修第二批次）。
 
-背景：webui 断联根修第一批次（b2b78eca）收编了 /edtalk_materials*、
+背景：webui 断联根修第一批次（b2b78eca）收编了 /realface_materials*、
 /cover/* 与 main.py 三转发 handler——本文件补收同源类遗留债：
 
 - /sys_cmd（webui 进程）：四命令编排体（start_programs/stop_programs
@@ -9,7 +9,7 @@
   执行冻结 webui 循环 → 收编 _sys_cmd_dispatch + to_thread；UI 侧
   layout.py 三启停 handler（_execute_start/_do_stop/_do_restart）同构收编。
 - /choreography/*（主进程 uvicorn 8082）：get_state 状态锁、apply_config
-  的 EDTalk 同步探测+规则重算+config.json 原子改写、simulate_trigger 与
+  的 RealFace 同步探测+规则重算+config.json 原子改写、simulate_trigger 与
   worker 互锁——主 API 单事件循环同样会被冻结（编排页轮询/应用期间全体
   API 变慢）→ 三 handler 阻塞体 to_thread。
 
@@ -105,7 +105,7 @@ def test_choreo_rules_off_loop(monkeypatch):
         request=None, node={"rules": []}))
     assert out.get("persisted") is True and out.get("success") is True
     assert stub.idents.get("apply_config") not in (None, loop_ident["ident"]), (
-        "ch.apply_config（EDTalk 同步探测+规则重算）在事件循环线程上执行")
+        "ch.apply_config（RealFace 同步探测+规则重算）在事件循环线程上执行")
     assert write_seen.get("ident") not in (None, loop_ident["ident"]), (
         "_write_choreography_section（config.json 原子改写）在事件循环线程上执行")
 
@@ -134,7 +134,7 @@ def test_main_api_loop_stays_responsive_during_choreo_status(monkeypatch):
     stub = _StubChoreographer()
 
     def _slow_state():
-        time.sleep(2.0)  # 模拟 worker 持锁/EDTalk 探测期间的状态等待
+        time.sleep(2.0)  # 模拟 worker 持锁/RealFace 探测期间的状态等待
         return {"state": "running"}
 
     stub.get_state = _slow_state

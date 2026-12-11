@@ -37,7 +37,7 @@ def _mermaid_text() -> str:
 
 class TestPlaybackTopology:
     """播放分流结构断言（v2.2 语义：条目级带标签双路——系统流程/助播流程；
-    v2.1 的互斥三分支仍由 playback_manager.routes_to_edtalk 行为守卫）。"""
+    v2.1 的互斥三分支仍由 playback_manager.routes_to_realface 行为守卫）。"""
 
     def test_audio_list_labeled_dual_route(self):
         """AudioList 出边恰 2 条且均带语义标签（|系统流程|/|助播流程|）——
@@ -87,7 +87,7 @@ class TestGraphAnchors:
     ANCHOR_REGISTRY = {
         "playback_manager.py": (
             "utils/audio/playback_manager.py",
-            ["is_edtalk_active", "_captions_push",
+            ["is_realface_active", "_captions_push",
              "_play_backing_local", "backing_path", "push_full",
              "_CHOREO_MUTE_MAX_WAIT"],
         ),

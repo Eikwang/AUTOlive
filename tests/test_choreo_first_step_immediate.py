@@ -23,7 +23,7 @@ from tests.test_action_choreography import (AVAILABLE, EngineHarness,
 def _default_trigger():
     """DEFAULT 态触发一台：返回引擎台与命令流。"""
     h = EngineHarness()
-    h.engine.on_edtalk_ready(AVAILABLE)
+    h.engine.on_realface_ready(AVAILABLE)
     result = h.engine.decide_trigger("gift", "小心心", gift_data())
     assert result["accepted"] is True
     return h, result["commands"]
@@ -69,7 +69,7 @@ class TestFirstStepImmediate:
         rule = make_rule()
         rule["sequence"]["enter"]["switch_at"] = "immediate"
         h = EngineHarness(rules=[rule])
-        h.engine.on_edtalk_ready(AVAILABLE)
+        h.engine.on_realface_ready(AVAILABLE)
         result = h.engine.decide_trigger("gift", "小心心", gift_data())
         assert result["accepted"] is True
         assert switch_cmd(result["commands"]).at == "immediate"

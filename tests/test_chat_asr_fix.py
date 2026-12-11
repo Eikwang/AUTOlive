@@ -205,32 +205,32 @@ class TestAsrNeedLangRouting:
         m_fun.assert_not_called()
 
 
-class TestEdtalkRiffNormalize:
-    """EDTalk 推送 RIFF 归一守卫：mp3（edge_tts 产物）→ 临时 wav 再推，用完即删。"""
+class TestRealfaceRiffNormalize:
+    """RealFace 推送 RIFF 归一守卫：mp3（edge_tts 产物）→ 临时 wav 再推，用完即删。"""
 
     def test_riff_passthrough(self, tmp_path):
-        from utils.edtalk_realtime import edtalk_client
+        from utils.realface_realtime import realface_client
         wav = tmp_path / "a.wav"
         wav.write_bytes(b"RIFF" + b"\x00" * 8)
-        path, created = edtalk_client._ensure_wav_riff(str(wav))
+        path, created = realface_client._ensure_wav_riff(str(wav))
         assert path == str(wav) and created is False
 
     def test_non_riff_transcodes_to_tmp_wav(self, tmp_path):
-        from utils.edtalk_realtime import edtalk_client
+        from utils.realface_realtime import realface_client
         mp3 = tmp_path / "tts.mp3"
         mp3.write_bytes(b"ID3 fake-mp3")
         fake_seg = MagicMock()
         fake_mod = types.SimpleNamespace(
             AudioSegment=MagicMock(from_file=MagicMock(return_value=fake_seg)))
         with patch.dict(sys.modules, {"pydub": fake_mod}):
-            path, created = edtalk_client._ensure_wav_riff(str(mp3))
-        assert created is True and path.endswith("_edtalk.wav")
+            path, created = realface_client._ensure_wav_riff(str(mp3))
+        assert created is True and path.endswith("_realface.wav")
         fake_seg.export.assert_called_once_with(path, format="wav")
 
     def test_push_full_wiring_and_cleanup(self):
         """push_full 必须先 RIFF 归一再加载，临时 wav 在 finally 清理。"""
-        from utils.edtalk_realtime import edtalk_client
-        src = inspect.getsource(edtalk_client.EDTalkClient.push_full)
+        from utils.realface_realtime import realface_client
+        src = inspect.getsource(realface_client.RealFaceClient.push_full)
         assert "_ensure_wav_riff(pcm_path)" in src
         assert "os.remove(wav_path)" in src
 
@@ -238,10 +238,10 @@ class TestEdtalkRiffNormalize:
         """端到端：mp3 魔数文件 → pydub 转临时 wav → 加载推送成功 → 临时文件已删。"""
         import struct
         import wave as wave_mod
-        from utils.edtalk_realtime import edtalk_client
+        from utils.realface_realtime import realface_client
         mp3 = tmp_path / "tts.mp3"
         mp3.write_bytes(b"ID3 fake")
-        tmp_wav = tmp_path / "tts_edtalk.wav"
+        tmp_wav = tmp_path / "tts_realface.wav"
 
         def fake_export(target, format=None):
             assert format == "wav"
@@ -267,10 +267,10 @@ class TestEdtalkRiffNormalize:
         session_cm = MagicMock()
         session_cm.__aenter__ = AsyncMock(return_value=fake_session)
         session_cm.__aexit__ = AsyncMock(return_value=False)
-        client = edtalk_client.EDTalkClient({"api_ip_port": "http://127.0.0.1:1"})
+        client = realface_client.RealFaceClient({"api_ip_port": "http://127.0.0.1:1"})
         with patch.dict(sys.modules, {"pydub": fake_mod}), \
-             patch.object(edtalk_client, "aiohttp") as m_aio, \
-             patch.object(edtalk_client, "load_wav_as_16k_pcm",
+             patch.object(realface_client, "aiohttp") as m_aio, \
+             patch.object(realface_client, "load_wav_as_16k_pcm",
                           return_value=(b"\x00\x00" * 1600, 16000)):
             m_aio.ClientSession.return_value = session_cm
             ok = asyncio.run(client.push_full(str(mp3), "测试"))

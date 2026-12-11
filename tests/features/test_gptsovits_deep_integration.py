@@ -66,7 +66,7 @@ def test_s1_pretrained_is_s1v3_not_bernard():
     p = _make_pipeline()
     p._opt_dir = lambda: "."
     import yaml as _yaml
-    import utils.gpu_policy as _gp  # GPU 门卫密封（本机 EDTalk 探活时真时假，与被测语义无关）
+    import utils.gpu_policy as _gp  # GPU 门卫密封（本机 RealFace 探活时真时假，与被测语义无关）
     data = {"train": {"epochs": 0, "batch_size": 0, "save_every_n_epoch": 0,
                       "if_save_latest": False, "if_save_every_weights": False,
                       "if_dpo": 0},

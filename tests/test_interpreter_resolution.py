@@ -25,11 +25,11 @@ from utils import resource_paths as rp  # noqa: E402
 def isolated(tmp_path, monkeypatch):
     """隔离：home 指到 tmp（注册中心经 get_base_path 解析）；记忆目录指到
     tmp/data（注册中心 data_dir() 语义）；外部兜底指到假路径
-    （防本机真实外部树 D:\\AI\\EDTalk 干扰）。"""
+    （防本机真实外部树 D:\\AI\\RealFace 干扰）。"""
     mem_dir = tmp_path / "data"
     mem_dir.mkdir()
     monkeypatch.setattr(rp, "data_dir", lambda: mem_dir)
-    monkeypatch.setattr(rp, "_EXTERNAL_EDTALK_RUNTIME", r"D:\ext\python.exe")
+    monkeypatch.setattr(rp, "_EXTERNAL_REALFACE_RUNTIME", r"D:\ext\python.exe")
     monkeypatch.setattr(rp, "_EXTERNAL_RUNTIME312_CLONE", r"D:\ext\python.exe")
     monkeypatch.setattr("frontend.config.paths.get_base_path", lambda: str(tmp_path))
     return tmp_path

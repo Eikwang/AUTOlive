@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def test_ensure_defaults_fills_missing_sections(tmp_path):
-    """空配置加载后自动补齐 edtalk_realtime/fastrag 默认键（§4.1.4）。
+    """空配置加载后自动补齐 realface_realtime/fastrag 默认键（§4.1.4）。
 
     2026-10-26 配置面收敛：端口/解释器/段调度为系统内部量（runtime.py
     自动解析+记忆），不再入默认表——确保-default 不再注入这些键。
@@ -29,21 +29,21 @@ def test_ensure_defaults_fills_missing_sections(tmp_path):
     cfg_path.write_text("{}", encoding="utf-8")
     settings = init_config(str(cfg_path))
     # 默认键已补齐
-    assert settings.get("edtalk_realtime", "enable") is False
-    assert settings.get("edtalk_realtime", "character_dir") == "wy"
+    assert settings.get("realface_realtime", "enable") is False
+    assert settings.get("realface_realtime", "character_dir") == "wy"
     assert settings.get("fastrag", "port") == 11420
     assert settings.get("fastrag", "stream_reply") is True
     assert settings.get("fastrag", "llm_quant_bits") == 16
     assert settings.get("fastrag", "reranker_quant_bits") == 16
     assert settings.get("fastrag", "embedder_device") == "cuda-fp16"  # 2026-11-20 对齐上游默认
     # 内部量键不再注入
-    ed = settings.get("edtalk_realtime")
+    ed = settings.get("realface_realtime")
     for internal in ("port", "api_ip_port", "interpreter_path", "segments",
                      "host", "api_token"):
         assert internal not in ed, internal
     # 且已落盘
     on_disk = json.loads(cfg_path.read_text(encoding="utf-8"))
-    assert "edtalk_realtime" in on_disk and "fastrag" in on_disk
+    assert "realface_realtime" in on_disk and "fastrag" in on_disk
 
 
 def test_ensure_defaults_preserves_user_values(tmp_path):
@@ -52,14 +52,14 @@ def test_ensure_defaults_preserves_user_values(tmp_path):
 
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(
-        json.dumps({"edtalk_realtime": {"enable": True, "port": 9000}}),
+        json.dumps({"realface_realtime": {"enable": True, "port": 9000}}),
         encoding="utf-8",
     )
     settings = init_config(str(cfg_path))
-    assert settings.get("edtalk_realtime", "enable") is True
-    assert settings.get("edtalk_realtime", "port") == 9000
+    assert settings.get("realface_realtime", "enable") is True
+    assert settings.get("realface_realtime", "port") == 9000
     # 缺失键仍补齐
-    assert "character_dir" in settings.get("edtalk_realtime")
+    assert "character_dir" in settings.get("realface_realtime")
 
 
 # ---------- 2. cmd 透传回归（R5 铁律） ----------
@@ -77,7 +77,7 @@ def _fake_autolive(tmp_path):
     return app
 
 
-@pytest.mark.skip(reason="退役：coordination_program 配置驱动拉起已随联动程序模块退役移除（start/stop_programs 重构保留 EDTalk/fastrag/main 分支）（门禁A/删除批 2026-10-19）")
+@pytest.mark.skip(reason="退役：coordination_program 配置驱动拉起已随联动程序模块退役移除（start/stop_programs 重构保留 RealFace/fastrag/main 分支）（门禁A/删除批 2026-10-19）")
 def test_coordination_program_passthrough_regression(tmp_path, monkeypatch):
     """R5 回归：既有 coordination_program 条目（parameters 仅 app_path）
     在透传修复后 cmd = [executable, app_path]——行为不变。"""
@@ -100,9 +100,9 @@ def test_coordination_program_passthrough_regression(tmp_path, monkeypatch):
             "executable": "E:/srv/python.exe",
             "parameters": ["E:/srv/app.py"],
         }],
-        # 关闭新服务开关（隔离被测分支；2026-10-22 批次 G2：metahuman 值退役改 edtalk+enable=false）
-        "visual_body": "edtalk_realtime",
-        "edtalk_realtime": {"enable": False},
+        # 关闭新服务开关（隔离被测分支；2026-10-22 批次 G2：metahuman 值退役改 realface+enable=false）
+        "visual_body": "realface_realtime",
+        "realface_realtime": {"enable": False},
         "fastrag": {"enable": False},
     }
     monkeypatch.setattr("frontend.main.subprocess.Popen", FakeProc)
@@ -112,7 +112,7 @@ def test_coordination_program_passthrough_regression(tmp_path, monkeypatch):
     assert "legacy_app" in app.my_subprocesses
 
 
-@pytest.mark.skip(reason="退役：coordination_program 配置驱动拉起已随联动程序模块退役移除（start/stop_programs 重构保留 EDTalk/fastrag/main 分支）（门禁A/删除批 2026-10-19）")
+@pytest.mark.skip(reason="退役：coordination_program 配置驱动拉起已随联动程序模块退役移除（start/stop_programs 重构保留 RealFace/fastrag/main 分支）（门禁A/删除批 2026-10-19）")
 def test_coordination_program_multi_params_passthrough(tmp_path, monkeypatch):
     """透传修复：parameters[1:] 不再被丢弃（对接纪要 A2 主诉求）。"""
     captured = {}
@@ -132,8 +132,8 @@ def test_coordination_program_multi_params_passthrough(tmp_path, monkeypatch):
             "executable": "py.exe",
             "parameters": ["app.py", "--port", "9999"],
         }],
-        "visual_body": "edtalk_realtime",
-        "edtalk_realtime": {"enable": False},
+        "visual_body": "realface_realtime",
+        "realface_realtime": {"enable": False},
         "fastrag": {"enable": False},
     }
     monkeypatch.setattr("frontend.main.subprocess.Popen", FakeProc)
@@ -141,15 +141,15 @@ def test_coordination_program_multi_params_passthrough(tmp_path, monkeypatch):
     assert captured["cmd"] == ["py.exe", "app.py", "--port", "9999"]
 
 
-# ---------- 3. EDTalk 拉起：开关/校验/参数映射/幂等 ----------
+# ---------- 3. RealFace 拉起：开关/校验/参数映射/幂等 ----------
 
 
 def _ed_config(**overrides):
-    """最小 EDTalk 配置（2026-10-26 收敛后：无 port/segments 内部量键；
+    """最小 RealFace 配置（2026-10-26 收敛后：无 port/segments 内部量键；
     interpreter_path 仅作存量兼容键传入——resolve_interpreter 对存在文件优先采纳）。"""
     base = {
-        "visual_body": "edtalk_realtime",
-        "edtalk_realtime": {
+        "visual_body": "realface_realtime",
+        "realface_realtime": {
             "enable": True,
             "character_dir": "wy", "target_fps": 25, "buffer_frames": 16,
             "preroll_frames": 8, "face_repair": "adaptive",
@@ -158,12 +158,12 @@ def _ed_config(**overrides):
         },
         "fastrag": {"enable": False},
     }
-    base["edtalk_realtime"].update(overrides)
+    base["realface_realtime"].update(overrides)
     return base
 
 
-def test_edtalk_not_started_when_disabled(tmp_path, monkeypatch):
-    """enable=false 或驱动非 edtalk → 不拉起（开关双检）。"""
+def test_realface_not_started_when_disabled(tmp_path, monkeypatch):
+    """enable=false 或驱动非 realface → 不拉起（开关双检）。"""
     app = _fake_autolive(tmp_path)
     monkeypatch.setattr("frontend.main.get_base_path", lambda: str(tmp_path))
     for cfg in [
@@ -171,22 +171,22 @@ def test_edtalk_not_started_when_disabled(tmp_path, monkeypatch):
     ]:
         pass
     cfg = _ed_config()
-    cfg["edtalk_realtime"]["enable"] = False
+    cfg["realface_realtime"]["enable"] = False
     app.config._config = cfg
     launched = {}
     monkeypatch.setattr("frontend.main.subprocess.Popen",
                         lambda cmd, **kw: launched.update(cmd=cmd) or MagicMock(pid=1))
-    app._start_edtalk_realtime(app.config._config)
+    app._start_realface_realtime(app.config._config)
     assert launched == {}
 
     cfg2 = _ed_config()
-    cfg2["edtalk_realtime"]["enable"] = False  # 2026-10-22 批次 G2：visual_body 单值，改 enable=false 组合
+    cfg2["realface_realtime"]["enable"] = False  # 2026-10-22 批次 G2：visual_body 单值，改 enable=false 组合
     app.config._config = cfg2
-    app._start_edtalk_realtime(app.config._config)
+    app._start_realface_realtime(app.config._config)
     assert launched == {}
 
 
-def test_edtalk_cmd_mapping_and_shell_false(tmp_path, monkeypatch):
+def test_realface_cmd_mapping_and_shell_false(tmp_path, monkeypatch):
     """拉起命令映射 RUNBOOK 参数表 + shell=False（native H1）。"""
     app = _fake_autolive(tmp_path)
     # get_base_path 返回 Path（config.paths 内部用 Path 除法拼 log 目录）
@@ -204,8 +204,8 @@ def test_edtalk_cmd_mapping_and_shell_false(tmp_path, monkeypatch):
         def poll(self):
             return None
 
-    # 目录结构：edtalk/ 存在
-    (tmp_path / "edtalk").mkdir()
+    # 目录结构：realface/ 存在
+    (tmp_path / "realface").mkdir()
     (tmp_path / "fake-python.exe").write_text("", encoding="utf-8")
 
     monkeypatch.setattr("frontend.main.subprocess.Popen", FakeProc)
@@ -215,7 +215,7 @@ def test_edtalk_cmd_mapping_and_shell_false(tmp_path, monkeypatch):
 
     cfg = _ed_config(interpreter_path=str(tmp_path / "fake-python.exe"))
     app.config._config = cfg
-    app._start_edtalk_realtime(app.config._config)
+    app._start_realface_realtime(app.config._config)
 
     cmd = captured["cmd"]
     assert cmd[0] == str(tmp_path / "fake-python.exe")
@@ -232,12 +232,12 @@ def test_edtalk_cmd_mapping_and_shell_false(tmp_path, monkeypatch):
     assert captured["shell"] is False
 
 
-def test_edtalk_port_conflict_auto_switch(tmp_path, monkeypatch):
+def test_realface_port_conflict_auto_switch(tmp_path, monkeypatch):
     """8000 被其他 HTTP 服务占用 → 自动切换到可用端口并拉起（不再拒绝）。"""
     app = _fake_autolive(tmp_path)
     monkeypatch.setattr("frontend.main.get_base_path", lambda: tmp_path)
     monkeypatch.setattr("frontend.config.paths.get_base_path", lambda: tmp_path)  # runtime.py 用
-    (tmp_path / "edtalk").mkdir()
+    (tmp_path / "realface").mkdir()
     (tmp_path / "fake-python.exe").write_text("", encoding="utf-8")
     launched = {}
 
@@ -252,22 +252,22 @@ def test_edtalk_port_conflict_auto_switch(tmp_path, monkeypatch):
 
     cfg = _ed_config(interpreter_path=str(tmp_path / "fake-python.exe"))
     app.config._config = cfg
-    app._start_edtalk_realtime(app.config._config)
+    app._start_realface_realtime(app.config._config)
     assert "--port" in launched["cmd"]
     port_val = launched["cmd"][launched["cmd"].index("--port") + 1]
     assert port_val != "8000"  # 自动切换
     # 实际端口已入运行时文件（消费方统一解析依据）
     runtime_data = json.loads(
-        (tmp_path / "data" / "edtalk_runtime.json").read_text(encoding="utf-8"))
+        (tmp_path / "data" / "realface_runtime.json").read_text(encoding="utf-8"))
     assert runtime_data["port"] == int(port_val)
 
 
-def test_edtalk_already_running_skip(tmp_path, monkeypatch):
+def test_realface_already_running_skip(tmp_path, monkeypatch):
     """已在运行（/status 响应含 available_segments）→ 跳过拉起 + 运行时文件回写。"""
     app = _fake_autolive(tmp_path)
     monkeypatch.setattr("frontend.main.get_base_path", lambda: tmp_path)
     monkeypatch.setattr("frontend.config.paths.get_base_path", lambda: tmp_path)  # runtime.py 用
-    (tmp_path / "edtalk").mkdir()
+    (tmp_path / "realface").mkdir()
     (tmp_path / "fake-python.exe").write_text("", encoding="utf-8")
     launched = {}
 
@@ -282,11 +282,11 @@ def test_edtalk_already_running_skip(tmp_path, monkeypatch):
 
     cfg = _ed_config(interpreter_path=str(tmp_path / "fake-python.exe"))
     app.config._config = cfg
-    app._start_edtalk_realtime(app.config._config)
+    app._start_realface_realtime(app.config._config)
     assert launched == {}  # 幂等跳过
-    assert "edtalk_realtime" not in app.my_subprocesses
+    assert "realface_realtime" not in app.my_subprocesses
     runtime_data = json.loads(
-        (tmp_path / "data" / "edtalk_runtime.json").read_text(encoding="utf-8"))
+        (tmp_path / "data" / "realface_runtime.json").read_text(encoding="utf-8"))
     assert runtime_data["port"] == 8000  # 复用已有服务也回写（客户端可解析）
 
 
@@ -333,7 +333,7 @@ def _fastrag_env(tmp_path, monkeypatch, *, port=11420, index=True, data_json=Tru
         def poll(self):
             return None
 
-    fastrag_dir = tmp_path / "edtalk" / "fastrag"
+    fastrag_dir = tmp_path / "realface" / "fastrag"
     py_dir = fastrag_dir / "fastrag-python"
     py_dir.mkdir(parents=True, exist_ok=True)
     if index:
@@ -351,7 +351,7 @@ def _fastrag_env(tmp_path, monkeypatch, *, port=11420, index=True, data_json=Tru
         "frontend.main.get_log_dir": lambda: tmp_path / "log",
         "frontend.main.subprocess.Popen": FakeProc,
         "frontend.main.socket.socket": lambda *a, **k: _FakeSock(connect),
-        "utils.edtalk_realtime.runtime.resolve_interpreter":
+        "utils.realface_realtime.runtime.resolve_interpreter":
             lambda cfg: str(tmp_path / interpreter) if interpreter else "",
     }
     for target, value in monkey_targets.items():
@@ -370,9 +370,9 @@ def test_fastrag_python_cmd_and_env(tmp_path, monkeypatch):
     assert ok is True, (reason, fix)
     cmd = captured["cmd"]
     assert cmd[0] == str(tmp_path / "fake-python.exe")
-    assert cmd[1] == str(tmp_path / "edtalk" / "fastrag" / "fastrag-python" / "server.py")
+    assert cmd[1] == str(tmp_path / "realface" / "fastrag" / "fastrag-python" / "server.py")
     assert not any("server.exe" in part for part in cmd), "启动物不得再是 rust exe"
-    assert captured["cwd"] == str(tmp_path / "edtalk" / "fastrag" / "fastrag-python")
+    assert captured["cwd"] == str(tmp_path / "realface" / "fastrag" / "fastrag-python")
     assert captured["env"]["FASTRAG__SERVER__PORT"] == "11420"
     assert captured["env"]["FASTRAG__LLM_MODEL"] == "Qwen2.5-0.5B-Instruct"  # 2026-11-25 模型选择
     assert captured["env"]["FASTRAG__LLM_QUANT_BITS"] == "16"
@@ -414,11 +414,11 @@ def test_fastrag_preflight_half_built_index(tmp_path, monkeypatch):
 
 
 def test_fastrag_preflight_server_py_missing(tmp_path, monkeypatch):
-    """预检②：server.py 缺失 → fix 指向 copy_edtalk.py。"""
+    """预检②：server.py 缺失 → fix 指向 copy_realface.py。"""
     app, captured, cfg = _fastrag_env(tmp_path, monkeypatch, server_py=False)
     ok, reason, fix = app._start_fastrag(cfg)
     assert ok is False
-    assert "copy_edtalk.py" in fix
+    assert "copy_realface.py" in fix
     assert "cmd" not in captured
 
 

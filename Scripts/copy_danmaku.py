@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-DanmakuListener → AUTOlive 复制脚本（DanmakuListener 整合计划 G8，类比 copy_edtalk.py）
+DanmakuListener → AUTOlive 复制脚本（DanmakuListener 整合计划 G8，类比 copy_realface.py）
 
 单命令执行：复制组件核心包与契约 → 生成 MANIFEST（版本戳，Eng 升级三步流程第 1 步）。
 升级流程：重跑本脚本（版本戳变化可见）→ python scripts/export_contract.py --check → 冒烟脚本。

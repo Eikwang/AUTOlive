@@ -10,7 +10,7 @@ import traceback
 import os
 from typing import Optional
 from ..my_log import logger
-from ..edtalk_realtime import is_edtalk_active
+from ..realface_realtime import is_realface_active
 from .queue_manager import QueueMixin, _split_group_note, normal_queue_len
 from utils.web_captions import get_captions_manager
 
@@ -55,7 +55,7 @@ _INTERLUDE_MIN_CONSUME_S = 3.0
 # 间奏借位高优豁免线（2026-11-25 问题2方案A，用户裁决）：≥此值的借位候选
 # （点歌应答/答谢等）豁免窗口预算门——实测前奏期间答谢被「应答时长>剩余
 # 窗口」预算门挤到间奏、而前奏空窗仍被在飞文案尾巴占据；高优音频改为立即
-# 借位播出，人声起点顺延由 EDTalk 帧锁定播放等待自动吸收（时间轴漂移由
+# 借位播出，人声起点顺延由 RealFace 帧锁定播放等待自动吸收（时间轴漂移由
 # e13 失步声明兜底，与既有「人声照唱」降级语义对称）。
 _INTERLUDE_PRIORITY_BYPASS = 80
 
@@ -93,13 +93,13 @@ _BACKING_DUCK_RELEASE_MARGIN_S = 0.5
 _CHOREO_MUTE_MAX_WAIT = 300.0
 
 # 助播条目类型（v2.2 流程优化，flowchartTD |助播流程| 边）：助播音频无口型
-# 语义，EDTalk 激活时也绕过数字人直接本地外放（queue_manager 优先级映射
+# 语义，RealFace 激活时也绕过数字人直接本地外放（queue_manager 优先级映射
 # 同名类型，feature_handler R4 助播路由产出）。
 ASSISTANT_PLAYBACK_TYPES = frozenset({"assistant_anchor_text", "assistant_anchor_audio"})
 
 
-def routes_to_edtalk(data_json, config) -> bool:
-    """播放路由判定（v2.2 流程优化，flowchartTD 音频播放模块）：EDTalk 激活且
+def routes_to_realface(data_json, config) -> bool:
+    """播放路由判定（v2.2 流程优化，flowchartTD 音频播放模块）：RealFace 激活且
     非助播条目 → 数字人帧锁定播放；助播条目（无口型语义）与其余情形 → 本地
     播放分支（SystemPlay）。
 
@@ -108,23 +108,23 @@ def routes_to_edtalk(data_json, config) -> bool:
         config: Settings/Config 配置对象
 
     Returns:
-        True = 推送数字人（EDTalk）；False = 本地播放（助播条目或 EDTalk 未激活）
+        True = 推送数字人（RealFace）；False = 本地播放（助播条目或 RealFace 未激活）
     """
     if data_json.get("type") in ASSISTANT_PLAYBACK_TYPES:
         return False
-    return is_edtalk_active(config)
+    return is_realface_active(config)
 
 
 def _play_backing_local(backing_path: str, volume: float, start_event=None,
                         started_event=None, started_box=None, duck_box=None):
-    """R6 双轨伴奏外放（/autoplan 2026-10-23 批次，EDTalk 激活场景）：点歌伴奏轨
+    """R6 双轨伴奏外放（/autoplan 2026-10-23 批次，RealFace 激活场景）：点歌伴奏轨
     独立 pyaudio 流本地播放（人声从数字人端出、伴奏本地出——双设备分工），随播完
     自退。失败仅告警不抛（R6 降级语义=人声照唱，伴奏缺失不黑场；F-S5 可观测）。
 
     2026-11-04 人声对齐修复：start_event 非 None 时两阶段起播——①准备阶段
     （AudioSegment 加载/增益/导出/开流，耗时部分）立即执行，吸收人声侧上一句
     飞行等待；②门放行后 start_stream 起播（playback_manager 在 push_full(vocal)
-    受理返回后置位）。原实现线程启动即写流：伴奏立刻响，而人声被 EDTalk 单飞行句
+    受理返回后置位）。原实现线程启动即写流：伴奏立刻响，而人声被 RealFace 单飞行句
     背压（_wait_flight_complete）挡在点歌应答播完之后（实测滞后 5~10s）——R6
     <0.5s 同步义务被击穿。start_event=None 保持旧语义（open 即起播，兼容直调）。
 
@@ -253,7 +253,7 @@ class PlaybackMixin:
         """② 点歌切片末段清理（2026-10-27，尽力而为）：末段播放完 rmtree 切片
         目录；跳过/打断未触达的残留由合成侧 _purge_stale_song_segments（下次
         切片前按 mtime 超 1h 清扫）兜底。builtin 播放器 play()=异步入队非播放
-        完成判定——其清理同样依赖清扫兜底（登记：EDTalk/pygame 路径即时清）。"""
+        完成判定——其清理同样依赖清扫兜底（登记：RealFace/pygame 路径即时清）。"""
         seg = (data_json or {}).get("song_segment") or {}
         if not seg or seg.get("seq") != seg.get("total", 0) - 1:
             return
@@ -911,7 +911,7 @@ class PlaybackMixin:
                 _inflight_delay = (self._inflight_remaining_s()
                                    + self._song_timing("song_preroll_s"))
                 # 方案A（2026-11-25 问题2）：≥80 高优条目（点歌应答/答谢）借位
-                # 豁免窗口预算门——宁顺延人声起点（EDTalk 帧锁定等待+e13 兜底）
+                # 豁免窗口预算门——宁顺延人声起点（RealFace 帧锁定等待+e13 兜底）
                 # 不把高优答谢积压到间奏。R-2（2026-12-01 用户实测反馈收窄）：
                 # 豁免加时长上限——超长高优（>borrow_exempt_max_s，如长回复）
                 # 顺延人声过久（实测「插播超长导致人声延迟」），回归预算门：
@@ -963,7 +963,7 @@ class PlaybackMixin:
                         continue  # 唱歌时间不插播文案（用户裁决）
                     # 方案A（2026-11-25 问题2）：≥80 高优音频豁免窗口预算门
                     # （前奏期间答谢不再被「时长>剩余」挤到间奏；人声顺延由
-                    # EDTalk 帧锁定等待+e13 失步声明兜底）。R-2（2026-12-01
+                    # RealFace 帧锁定等待+e13 失步声明兜底）。R-2（2026-12-01
                     # 用户实测反馈收窄）：豁免加时长上限（borrow_exempt_max_s
                     # 默认 10s）——超长高优顺延人声过久，回归预算门。
                     _p = self._entry_priority_of(entry)
@@ -1027,7 +1027,7 @@ class PlaybackMixin:
                                        + self._song_timing("song_preroll_s"))
                     if remaining - _inflight_delay - dur < min_consume:
                         continue  # 超窗/不足最小余量 → 看下一条
-                return queue.pop(i), 0.0, True  # R5b：借位走 EDTalk 口型
+                return queue.pop(i), 0.0, True  # R5b：借位走 RealFace 口型
             # 全队列不可借 → 等窗口；队满则遗弃未插播普通条目（2026-11-25
             # 裁决#3，不积累到歌毕）
             self._abandon_song_overflow_locked()
@@ -1355,15 +1355,15 @@ class PlaybackMixin:
 
     def _inflight_remaining_s(self) -> float:
         """当前在飞消息预计剩余播放秒数（B 预算校准，2026-11-27 人声绝对对齐）：
-        借位/插播条目的受理被 EDTalk 单飞行句阻塞——push_full(wait_flight=True)
+        借位/插播条目的受理被 RealFace 单飞行句阻塞——push_full(wait_flight=True)
         须等在飞消息显示完成（displayed>=produced）才受理，故条目实际出声区间
         =[在飞消息播完, 在飞播完+preroll+时长]。预估在飞播完时刻=
-        edtalk_client._flight_until（受理时刻）+last_duration_s（上句时长）
+        realface_client._flight_until（受理时刻）+last_duration_s（上句时长）
         +preroll（帧锁定出声口径，与 last_end 同源）；已播完/无在飞信息=0。
 
         锁说明：只读客户端标量属性（GIL 原子），任意锁上下文可调。
         """
-        client = getattr(self, "edtalk_client", None)
+        client = getattr(self, "realface_client", None)
         if client is None:
             return 0.0
         accept = float(getattr(client, "_flight_until", 0.0) or 0.0)
@@ -1415,7 +1415,7 @@ class PlaybackMixin:
 
     async def _run_intro_borrow_window(self, _t0: float, _start_s: float):
         """前奏窗口借位调度（R5c，2026-11-11 用户模型；2026-11-27 A 硬切重构，
-        自 _consume_edtalk_entry seq0 前奏分支原样提取）：等待期间**借位消费**
+        自 _consume_realface_entry seq0 前奏分支原样提取）：等待期间**借位消费**
         队列其它音频（推数字人口型——静音期插播），歌段留队等窗口结束。此前
         await sleep 整段阻塞=前奏 31s 零消费（消费循环被 seq0 消费占用，出队
         侧借位跑不了）。
@@ -1482,14 +1482,14 @@ class PlaybackMixin:
 
     async def _intro_borrow_consume(self, entry):
         """前奏借位消费任务体（2026-11-27 A 硬切重构）：后台执行完整消费链
-        ——push 飞行等待受理、字幕/编排回执/消费回执由 _consume_edtalk_entry
+        ——push 飞行等待受理、字幕/编排回执/消费回执由 _consume_realface_entry
         内置承担（T3 单一源守卫，勿重复调用）。受理（出声）时压伴奏+时长
         估计恢复（AC-001/002/006）；压低不放出队点（song6.log 修正：飞行
         等待期不抢当前音频——前奏场景当条=点歌应答，同理）。
         异常吞掉记日志（不阻塞 due 竞速）；due 硬切取消发生在受理前=未出声
         不压伴奏，无残留（CancelledError 原样上抛交取消方）。"""
         # H7（2026-11-30 病症④残留孔）：前奏借位是旁路消费循环，此前只调
-        # _consume_edtalk_entry，绕过主循环（only_play_audio L2013/L2018）
+        # _consume_realface_entry，绕过主循环（only_play_audio L2013/L2018）
         # 的消费侧簿记——reply_gate_track_popped（念白登记 pending / 回复
         # 解除 pending，配对门唯一登记点）与 notify_synth_gate（合成背压
         # 出队回执）。借位若消费了 read_comment，pending 不登记 → 配对门
@@ -1503,7 +1503,7 @@ class PlaybackMixin:
         except Exception:
             pass
         try:
-            await self._consume_edtalk_entry(entry, entry.get("voice_path", ""))
+            await self._consume_realface_entry(entry, entry.get("voice_path", ""))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1682,7 +1682,7 @@ class PlaybackMixin:
 
     def _backing_duck_release_later(self, entry):
         """闪避恢复调度（播报播完≈受理+时长+余量）：push_full 返回=播报起播
-        （受理），EDTalk 帧锁定 1× 播放 → 受理+pydub 时长=播完物理估计（与
+        （受理），RealFace 帧锁定 1× 播放 → 受理+pydub 时长=播完物理估计（与
         last_end=受理+preroll+段时长 同源口径）。时长未知（fail-soft=0，如
         pydub 读失败）不定时——等下一次非借位 pop（人声段 release_now）或
         停止路径恢复（宁可持续压低不提前放开盖住播报的降级语义）。"""
@@ -1830,20 +1830,20 @@ class PlaybackMixin:
         except Exception:
             return None
 
-    async def _consume_edtalk_entry(self, data_json, voice_tmp_path):
-        """EDTalk 路由条目消费（T2-批 2026-11-06 自 only_play_audio 原样提取）：
+    async def _consume_realface_entry(self, data_json, voice_tmp_path):
+        """RealFace 路由条目消费（T2-批 2026-11-06 自 only_play_audio 原样提取）：
         双轨伴奏起播门/编排静默窗口等待/song 起播锚/在飞条目登记/push_full/
         字幕与编排完成回执/消费回执/切片清理。异常交由调用方
         （W2 根修 finally 兜底伴奏闪避清理）。
         """
         # R6 双轨（/autoplan 2026-10-23 批次）：song 消息带 backing_path
-        # 伴奏轨时——人声轨推 EDTalk 驱动对口型（数字人端出声），伴奏轨
+        # 伴奏轨时——人声轨推 RealFace 驱动对口型（数字人端出声），伴奏轨
         # 本地外放并行起播（粗同步，偏差判据 <0.5s=R6 义务）；伴奏线程
         # 随文件播完自退，push_full 返回=人声飞行完成。R12 时序：伴奏与
         # 人声同起，无三路并发（文案播报已在队列前序完成）。
         # 2026-11-04 人声对齐修复：两阶段起播——伴奏线程启动即进准备阶段
         # （加载/增益/导出/开流），起播门在 push_full(vocal) 受理返回后
-        # 放行。原实现线程启动即写流（伴奏立刻响），而人声被 EDTalk 单
+        # 放行。原实现线程启动即写流（伴奏立刻响），而人声被 RealFace 单
         # 飞行句背压挡在「点歌应答文案」播完之后（时长×1.05+buffer 回落，
         # 实测滞后 5~10s）——双轨脱节。现：应答播完 → vocal 受理即出声 →
         # 伴奏放行 → 双轨同步起播（偏差≈人声 preroll ~0.3s，<0.5s 恢复）。
@@ -1914,7 +1914,7 @@ class PlaybackMixin:
             except Exception:
                 _mute_remaining = None
             logger.info(
-                f"[EDTalk] 编排纯画面窗口内，音频延迟推送"
+                f"[RealFace] 编排纯画面窗口内，音频延迟推送"
                 f"（剩余约 {_mute_remaining if _mute_remaining is not None else '?'}s）："
                 f"{data_json.get('content', '')[:20]}")
             _waited = 0.0
@@ -1932,7 +1932,7 @@ class PlaybackMixin:
                     except Exception:
                         pass
                     logger.warning(
-                        f"[EDTalk] 编排静默窗口等待已超 60s（当前 {_waited:.0f}s，"
+                        f"[RealFace] 编排静默窗口等待已超 60s（当前 {_waited:.0f}s，"
                         f"上限 {_CHOREO_MUTE_MAX_WAIT:.0f}s）——后续音频级联延迟，"
                         f"排查编排窗口素材时长或看门狗状态")
             if _mute_punch_done:
@@ -1944,7 +1944,7 @@ class PlaybackMixin:
             if _safe_in_mute_window():
                 # 防呆上限兜底：仍处窗口也照推（宁可口型出现不丢语音）
                 logger.warning(
-                    f"[EDTalk] 纯画面窗口等待超 {_CHOREO_MUTE_MAX_WAIT}s，降级照推"
+                    f"[RealFace] 纯画面窗口等待超 {_CHOREO_MUTE_MAX_WAIT}s，降级照推"
                     f"（problem=窗口未按时结束；cause=编排看门狗异常；fix=检查编排状态）")
         # 前奏对齐+序列锚（2026-11-09 失步根修）：song 切片首段推送前——
         # start_s>0（vocal 前奏静音=伴奏先起）时伴奏门提前放行（伴奏起播即
@@ -2025,23 +2025,23 @@ class PlaybackMixin:
                     except Exception:
                         pass
         # 在飞条目登记（2026-11-16 段间让位批次）：push 受理前登记当前消费
-        # 条目——EDTalk 消费时序锚（组原子门/窗口机制依赖）；push 返回后由
+        # 条目——RealFace 消费时序锚（组原子门/窗口机制依赖）；push 返回后由
         # finally 统一清理。（2026-11-21 动态文案触发门改为只看待合成消息
         # 队列——原 task_scheduler._is_playback_idle 三条件门退役，在飞登记
         # 不再作为触发门判定依据。）
-        self._edtalk_current_entry = data_json
+        self._realface_current_entry = data_json
         # T7/d3（2026-11-05）：song 切片跳过飞行等待——切片时序
         # 锚定伴奏（uc4b），人声起即停答谢=push 即 flush 替换
         # （e5 口径：替换生效时刻=本次 push 受理时刻，非推送发起）
         _wait_flight = not (data_json.get("type") == "song"
                             and data_json.get("song_segment"))
         try:
-            _push_ok = await self.edtalk_client.push_full(
+            _push_ok = await self.realface_client.push_full(
                 voice_tmp_path, content=data_json.get("content", ""),
                 wait_flight=_wait_flight,
             )
         finally:
-            self._edtalk_current_entry = None
+            self._realface_current_entry = None
             if _backing_gate is not None:
                 # 伴奏起播门放行（2026-11-04 人声对齐）：push_full 返回=
                 # 人声受理（preroll ~0.3s 后出声）→ 伴奏此刻起播，双轨同步。
@@ -2080,7 +2080,7 @@ class PlaybackMixin:
             if _anchor is not None:
                 if _anchor.get("t0") is None:
                     _anchor["t0"] = _pushed_at  # start_s=0 首段：受理即零点
-                _seg_dur = float(getattr(self.edtalk_client,
+                _seg_dur = float(getattr(self.realface_client,
                                          "last_duration_s", 0.0) or 0.0)
                 if _seg_dur > 0:
                     # R4f 加法化：受理+preroll+段时长=帧锁定播完的物理估计
@@ -2112,19 +2112,19 @@ class PlaybackMixin:
             logger.info(
                 f"[song] 段推送受理 seq={_seg_meta.get('seq')}/"
                 f"{_seg_meta.get('total')} start_s={_seg_meta.get('start_s')} "
-                f"时长={float(getattr(self.edtalk_client, 'last_duration_s', 0.0) or 0.0):.1f}s")
+                f"时长={float(getattr(self.realface_client, 'last_duration_s', 0.0) or 0.0):.1f}s")
         # 字幕时序对齐（2026-10-28 修复）：推送点=push_full 返回后
         # ——此刻音频已被数字人受理、即将出声（preroll 缓冲 ~0.3s）。
         # 原推送点在 push_full 之前，未计入其内部的上一句飞行等待
-        # （时长×1.2 + buffer_depth 回落，edtalk_client
+        # （时长×1.2 + buffer_depth 回落，realface_client
         # ._wait_flight_complete），字幕系统性超前一句（字幕N 显示时
         # 数字人正在播 N-1）。
         await self._captions_push(data_json)
         # 动作编排完成回调（/autoplan 2026-10-21 批次，义务 CL-2/D-2）：
-        # EDTalk push 路径每条目完成处（push_full 返回=单飞行句完成判定）。
+        # RealFace push 路径每条目完成处（push_full 返回=单飞行句完成判定）。
         # G1（2026-10-28）：builtin 播放器的完成回传已由 audio_core 注册
         # 完成回调补齐（_fire_completion 携带条目 type/content）——两路
-        # 互斥不双报（EDTalk 激活走本路径，未激活走 builtin 播放回调）。
+        # 互斥不双报（RealFace 激活走本路径，未激活走 builtin 播放回调）。
         # 2026-11-25 问题①修复：文案分段**末段**回执延迟至服务端显示完成
         # ——push_full 返回=受理（pending 提前放行时可早于本段开播一段），
         # 受理点即发回执使 copy_done 提前落位，exit 立切截掉末句尾字
@@ -2135,27 +2135,27 @@ class PlaybackMixin:
                 and int((data_json["split_group"] or {}).get("seq", 0))
                 == int((data_json["split_group"] or {}).get("total", 1)) - 1
                 and _push_ok):
-            await self.edtalk_client.wait_last_push_displayed()
+            await self.realface_client.wait_last_push_displayed()
         self._notify_choreo_complete(data_json)
         # G2（2026-10-28 消费回传批次）：Sort 侧显式消费回执
-        # （消费完成点①——EDTalk push 路径；report_consumed 内部吞异常）
+        # （消费完成点①——RealFace push 路径；report_consumed 内部吞异常）
         self.report_consumed(
             data_json.get("type", ""), data_json.get("content", ""))
         # T7/d3/e5：答谢被替换观测——song 切片 push 受理=上一非
         # song 条目被服务端 flush 替换（d3「人声起立即停止答谢」；
         # 替换视为消费完成——回执已在其 push 返回处上报，此处补
         # 替换事件分桶）。首条目（prev=None）不算替换。
-        _prev_type = getattr(self, "_edtalk_prev_type", None)
+        _prev_type = getattr(self, "_realface_prev_type", None)
         if (data_json.get("type") == "song"
                 and _prev_type is not None and _prev_type != "song"):
             try:
                 from utils.obs_stats import record_drop
-                record_drop("edtalk_answer_replaced")
+                record_drop("realface_answer_replaced")
             except Exception:
                 pass
-            logger.info("[EDTalk] 答谢被切片替换（d3 人声起即停，"
+            logger.info("[RealFace] 答谢被切片替换（d3 人声起即停，"
                         "视为消费完成）")
-        self._edtalk_prev_type = data_json.get("type")
+        self._realface_prev_type = data_json.get("type")
         # T8/X1/e7（2026-11-05 批次）：间奏插播观测——
         # a) 插入事件：song 在播中非 song 条目推送（插播发生）
         # b) 积压条数：song 切片 push 时待播放队列中非 song 条目
@@ -2186,7 +2186,7 @@ class PlaybackMixin:
                 record_latency(_t.time() - float(_enq))
         except Exception:
             pass
-        # ② 点歌切片末段清理（EDTalk 路径即时清）
+        # ② 点歌切片末段清理（RealFace 路径即时清）
         self._cleanup_song_segment_if_last(data_json)
 
     async def only_play_audio(self):
@@ -2267,34 +2267,34 @@ class PlaybackMixin:
                     voice_tmp_path = data_json["voice_path"]
 
                     # 字幕推送时序对齐（2026-10-25 用户实测批次）：出队公共段 push 已
-                    # 退役——推送点=开播精确位：EDTalk→push_full 返回后（_captions_push）；
+                    # 退役——推送点=开播精确位：RealFace→push_full 返回后（_captions_push）；
                     # builtin 由 F3 开播回调在真实起播时刻推送（audio_core 接线，最精确）。
 
                     # 消费回传机制（2026-10-30 审查批次）：播放完成回执驱动下一条
-                    # 取用（builtin 完成回调/EDTalk push_full 返回=消费完成点），无需
+                    # 取用（builtin 完成回调/RealFace push_full 返回=消费完成点），无需
                     # 冗余的间隔等待——「播放间隔min/max」配置随本批次退役移除
                     # （原 A4 改名键 play_interval_min/max 与旧键 normal_interval_min/max
                     # 一并清理；A2 pydub 随机变速路径已于 2026-10-22 退役删除，变速
                     # 在合成侧经 TTS 引擎参数生效，见 synthesis_manager）。
 
-                    # 根据接入的虚拟身体类型执行不同逻辑（2026-10-22：metahuman_stream 驱动退役，EDTalk 分流为唯一特殊路径）
-                    # EDTalk 实时推理模式（EDTalk功能集成计划 §4.3.3）：跳过本地播放——
-                    # EDTalk 端 sounddevice 帧锁定播放（本地播放会双声），TTS 落盘
+                    # 根据接入的虚拟身体类型执行不同逻辑（2026-10-22：metahuman_stream 驱动退役，RealFace 分流为唯一特殊路径）
+                    # RealFace 实时推理模式（RealFace功能集成计划 §4.3.3）：跳过本地播放——
+                    # RealFace 端 sounddevice 帧锁定播放（本地播放会双声），TTS 落盘
                     # （含变速）后仅推送 /audio/push_full。推送协程内阻塞等待完成
                     # 判定（背压），失败降级记录不阻塞直播主流程。
                     # v2.2 流程优化（flowchartTD |助播流程| 边）：助播条目绕过数字人。
-                    # R5b（2026-11-11 用户纠错）：借位条目**走正常 EDTalk 路由**
+                    # R5b（2026-11-11 用户纠错）：借位条目**走正常 RealFace 路由**
                     # （推数字人、口型推理——数字人对插播音频做口型），此前
                     # 「本地外放」理解错误已回滚。插播只发生在人声静音窗口
                     # （预算预检+时间戳调度），人声有声段不被打断。
-                    if routes_to_edtalk(data_json, self.config):
+                    if routes_to_realface(data_json, self.config):
                         # T2-批（2026-11-06 协作机制流程审查，W2 根修）：分支内
                         # 任何异常逃逸（含 CancelledError 穿透）由 finally 兜底
                         # 清理伴奏闪避现场（原释放点仅在正常完成路径，逃逸即
-                        # 悬挂）。分支体提取为 _consume_edtalk_entry 逐字保持。
+                        # 悬挂）。分支体提取为 _consume_realface_entry 逐字保持。
                         _consumed_ok = False
                         try:
-                            await self._consume_edtalk_entry(data_json, voice_tmp_path)
+                            await self._consume_realface_entry(data_json, voice_tmp_path)
                             _consumed_ok = True
                         finally:
                             # 伴奏闪避（2026-11-12 伴奏闪避批次）：**受理=
@@ -2313,7 +2313,7 @@ class PlaybackMixin:
                         # 「音频播放器」选择配置退役移除——外部 AUDIO_PLAYER HTTP 客户端
                         # 与 pygame 直播分支随配置一并删除（消费回传/999 暂停-续播/
                         # F3 开播字幕均由 builtin 承接）。
-                        # 2026-11-04 本地整轨（用户优化）：EDTalk 未激活时 song 条目播
+                        # 2026-11-04 本地整轨（用户优化）：RealFace 未激活时 song 条目播
                         # 完整混音成品（full_path，一键翻唱三产物之一，前端预览同源）——
                         # 原实现仅播人声轨（清唱，伴奏轨在本地路径无消费方）。整轨降级/
                         # 翻唱自动插播消息本身即整轨（full_path 空→不替换），行为不变；
@@ -2323,7 +2323,7 @@ class PlaybackMixin:
                             _full = data_json.get("full_path") or ""
                             if _full and os.path.isfile(_full):
                                 _local_voice = _full
-                                logger.info(f"[song] EDTalk 未激活，整轨播放（前端预览同源）：{_full}")
+                                logger.info(f"[song] RealFace 未激活，整轨播放（前端预览同源）：{_full}")
                         if "insert_index" in data_json:
                             data_json = {
                                 "type": data_json["type"],
@@ -2374,7 +2374,7 @@ class PlaybackMixin:
                             pass
                         self._notify_choreo_complete(data_json)
                         # 伴奏闪避（2026-11-12 伴奏闪避批次）：builtin 移交≈
-                        # 助播借位出声点 → 压低+受理口径定时恢复（同 EDTalk
+                        # 助播借位出声点 → 压低+受理口径定时恢复（同 RealFace
                         # 面）；移交异常由外层 except 兜底（AC-006）
                         if _borrowed:
                             self._backing_duck_hold()
@@ -2402,7 +2402,7 @@ class PlaybackMixin:
 
 
     def _notify_choreo_complete(self, data_json):
-        """编排播完回调（M3 提取，2026-10-28 消费批次：EDTalk/builtin 两路共用）。
+        """编排播完回调（M3 提取，2026-10-28 消费批次：RealFace/builtin 两路共用）。
         O6：choreo_step_id 随条目透传——按实例序号精确匹配（同内容重复入队不误配），
         未透传路径编排侧退回 (type,content) 匹配。异常隔离（失败退编排 F1 超时
         兜底，不影响播放循环）。
@@ -2472,7 +2472,7 @@ class PlaybackMixin:
     async def _captions_push(self, data_json):
         """字幕推送（时序对齐版，2026-10-25 用户实测批次）：调用点=音频进
         数字人服务器/系统开播前一刻。原出队公共段推送随队列积压与编排静默
-        窗口系统性超前（EDTalk 场景可达分钟级），已退役。全捕获（S4：字幕
+        窗口系统性超前（RealFace 场景可达分钟级），已退役。全捕获（S4：字幕
         错误不得传播进播放循环）。"""
         try:
             manager = get_captions_manager()
@@ -2484,18 +2484,18 @@ class PlaybackMixin:
     def stop_current_audio(self):
         """停止当前播放的音频
 
-        EDTalk 模式（2026-11-16 聊天审查批次·打断闭嘴）：音频进入口型推理的
+        RealFace 模式（2026-11-16 聊天审查批次·打断闭嘴）：音频进入口型推理的
         方式=整句 push_full——服务端只要还有音频在消费就持续推理口型，打断时
         推送静音触发服务端 flush 替换（d3 替换语义）→ 数字人立即闭嘴。
-        （此前语义：EDTalk 端无 flush-audio 契约端点、静默跳过——已由
-        EDTalkClient.flush_silence 以 push 静音方式补齐，不再依赖新契约端点。）
+        （此前语义：RealFace 端无 flush-audio 契约端点、静默跳过——已由
+        RealFaceClient.flush_silence 以 push 静音方式补齐，不再依赖新契约端点。）
         """
-        if is_edtalk_active(self.config):
+        if is_realface_active(self.config):
             # 2026-11-10 F5/D15：伴奏子进程纳入停止链（协作 stop_event→短等
             # →terminate 兜底+exitcode 观测；daemon 线程时代不纳入治理属既有
             # 缺口，子进程化后缺口可见化）
             self._stop_backing_player()
-            client = getattr(self, "edtalk_client", None)
+            client = getattr(self, "realface_client", None)
             if client is not None:
                 client.flush_silence()
             return

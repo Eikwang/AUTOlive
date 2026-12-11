@@ -10,7 +10,7 @@
 三断言（R2/R4/R10 收口）：
   1. builtin 播放 + 完成回调 + 停止（本地回放，无外部依赖）
   2. 字幕链路：/captions 页可达 + socket.io 连接 + config_update 初始同步（D1）
-  3. EDTalk 模式字幕偏移实测 <0.5s（R10；EDTalk 未激活时跳过）
+  3. RealFace 模式字幕偏移实测 <0.5s（R10；RealFace 未激活时跳过）
 """
 import argparse
 import json
@@ -193,21 +193,21 @@ def check_captions(base_url):
         report("captions.connect+D1初始同步", False, f"socket.io 连接失败：{e}")
 
 
-def check_edtalk_offset(base_url, config_path="config.json"):
-    """断言3：EDTalk 模式字幕偏移实测（R10；未激活时跳过）"""
+def check_realface_offset(base_url, config_path="config.json"):
+    """断言3：RealFace 模式字幕偏移实测（R10；未激活时跳过）"""
     try:
-        from utils.edtalk_realtime.helpers import is_edtalk_active
+        from utils.realface_realtime.helpers import is_realface_active
         from utils.config import Config
         cfg = Config(config_path)
-        if not is_edtalk_active(cfg):
-            print("[SKIP] EDTalk 未激活——偏移实测在 EDTalk 模式首播时进行（R10 义务保持）")
+        if not is_realface_active(cfg):
+            print("[SKIP] RealFace 未激活——偏移实测在 RealFace 模式首播时进行（R10 义务保持）")
             return
     except Exception as e:
-        print(f"[SKIP] EDTalk 状态判定失败：{e}")
+        print(f"[SKIP] RealFace 状态判定失败：{e}")
         return
     # 实测方案：触发一次 TTS 推送并记录字幕页收到 message 的时间与音频起点差。
-    # 首日实施时在 EDTalk 模式下运行本脚本并人工比对（自动化注入点已预留）。
-    print("[TODO] EDTalk 偏移自动化测量需实时推理服务在跑：连接 /edtalk_status 后触发")
+    # 首日实施时在 RealFace 模式下运行本脚本并人工比对（自动化注入点已预留）。
+    print("[TODO] RealFace 偏移自动化测量需实时推理服务在跑：连接 /realface_status 后触发")
     print("       一句 TTS，比对字幕 message 到达时间与 push_full 时间差 <0.5s（R10）")
 
 
@@ -237,7 +237,7 @@ def main():
         check_audio()
     if not only_audio:
         check_captions(base_url)
-        check_edtalk_offset(base_url)
+        check_realface_offset(base_url)
 
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n=== 冒烟结果：{len(RESULTS) - len(failed)}/{len(RESULTS)} 通过 ===")

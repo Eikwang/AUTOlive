@@ -81,7 +81,7 @@ def _choreographer():
 def _apply_rules_sync(ch, node: dict) -> dict:
     """规则热应用+持久化同步体（2026-11-11 断联根修抽出：供 to_thread 调用）。
 
-    apply_config 内含 EDTalk 可达性探测（同步 HTTP）与规则重算；
+    apply_config 内含 RealFace 可达性探测（同步 HTTP）与规则重算；
     _write_choreography_section 为 config.json 原子改写——原在 async handler
     内同步执行，阻塞主进程 API 事件循环（webui 编排页「应用」按钮期间
     /choreography/status 轮询全体变慢）。持久化条件（C5-1 语义）逐行保持。
@@ -89,10 +89,10 @@ def _apply_rules_sync(ch, node: dict) -> dict:
     result = ch.apply_config(node)
     persisted = False
     # 持久化条件（C5-1 语义，2026-11-04 实测校正）：applied（换装成功）、
-    # edtalk_unreachable（已保存、暂未生效）或 staged（C5 暂存换装 2026-11-27：
+    # realface_unreachable（已保存、暂未生效）或 staged（C5 暂存换装 2026-11-27：
     # 序列执行中接受写入，下个回默认点自动应用——配置必然生效，照常持久化）。
     # worker 启动失败（已回滚）不持久化——防写回未生效状态。
-    if (result.get("applied") or result.get("reason") == "edtalk_unreachable"
+    if (result.get("applied") or result.get("reason") == "realface_unreachable"
             or result.get("staged")):
         persisted = _write_choreography_section(node)
         if not persisted:
@@ -131,7 +131,7 @@ def register_choreography_routes(app, config) -> None:
 
     2026-11-11 遗留债收编（webui 断联根修同源类）：主进程 uvicorn 亦为单
     事件循环——三 handler 内的阻塞体（get_state 状态锁、apply_config 的
-    EDTalk 同步探测+规则重算+config.json 原子改写、simulate_trigger 与
+    RealFace 同步探测+规则重算+config.json 原子改写、simulate_trigger 与
     worker 互锁）原同步执行，编排页轮询/应用期间冻结主 API 循环。一律
     asyncio.to_thread 移工作线程；守卫
     tests/features/test_orchestration_syscmd_off_event_loop.py。

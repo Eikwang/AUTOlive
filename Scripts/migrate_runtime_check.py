@@ -2,7 +2,7 @@
 """
 runtime312 环境迁移校验面（T7，/autoplan main-20261106-173018 批次 X3）
 
-迁移五步序列的"清键+校验"执行器（前两步=停机预检与 copy_edtalk.py 复制，
+迁移五步序列的"清键+校验"执行器（前两步=停机预检与 copy_realface.py 复制，
 见计划 X3/C2/F1；本脚本覆盖后三步：自检→清键→五项复验）。
 
 用法（AUTOlive 根目录）：
@@ -33,7 +33,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(REPO_ROOT, "config.json")
 BAK_PATH = CONFIG_PATH + ".migration.bak"
 REPO_RUNTIME = os.path.join(REPO_ROOT, "runtime312", "python.exe")
-EXTERNAL_RUNTIME = r"D:\AI\EDTalk\runtime312\python.exe"
+EXTERNAL_RUNTIME = r"D:\AI\RealFace\runtime312\python.exe"
 
 sys.path.insert(0, REPO_ROOT)
 

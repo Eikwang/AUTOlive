@@ -40,7 +40,7 @@ def test_get_base_path_source():
 
 
 def test_runtime_python_frozen(frozen_at):
-    """EDTalk/fastrag/主系统链：frozen 下解析 = <base>/runtime312/python.exe。"""
+    """RealFace/fastrag/主系统链：frozen 下解析 = <base>/runtime312/python.exe。"""
     want = frozen_at / "runtime312" / "python.exe"
     want.parent.mkdir()
     want.write_bytes(b"")
@@ -75,19 +75,19 @@ def test_ensure_junctions_recreates(tmp_path, monkeypatch):
     """首启 junction 幂等重建：zip 解包后（无链接）三链接重建成功。"""
     from webui import _ensure_junctions
     # 物理目标
-    (tmp_path / "models" / "edtalk").mkdir(parents=True)
+    (tmp_path / "models" / "realface").mkdir(parents=True)
     (tmp_path / "models" / "gpt_sovits").mkdir(parents=True)
     (tmp_path / "runtime312").mkdir()
     # runtime 占位（2026-11-27 审查修复 #8）：junction 断言的目标文件必须
     # 真实存在——原 `... or True` 恒真断言在链接重建失败时静默放过
     (tmp_path / "runtime312" / "python.exe").write_bytes(b"")
-    # 发行包形态：无任何链接（edtalk/、apps/ 为纯目录树）
-    (tmp_path / "edtalk").mkdir()
+    # 发行包形态：无任何链接（realface/、apps/ 为纯目录树）
+    (tmp_path / "realface").mkdir()
     (tmp_path / "apps" / "gpt-sovits" / "GPT_SoVITS").mkdir(parents=True)
 
     _ensure_junctions(tmp_path)
-    assert (tmp_path / "edtalk" / "ckpts" / "Audio2Lip.pt").exists() or \
-        (tmp_path / "edtalk" / "ckpts").is_dir()
+    assert (tmp_path / "realface" / "ckpts" / "Audio2Lip.pt").exists() or \
+        (tmp_path / "realface" / "ckpts").is_dir()
     assert (tmp_path / "apps" / "gpt-sovits" / "GPT_SoVITS" /
             "pretrained_models").is_dir()
     assert (tmp_path / "apps" / "gpt-sovits" / "runtime" / "python.exe").exists()
@@ -125,12 +125,12 @@ def test_bootstrap_noop_in_source_mode(monkeypatch):
     assert os.getcwd() == before_cwd
 
 
-def test_edtalk_resolve_interpreter_delegates(tmp_path, monkeypatch):
-    """EDTalk/fastrag 启动点经 resolve_interpreter → 注册中心（薄委托等价）。"""
-    from utils.edtalk_realtime import runtime as ed_rt
+def test_realface_resolve_interpreter_delegates(tmp_path, monkeypatch):
+    """RealFace/fastrag 启动点经 resolve_interpreter → 注册中心（薄委托等价）。"""
+    from utils.realface_realtime import runtime as ed_rt
     sentinel = str(tmp_path / "sentinel.exe")
     monkeypatch.setattr(rp, "runtime_python", lambda config=None: sentinel)
-    assert ed_rt.resolve_interpreter({"edtalk_realtime": {}}) == sentinel
+    assert ed_rt.resolve_interpreter({"realface_realtime": {}}) == sentinel
 
 
 def test_main_system_three_adaptation_points():

@@ -10,10 +10,10 @@
     ├── models/            # 统一模型根（A2 新布局直拷，无 junction）
     ├── runtime312/        # 全量解释器（排除 __pycache__）
     ├── apps/              # gpt-sovits + rvc + aicovergen（/XJ 排除 junction）
-    └── edtalk/            # 运行时子集（排除 test_data 1TB / 残留）
+    └── realface/            # 运行时子集（排除 test_data 1TB / 残留）
 
 关键设计：**发行包不含任何 junction**（zip 无法携带）——三个 junction
-（edtalk/ckpts、apps/gpt-sovits/pretrained_models、apps/gpt-sovits/runtime）
+（realface/ckpts、apps/gpt-sovits/pretrained_models、apps/gpt-sovits/runtime）
 由 webui.py frozen 引导块首启幂等重建；注册中心绝对路径解析为第二保障。
 
 用法（仓库根）：
@@ -65,8 +65,8 @@ CLEAN_SUFFIXES = (".bak",)
 COPY_ITEMS = [
     ("runtime312", "runtime312", ["__pycache__"], ["*.bak"]),
     ("apps", "apps", ["__pycache__"], ["*.bak"]),
-    # edtalk 运行时子集：test_data 1TB / 训练残留 / junction(ckpts, /XJ) 排除
-    ("edtalk", "edtalk",
+    # realface 运行时子集：test_data 1TB / 训练残留 / junction(ckpts, /XJ) 排除
+    ("realface", "realface",
      ["test_data", "__pycache__", "logs", "train_progress", "ckpts"], ["*.bak"]),
     ("models", "models", ["__pycache__"], ["*.bak"]),
     ("frontend", "frontend", ["__pycache__"], ["*.bak"]),
@@ -75,7 +75,8 @@ COPY_ITEMS = [
 ]
 # 根级平铺文件（主系统源码 + 回退保障：runtime312\python.exe webui.py 仍可用）
 ROOT_FILES = ["main.py", "webui.py", "config.example.json",
-              "Scripts/autolive_entry.py"]  # NiceGUI script mode 重执行入口
+              "Scripts/autolive_entry.py",  # NiceGUI script mode 重执行入口
+              "Scripts/migrate_edtalk_to_realface.py"]  # 机构包升级迁移（Eng F14：升级文档引用的脚本必须在包内）
 # config/ 运行时目录随包（2026-12-05 ENG-native H1）：utils/config.py:116 启动加载
 # config/base.json+platforms/*，GSV 托管默认 -c 指 config/tts_infer_probe.yaml——
 # 缺目录=多文件配置静默降级+GSV 拉起即死
@@ -227,14 +228,14 @@ def validate() -> list:
     need("apps/gpt-sovits/GPT_SoVITS", "configs")
     need("apps/rvc")
     need("apps/aicovergen")
-    need("edtalk/realtime_serve", "*.py")
-    need("edtalk/networks", "*.py")
-    need("edtalk/fastrag")
+    need("realface/realtime_serve", "*.py")
+    need("realface/networks", "*.py")
+    need("realface/fastrag")
     # models 统一根（A2 布局；tuber 允许空——M2 裁剪分支合法，manifest 标注 trimmed）
-    for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "edtalk", "tuber"):
+    for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "realface", "tuber"):
         need(f"models/{sub}")
     # junction 目标物理存在（首启重建依赖）
-    need("models/edtalk/Audio2Lip.pt")
+    need("models/realface/Audio2Lip.pt")
     need("models/gpt_sovits/s1v3.ckpt")
     # config/ 运行时目录（ENG-native H1）：启动加载 + GSV 托管 yaml
     need("config/base.json")
@@ -307,7 +308,7 @@ def write_manifest(tuber_trimmed: bool = False) -> None:
         "source_commit": src_commit,
         "layout": "models/ 统一根 + 首启 junction 重建（zip 无链接）",
         "junctions_first_run": [
-            "edtalk/ckpts -> models/edtalk",
+            "realface/ckpts -> models/realface",
             "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
             "apps/gpt-sovits/runtime -> runtime312",
         ],

@@ -11,7 +11,7 @@ AUTOlive 内置的直播弹幕监听能力（12 平台，进程内运行）。�
 **阶段 0｜环境自检**（runtime312 环境）：
 
 ```bat
-D:\AI\EDTalk\runtime312\python.exe -m pip check
+D:\AI\RealFace\runtime312\python.exe -m pip check
 ```
 
 预期输出 `No broken requirements found`。组件钉版依赖已实测就位：protobuf 7.35.1 / quickjs 1.19.4 / aiohttp 3.14.3 / websockets 16.1.1 / pydantic 2.13.4。
@@ -19,7 +19,7 @@ D:\AI\EDTalk\runtime312\python.exe -m pip check
 **阶段 1｜冒烟（目标 <2 分钟）**：
 
 ```bat
-D:\AI\EDTalk\runtime312\python.exe -X utf8 tests\smoke_danmaku.py
+D:\AI\RealFace\runtime312\python.exe -X utf8 tests\smoke_danmaku.py
 ```
 
 预期 `[PASS] 进程内端到端冒烟通过（…TTHW=…s）`——进程内 Bridge → 队列桥 → 活跃路由 → stub 对话链全链打通。
@@ -166,7 +166,7 @@ D:\AI\EDTalk\runtime312\python.exe -X utf8 tests\smoke_danmaku.py
 - **浸泡门槛（R8）**：上线后连续 7 个直播时段主进程零"组件致重启"方视为整合完成。日志锚点：`[danmaku_listener]`（守护重建/停机）、`[send-guard]`（熔断/限速/overrides 解析）、sender 异常栈（审计 result 行 reason_code）、`web_console_error` 事件；**发送常驻会话异常单列计数**（守护重建计数仅覆盖监听 Bridge）。两周内 ≥2 次主进程异常（组件致）→ 自动复议独立进程形态（UC-1 复议，输入=R8 故障域数据）。
 - 运维详单：上游 `D:\AI\DanmakuListener\docs\ops\send-runbook.md`（不随拷贝，仅供对证）。
 
-## fastrag-python 本地补丁台账（2026-10-15 EDTalk 整合批次，Eng F-E10 纪律）
+## fastrag-python 本地补丁台账（2026-10-15 RealFace 整合批次，Eng F-E10 纪律）
 
 | # | 文件 | 变更 | 原因 | 上游 HEAD |
 |---|---|---|---|---|

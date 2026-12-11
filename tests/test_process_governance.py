@@ -2,7 +2,7 @@
 """
 进程治理守卫（2026-11-07 批次：停止零残留——用户诉求）
 
-- stop_programs 四层全覆盖：registry 全停 / 外围（edtalk/fastrag）/ main 树 /
+- stop_programs 四层全覆盖：registry 全停 / 外围（realface/fastrag）/ main 树 /
   收尸兜底——原实现只停 main（残留直接根源）
 - ManagedProcess.stop 树杀（taskkill /F /T）——terminate 不带子树=孤儿根源
 - 收尸标记不含 api_v2（backend=api 用户自备，F11 不杀）
@@ -25,7 +25,7 @@ def test_stop_programs_four_layers():
     """停止零残留：四层顺序齐全（registry/外围/main/收尸）。"""
     src = _read("frontend/main.py")
     assert "for svc in ServiceRegistry.instance().all()" in src, "缺①registry 全停"
-    assert 'for name in ("edtalk_realtime", "fastrag")' in src, "缺②外围停止（残留直接根源）"
+    assert 'for name in ("realface_realtime", "fastrag")' in src, "缺②外围停止（残留直接根源）"
     assert 'self.stop_program("main")' in src, "缺③主系统树"
     assert "_reap_orphan_processes()" in src, "缺④收尸兜底"
 

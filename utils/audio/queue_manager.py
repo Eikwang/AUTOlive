@@ -1109,7 +1109,7 @@ class QueueMixin:
     def report_consumed(self, qtype: str = "", content: str = ""):
         """音频条目真实消费完成回执。
 
-        接入点：playback_manager EDTalk push_full 返回处 + audio_core builtin
+        接入点：playback_manager RealFace push_full 返回处 + audio_core builtin
         完成回调转发处（两路消费互斥不双报，G1）。维护环形回执窗+累计计数，
         供排序层/观测面查询（get_consumption_stats）；当前无排序决策依赖，
         仅观测透出（TODOS 2026-10-27 批 #1）。异常吞掉——回执不得影响消费链。"""
@@ -1122,7 +1122,7 @@ class QueueMixin:
                 QueueMixin._consumed_by_type[t] = QueueMixin._consumed_by_type.get(t, 0) + 1
                 # 分类型最近回执单调时刻（G2 扩展 2026-11-26）：动态文案触发门
                 # 以「上一轮文案入队时刻之后的 trends_copywriting 消费回执」判定
-                # 上一文案消费完成——EDTalk 末段回执点=wait_last_push_displayed
+                # 上一文案消费完成——RealFace 末段回执点=wait_last_push_displayed
                 # （displayed 完成），builtin=完成回调，均为真实播完口径
                 QueueMixin._consumed_mono_by_type[t] = time.monotonic()
                 QueueMixin._consumed_receipts.append(receipt)
@@ -1282,17 +1282,17 @@ class QueueMixin:
 
         插播语义（2026-11-16 用户确认）收敛为：动态文案切分段（split_group，
         权重低）在播时，更高权重音频入队 → 本方法仅处理 builtin 本地声道让位
-        （d12）；EDTalk 路径无需打断——正在播的文案段播完后，消费循环按权重
+        （d12）；RealFace 路径无需打断——正在播的文案段播完后，消费循环按权重
         重新 pop，高权重音频先消费，剩余文案段自然续播（切回）。
 
         d12 通用高优让位（2026-11-05 批次，保留）：builtin 在播条目 + 新音频
         有效权重严格高于在播条目 → request_yield（song 让位给答谢——builtin
         整曲暂停=伴奏人声同停近似声明，e3；同权重/更低=排队不打断）。
-        **同声道前提**（2026-11-13 助播并行根修）：插播者路由 EDTalk（推
+        **同声道前提**（2026-11-13 助播并行根修）：插播者路由 RealFace（推
         数字人出声）时不让位——其不占本地声道，让位只会使在播条目陷入
         「暂停→插播者推数字人→队列空续播回退 1s」循环：语句中段切断
         （撕裂）+静默间隙（卡顿）+尾段逐次重放（重复），且违背助播并行
-        消费语义（2026-10-27 批次）；d12 原始场景=EDTalk 未激活同声道，
+        消费语义（2026-10-27 批次）；d12 原始场景=RealFace 未激活同声道，
         保持生效。
         **组原子让位门**（2026-11-17 组原子消费批次）：在播条目属于非动态
         文案切分段组 → 不让位（组原子语义：组播完前其他信息不得插入组中间，
@@ -1326,10 +1326,10 @@ class QueueMixin:
                     from utils.audio.playback_manager import ASSISTANT_PLAYBACK_TYPES
                     if data_json.get("type") in ASSISTANT_PLAYBACK_TYPES:
                         return
-                # 同声道前提（2026-11-13 助播并行根修）：插播者路由 EDTalk 时
-                # 不让位（routes_to_edtalk 单源判定，防条件漂移）
-                from utils.audio.playback_manager import routes_to_edtalk
-                if routes_to_edtalk(data_json, self.config):
+                # 同声道前提（2026-11-13 助播并行根修）：插播者路由 RealFace 时
+                # 不让位（routes_to_realface 单源判定，防条件漂移）
+                from utils.audio.playback_manager import routes_to_realface
+                if routes_to_realface(data_json, self.config):
                     return
                 # 组原子让位门（2026-11-17 组原子消费批次）：在播条目属于非
                 # 动态文案切分段组 → 不让位——组播完前其他信息不得插入组中间
@@ -2217,7 +2217,7 @@ class QueueMixin:
                                     pass
 
             # 锁外收尾：D-22 待播舍弃通知与 barge-in/让位裁决（均不得持锁调用——前者内部
-            # 自取本锁，后者触达播放器 yield/EDTalk 打断事件）。原实现 discard 在插入前
+            # 自取本锁，后者触达播放器 yield/RealFace 打断事件）。原实现 discard 在插入前
             # 评估、interrupt 在各插入点后调用；现统一为「插入成功才触发」，触发集合
             # 不变（未插入路径原实现同样不触发 interrupt；talk 条目被满载丢弃时原
             # 实现会多发一次舍弃通知——该通知语义本就指向实际舍弃，丢弃场景不发更准）。

@@ -8,7 +8,7 @@
 - E1/A2：变速迁移（clamp / pitch 换算公式 / 合成侧随机源边界）
 - A6/R6(a)：reread type 透传（最高权重映射保持 500，签名不 TypeError）
 - A10：四句一切切分（四句上限 / 无标点 60 字兜底 / 末段平衡）
-- A11：门控（idle 本地音频 enable / EDTalk 推送链豁免）
+- A11：门控（idle 本地音频 enable / RealFace 推送链豁免）
 - A12：svc 失败不入队
 - F-2/F-3/F-5：builtin 暂停-续播状态机（pause 保持/让位挂起/弃置留痕/回退折算）
 - A5/F-4：优先级单源（settings 默认表无 priority_mapping + builtin provider 消费）
@@ -343,13 +343,13 @@ class TestPunctuationSplit:
 class _SynthHarness(SynthesisMixin):
     """SynthesisMixin 桩：继承真 Mixin（my_play_voice 真逻辑），仅桩掉外设依赖"""
 
-    def __init__(self, config, edtalk_active=False):
+    def __init__(self, config, realface_active=False):
         import utils.audio.synthesis_manager as sm
         self.config = config
         self.captured = []
-        self._edtalk_active = edtalk_active
-        self._orig_edtalk = sm.is_edtalk_active
-        sm.is_edtalk_active = lambda cfg: self._edtalk_active
+        self._realface_active = realface_active
+        self._orig_realface = sm.is_realface_active
+        sm.is_realface_active = lambda cfg: self._realface_active
         self._sm_module = sm
 
         class _Common:
@@ -362,7 +362,7 @@ class _SynthHarness(SynthesisMixin):
         self.common = _Common()
 
     def close(self):
-        self._sm_module.is_edtalk_active = self._orig_edtalk
+        self._sm_module.is_realface_active = self._orig_realface
 
     def data_priority_insert(self, type, data_json=None):
         self.captured.append((type, data_json))
@@ -379,15 +379,15 @@ def _run(coro):
 
 
 class TestGatingAndSvcFail:
-    def _harness(self, enable=True, edtalk=False):
+    def _harness(self, enable=True, realface=False):
         cfg = _FakeConfig(extra={
             ("play_audio", "enable"): enable,
         })
-        return _SynthHarness(cfg, edtalk_active=edtalk)
+        return _SynthHarness(cfg, realface_active=realface)
 
-    def test_edtalk_exempts_enable_for_tts_chain(self):
-        """A11/R2-A11：EDTalk 激活时 TTS 链豁免 enable（数字人音频不受影响）"""
-        h = self._harness(enable=False, edtalk=True)
+    def test_realface_exempts_enable_for_tts_chain(self):
+        """A11/R2-A11：RealFace 激活时 TTS 链豁免 enable（数字人音频不受影响）"""
+        h = self._harness(enable=False, realface=True)
         try:
             msg = {"type": "comment", "tts_type": "edge_tts", "content": "hi",
                    "config": {"max_len": 100, "max_char_len": 100}}
@@ -398,8 +398,8 @@ class TestGatingAndSvcFail:
             h.close()
 
     def test_enable_false_blocks_local_playback_insert(self):
-        """enable=false 且非 EDTalk：TTS 产物不入本地播放队列"""
-        h = self._harness(enable=False, edtalk=False)
+        """enable=false 且非 RealFace：TTS 产物不入本地播放队列"""
+        h = self._harness(enable=False, realface=False)
         try:
             msg = {"type": "comment", "tts_type": "edge_tts", "content": "hi",
                    "config": {"max_len": 100, "max_char_len": 100}}
@@ -410,7 +410,7 @@ class TestGatingAndSvcFail:
             h.close()
 
     def test_enable_true_inserts(self):
-        h = self._harness(enable=True, edtalk=False)
+        h = self._harness(enable=True, realface=False)
         try:
             msg = {"type": "comment", "tts_type": "edge_tts", "content": "hi",
                    "config": {"max_len": 100, "max_char_len": 100}}
@@ -429,7 +429,7 @@ class TestGatingAndSvcFail:
         失败不入队已随 voice_change 退役失效）；seam=none;
         no_claim=真实音频内容（mock 队列；单元级）
         """
-        h = self._harness(enable=True, edtalk=False)
+        h = self._harness(enable=True, realface=False)
         try:
             assert not hasattr(h, "voice_change"), "voice_change 已退役，不得残留"
             msg = {"type": "read_comment", "tts_type": "edge_tts", "content": "hi",
@@ -738,35 +738,35 @@ class TestUtilsMixinReloadReadsDisk:
 # ---------------------------------------------------------------------------
 
 class TestAssistantPlaybackRouting:
-    """routes_to_edtalk 路由判定：助播条目（assistant_anchor_text/audio）在
-    EDTalk 激活时也走本地外放（无口型语义），普通条目仍按 EDTalk 激活态分流。"""
+    """routes_to_realface 路由判定：助播条目（assistant_anchor_text/audio）在
+    RealFace 激活时也走本地外放（无口型语义），普通条目仍按 RealFace 激活态分流。"""
 
     @staticmethod
-    def _config(visual_body="edtalk_realtime", enable=True):
+    def _config(visual_body="realface_realtime", enable=True):
         class _Cfg:
             def get(self, *keys):
                 if keys == ("visual_body",):
                     return visual_body
-                if keys == ("edtalk_realtime", "enable"):
+                if keys == ("realface_realtime", "enable"):
                     return enable
                 return None
         return _Cfg()
 
-    def test_assistant_entry_bypasses_edtalk_even_when_active(self):
-        from utils.audio.playback_manager import routes_to_edtalk
-        cfg = self._config(visual_body="edtalk_realtime", enable=True)
+    def test_assistant_entry_bypasses_realface_even_when_active(self):
+        from utils.audio.playback_manager import routes_to_realface
+        cfg = self._config(visual_body="realface_realtime", enable=True)
         for t in ("assistant_anchor_text", "assistant_anchor_audio"):
-            assert routes_to_edtalk({"type": t, "content": "助播台词"}, cfg) is False
+            assert routes_to_realface({"type": t, "content": "助播台词"}, cfg) is False
 
-    def test_normal_entry_routes_to_edtalk_when_active(self):
-        from utils.audio.playback_manager import routes_to_edtalk
-        cfg = self._config(visual_body="edtalk_realtime", enable=True)
-        assert routes_to_edtalk({"type": "comment", "content": "普通回复"}, cfg) is True
+    def test_normal_entry_routes_to_realface_when_active(self):
+        from utils.audio.playback_manager import routes_to_realface
+        cfg = self._config(visual_body="realface_realtime", enable=True)
+        assert routes_to_realface({"type": "comment", "content": "普通回复"}, cfg) is True
 
-    def test_normal_entry_local_when_edtalk_inactive(self):
-        from utils.audio.playback_manager import routes_to_edtalk
-        cfg = self._config(visual_body="edtalk_realtime", enable=False)
-        assert routes_to_edtalk({"type": "comment", "content": "普通回复"}, cfg) is False
+    def test_normal_entry_local_when_realface_inactive(self):
+        from utils.audio.playback_manager import routes_to_realface
+        cfg = self._config(visual_body="realface_realtime", enable=False)
+        assert routes_to_realface({"type": "comment", "content": "普通回复"}, cfg) is False
 
     def test_assistant_types_match_producer_side(self):
         """助播类型字面量与产出/优先级映射侧同名（防两处漂移）。"""
@@ -1089,13 +1089,13 @@ class TestReplyGroupAbandonProtection:
 
 class TestPlaybackConsumptionHooks:
     """M3（消费批次）：播放路径消费回传（report_consumed+编排回调），
-    EDTalk/builtin 两路共用 _notify_choreo_complete 提取。
+    RealFace/builtin 两路共用 _notify_choreo_complete 提取。
 
     2026-10-30 审查批次：本地播放统一 builtin——原 外部/pygame 路径随
     「音频播放器」配置退役删除，三路收敛为两路；builtin 真实完成点经
     audio_core 注册的完成回调二次回执（G1，互斥不双报由回调注册点保证）。
     2026-11-15 批次：999 剩余重推随 999 机制退役，重推回执点移除——
-    playback_manager 内调用点=1（EDTalk 主路径）。
+    playback_manager 内调用点=1（RealFace 主路径）。
     """
 
     def test_source_wiring(self):
@@ -1103,7 +1103,7 @@ class TestPlaybackConsumptionHooks:
         from utils.audio import playback_manager
         src = inspect.getsource(playback_manager)
         assert src.count("report_consumed(") == 1, \
-            "playback_manager 调用点应恰 1（EDTalk 主路径；999 重推回执随退役移除）"
+            "playback_manager 调用点应恰 1（RealFace 主路径；999 重推回执随退役移除）"
         assert "_notify_choreo_complete" in src
         # 完成回传统一走 helper（既有 mute 守卫/song 直通另有 2 处合法调用点）
         assert src.count("get_choreographer()") <= 3
@@ -1184,12 +1184,12 @@ class TestT1ConcurrentInsert:
 
 # ---------------------------------------------------------------------------
 # T2-批（2026-11-06 协作机制流程审查，W2 根修；2026-11-15 批次改写）：
-# only_play_audio EDTalk 在飞条目登记（_edtalk_current_entry）finally 化——
-# 异常逃逸不再悬挂在飞登记（barge-in 钩子与闲时门按此判定「EDTalk 在飞」）
+# only_play_audio RealFace 在飞条目登记（_realface_current_entry）finally 化——
+# 异常逃逸不再悬挂在飞登记（barge-in 钩子与闲时门按此判定「RealFace 在飞」）
 # ---------------------------------------------------------------------------
 
-class _EdtalkConfig:
-    """only_play_audio 依赖的最小配置桩（EDTalk 激活态）"""
+class _RealfaceConfig:
+    """only_play_audio 依赖的最小配置桩（RealFace 激活态）"""
 
     def __init__(self, max_len=100):
         self._data = {
@@ -1199,8 +1199,8 @@ class _EdtalkConfig:
             ("filter", "message_queue_max_len"): 100,
             ("play_audio", "enable"): True,
             ("play_audio", "song_segment_seconds"): 0,
-            ("visual_body"): "edtalk_realtime",
-            ("edtalk_realtime", "enable"): True,
+            ("visual_body"): "realface_realtime",
+            ("realface_realtime", "enable"): True,
             ("talk", "continuous_talk"): False,
             ("webui", "ip"): "127.0.0.1",
             ("webui", "port"): 8086,
@@ -1212,8 +1212,8 @@ class _EdtalkConfig:
         return self._data.get(keys)
 
 
-class _EdtalkClientStub:
-    """edtalk_client 桩：push_full 受理成功；get_output_frames 恒 0"""
+class _RealfaceClientStub:
+    """realface_client 桩：push_full 受理成功；get_output_frames 恒 0"""
 
     def __init__(self):
         self.push_fired = threading.Event()
@@ -1247,7 +1247,7 @@ class _PlaybackHost(QueueMixin, PlaybackMixin):
         self.voice_tmp_path_queue_not_empty = threading.Condition(lock=self.voice_tmp_path_queue_lock)
         self.voice_tmp_path_queue_not_empty_flag = False
         self.config = config
-        self.edtalk_client = _EdtalkClientStub()
+        self.realface_client = _RealfaceClientStub()
 
 
 class TestFlightEntryLifecycle:
@@ -1272,11 +1272,11 @@ class TestFlightEntryLifecycle:
         return t
 
     def test_exception_escape_clears_flight_entry(self):
-        """W2（2026-11-15 批次改写）：EDTalk 分支异常逃逸（push 成功后字幕推送
-        注入失败）→ 在飞登记 _edtalk_current_entry 必须清理（finally）。修复前：
+        """W2（2026-11-15 批次改写）：RealFace 分支异常逃逸（push 成功后字幕推送
+        注入失败）→ 在飞登记 _realface_current_entry 必须清理（finally）。修复前：
         清理点仅在正常完成路径，逃逸即悬挂——barge-in 钩子与闲时门会把死引用
-        当作「EDTalk 在飞」误判。"""
-        host = _PlaybackHost(_EdtalkConfig())
+        当作「RealFace 在飞」误判。"""
+        host = _PlaybackHost(_RealfaceConfig())
 
         async def _boom(_data):
             raise RuntimeError("injected failure after push")
@@ -1286,31 +1286,31 @@ class TestFlightEntryLifecycle:
         # 先入队（worker 已起，condition notify 正常唤醒）
         r = host.data_priority_insert("待播放音频列表", {"type": "reread_top_priority", "voice_path": "x.wav", "content": "复读取词"})
         assert r["code"] == 200
-        assert host.edtalk_client.push_fired.wait(5), "push_full 未被受理"
-        assert self._wait_until(lambda: getattr(host, "_edtalk_current_entry", None) is None), \
+        assert host.realface_client.push_fired.wait(5), "push_full 未被受理"
+        assert self._wait_until(lambda: getattr(host, "_realface_current_entry", None) is None), \
             "异常逃逸后在飞登记未清理（finally 缺失）"
         # 逃逸后可直接再入队同类型条目（闲时门/barge-in 判定面恢复正常）
         r2 = host.data_priority_insert("待播放音频列表", {"type": "reread_top_priority", "voice_path": "y.wav", "content": "复读取词-again"})
         assert r2["code"] == 200
-        assert self._wait_until(lambda: getattr(host, "_edtalk_current_entry", None) is None and host.edtalk_client.push_fired.is_set())
+        assert self._wait_until(lambda: getattr(host, "_realface_current_entry", None) is None and host.realface_client.push_fired.is_set())
 
     def test_normal_path_clears_after_complete(self):
         """正常路径回归：push 时在飞登记持有本条目、完成后清理（原语义不变）。"""
-        host = _PlaybackHost(_EdtalkConfig())
+        host = _PlaybackHost(_RealfaceConfig())
         flight_seen = {}
 
-        orig_push = host.edtalk_client.push_full
+        orig_push = host.realface_client.push_full
 
         async def push_full(pcm_path, content="", wait_flight=True):
-            flight_seen["during"] = getattr(host, "_edtalk_current_entry", None)
+            flight_seen["during"] = getattr(host, "_realface_current_entry", None)
             return await orig_push(pcm_path, content, wait_flight)
-        host.edtalk_client.push_full = push_full
+        host.realface_client.push_full = push_full
 
         self._start_worker(host)
         r = host.data_priority_insert("待播放音频列表", {"type": "reread_top_priority", "voice_path": "x.wav", "content": "复读取词"})
         assert r["code"] == 200
-        assert host.edtalk_client.push_fired.wait(5)
-        assert self._wait_until(lambda: getattr(host, "_edtalk_current_entry", None) is None)
+        assert host.realface_client.push_fired.wait(5)
+        assert self._wait_until(lambda: getattr(host, "_realface_current_entry", None) is None)
         assert isinstance(flight_seen.get("during"), dict), \
             "push 受理时刻在飞登记应已置位（barge-in 钩子/闲时门判定面）"
         assert flight_seen["during"].get("voice_path") == "x.wav"
@@ -1322,19 +1322,19 @@ class TestFlightEntryLifecycle:
 
 class TestT3ReceiptSingleSource:
     """本地（builtin）路径观测回执收敛至真实完成点单点——移交点不再双报。
-    源级断言钉死调用点面：playback_manager 仅 EDTalk 主路径一处、
+    源级断言钉死调用点面：playback_manager 仅 RealFace 主路径一处、
     audio_core 完成回调一处。（2026-11-15 批次：999 重推回执点随 999 机制退役。）"""
 
     def test_local_branch_has_no_observation_receipt(self):
         import inspect
         from utils.audio import playback_manager
         src = inspect.getsource(playback_manager)
-        # 模块内 report_consumed 调用点=1：EDTalk 主路径（R5b 本地外放回滚后
-        # 借位走 EDTalk 主路径，无独立回执点；本地 builtin 移交分支必须为零
+        # 模块内 report_consumed 调用点=1：RealFace 主路径（R5b 本地外放回滚后
+        # 借位走 RealFace 主路径，无独立回执点；本地 builtin 移交分支必须为零
         # ——W3 双计根修。2026-11-15 批次：999 剩余重推随 999 机制退役，
         # 原重推回执点移除）
         count = src.count("self.report_consumed(")
-        assert count == 1, f"playback_manager report_consumed 调用点应恰 1（EDTalk 主路径），实为 {count}"
+        assert count == 1, f"playback_manager report_consumed 调用点应恰 1（RealFace 主路径），实为 {count}"
         # 本地分支无观测回执（移交点仅编排实例匹配）
         local_src = src[src.index("本地整轨（用户优化）"):]
         assert "self.report_consumed(" not in local_src, "本地分支残留观测回执（双计复现）"

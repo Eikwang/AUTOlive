@@ -130,7 +130,7 @@ def main():
             return _file_cache[name]
         candidates = [p for p in Path(".").rglob(name)
                       if "backup" not in str(p) and "__pycache__" not in str(p)
-                      and ".gstack" not in str(p) and "edtalk/" not in str(p).replace("\\", "/")
+                      and ".gstack" not in str(p) and "realface/" not in str(p).replace("\\", "/")
                       and "GPT-SoVITS" not in str(p)]
         result = candidates[0] if len(candidates) == 1 else (candidates[0] if candidates else None)
         _file_cache[name] = result

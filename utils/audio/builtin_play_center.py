@@ -339,7 +339,7 @@ class AUDIO_PLAY_CENTER:
                 return
             # G1（2026-10-28 消费回传补齐）：载荷扩展 item_type/item_content——
             # audio_core 注册的编排转发回调据 (type,content) 匹配编排 inflight
-            # （CL-2 语义，沿 playback_manager EDTalk 路径同款）；旧键保留兼容。
+            # （CL-2 语义，沿 playback_manager RealFace 路径同款）；旧键保留兼容。
             data = {
                 "type": "audio_playback_completed",
                 "data": {
@@ -366,7 +366,7 @@ class AUDIO_PLAY_CENTER:
         """d22/uc5b 看门狗（2026-11-05 编排优化批次）：挂起超时告警，不强制回落。
 
         挂起=插播者播放期间持有（正常秒级，R2-A7b 播毕即续播）；超阈值=
-        打断者链路卡死（builtin 播放挂死/EDTalk 背压不返回）——alarm_notifier
+        打断者链路卡死（builtin 播放挂死/RealFace 背压不返回）——alarm_notifier
         告警每挂起期一次。uc5b 用户裁决（严格字面语义）：不强制回落——长挂起
         属合法态（低流量时段插播者可长于阈值），强制回落会吃掉挂起条目播报。
         song 伴唱挂起/resident 挂起看门狗随 T4 挂起态同批落地（编排侧）。
@@ -391,7 +391,7 @@ class AUDIO_PLAY_CENTER:
             from utils.alarm_notifier import alarm_error, MODULE_AUDIO_PLAYBACK
             alarm_error(MODULE_AUDIO_PLAYBACK,
                         f"让位挂起超时（{elapsed:.0f}s，未强制回落）",
-                        fix_hint="检查打断者音频链路（builtin 播放/EDTalk 推送背压）是否卡死；"
+                        fix_hint="检查打断者音频链路（builtin 播放/RealFace 推送背压）是否卡死；"
                                  "必要时跳过当前条（skip）触发续播")
         except Exception:
             pass  # 告警失败不影响播放主循环
@@ -849,7 +849,7 @@ class AUDIO_PLAY_CENTER:
             with self.list_lock:
                 if len(self.audio_json_list) < max(1, queue_max):
                     break
-            # 满载：阻塞等待消费（对齐 EDTalk 计划"阻塞式背压"义务）
+            # 满载：阻塞等待消费（对齐 RealFace 计划"阻塞式背压"义务）
             if self._stop_flag.wait(0.2):
                 return False
         with self.list_lock:
@@ -997,7 +997,7 @@ class AUDIO_PLAY_CENTER:
         logger.info("builtin播放器已停止（stop_all）")
 
 
-# ---------- 全局单例（web_server 跨端点访问；照 edtalk register_client 先例） ----------
+# ---------- 全局单例（web_server 跨端点访问；照 realface register_client 先例） ----------
 _builtin_player = None
 
 

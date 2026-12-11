@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """X5 背景合成单帧原理原型（终门 uc3a 裁决辅助；不集成——R-ceo1/native F7）。
 
-演示合成层 A 方案（EDTalk 渲染链内）的单帧几何：头部 256 裁剪 + 背景画布 →
+演示合成层 A 方案（RealFace 渲染链内）的单帧几何：头部 256 裁剪 + 背景画布 →
 按 sidecar 几何契约（head_position/head_scale）合成完整画面。供终门/用户直观看
 「头部特写素材+背景=完整画面」的预期效果——集成实现（R-eng11 注入点纪律）另批。
 
@@ -36,7 +36,7 @@ def composite(head_path: str, bg_path: str = None,
 
 if __name__ == "__main__":
     head = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        "edtalk", "wy", "orifra", "44", "1.jpg")
+        "realface", "wy", "orifra", "44", "1.jpg")
     bg = sys.argv[2] if len(sys.argv) > 2 else None
     out = sys.argv[3] if len(sys.argv) > 3 else "prototype_composite.jpg"
     if not os.path.isfile(head):

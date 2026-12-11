@@ -32,10 +32,10 @@ class TestObsStats(unittest.TestCase):
     def test_drop_bucket_and_total(self):
         record_drop("message_queue_full")
         record_drop("message_queue_full", 2)
-        record_drop("edtalk_barge_in")
+        record_drop("realface_barge_in")
         snap = snapshot()
         self.assertEqual(snap["drops"]["message_queue_full"], 3)
-        self.assertEqual(snap["drops"]["edtalk_barge_in"], 1)
+        self.assertEqual(snap["drops"]["realface_barge_in"], 1)
         self.assertEqual(snap["drop_total"], 4)
 
     def test_drop_concurrent_no_loss(self):

@@ -13,7 +13,7 @@
 3. 歌曲列表扩展：映射表歌名 ∪ covers/ 翻唱成品 ∪ song/ 曲源——翻唱产物
    自动进入点歌列表。
 4. 一键翻唱：前端上传歌曲+一键翻唱控件；main 侧 /cover/enqueue 端点。
-5. 干声/伴奏协同：干声推数字人口型（EDTalk）、伴奏本地外放（backing_volume），
+5. 干声/伴奏协同：干声推数字人口型（RealFace）、伴奏本地外放（backing_volume），
    数字人未激活时本地整轨/混音播放。
 """
 import json
@@ -269,8 +269,8 @@ class TestOneClickCover:
 # ---------- 5. 干声/伴奏协同（R6 双轨） ----------
 
 class TestDualTrackPlayback:
-    def test_edtalk_route_backing_local_play(self):
-        """EDTalk 分支：人声推数字人口型，伴奏本地外放（playback_manager）。"""
+    def test_realface_route_backing_local_play(self):
+        """RealFace 分支：人声推数字人口型，伴奏本地外放（playback_manager）。"""
         src = _read("utils/audio/playback_manager.py")
         assert "_play_backing_local" in src
         assert "backing_volume" in src

@@ -10,7 +10,7 @@
 - 自动旁路（R-eng11④）：连续异常≥阈值→enabled=False 降级直出+计数
 - 计数回显 stats()
 
-环境注记：合成器用 cv2（EDTalk runtime 解释器环境）；AUTOlive 主环境无 cv2
+环境注记：合成器用 cv2（RealFace runtime 解释器环境）；AUTOlive 主环境无 cv2
 时本测试整类 skip（合成器单元验证在 runtime 环境补跑——python -m pytest
 以 runtime312 解释器执行）。
 """
@@ -21,7 +21,7 @@ import pytest
 
 cv2 = pytest.importorskip("cv2", reason="合成器依赖 cv2（runtime 解释器环境）")
 
-from edtalk.realtime_serve.canvas_compositor import CanvasCompositor
+from realface.realtime_serve.canvas_compositor import CanvasCompositor
 
 
 @pytest.fixture()

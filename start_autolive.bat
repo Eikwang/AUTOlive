@@ -11,7 +11,7 @@ rem 根目录解析（P1-2）：本 bat 位于 AUTOlive 根；config paths.autolive_home 可覆
 set AUTOLIVE_HOME=%~dp0
 cd /d "%AUTOLIVE_HOME%"
 
-rem 运行时：主程序用 EDTalk 共享环境（runtime312）；GPT-SoVITS 用 runtime312-clone
+rem 运行时：主程序用 RealFace 共享环境（runtime312）；GPT-SoVITS 用 runtime312-clone
 rem T6: 解释器候选链——RT 环境变量 > 仓库副本 > 外部树兜底
 rem 2026-11-06 迁移：环境唯一正式位置=仓库根 runtime312（RT 环境变量可覆盖）
 if not defined RT set "RT=%~dp0runtime312"

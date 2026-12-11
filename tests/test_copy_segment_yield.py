@@ -2,9 +2,9 @@
 """段间让位：动态文案插播&切回 + barge-in 退役（2026-11-16 批次）。
 
 覆盖裁决条款：
-- barge-in 打断即弃退役：playback_manager 无 _on_edtalk_barge_in /
-  INTERRUPTIBLE_COPY_TYPES；EDTalkClient 无 request_interrupt / 打断事件；
-  queue_manager 无 _edtalk_barge_in_hook 钩子链（原 _maybe_barge_in_for 改名
+- barge-in 打断即弃退役：playback_manager 无 _on_realface_barge_in /
+  INTERRUPTIBLE_COPY_TYPES；RealFaceClient 无 request_interrupt / 打断事件；
+  queue_manager 无 _realface_barge_in_hook 钩子链（原 _maybe_barge_in_for 改名
   _maybe_priority_yield_for，仅保留 d12 builtin 让位）
 - 段间让位（用户确认设计：播完当前段再插播）：动态文案切分段（权重 10）在队
   时，更高权重音频（comment=50）入队 → 队列排序高权重在前 → 消费循环先消费
@@ -25,22 +25,22 @@ import pytest
 
 from utils.audio.playback_manager import PlaybackMixin
 from utils.audio.queue_manager import QueueMixin
-from utils.edtalk_realtime.edtalk_client import EDTalkClient
+from utils.realface_realtime.realface_client import RealFaceClient
 
 
 # ------------------------------------------- barge-in 退役断言
 
 def test_barge_in_mechanism_retired():
     """barge-in 打断即弃整体退役：钩子方法/类型集/打断事件均不存在（防复活）。"""
-    assert not hasattr(PlaybackMixin, "_on_edtalk_barge_in")
+    assert not hasattr(PlaybackMixin, "_on_realface_barge_in")
     assert not hasattr(PlaybackMixin, "_maybe_barge_in_for")
     from utils.audio import playback_manager as _pm
     assert not hasattr(_pm, "INTERRUPTIBLE_COPY_TYPES")
-    client = EDTalkClient({})
+    client = RealFaceClient({})
     assert not hasattr(client, "request_interrupt")
     assert not hasattr(client, "_interrupt_event")
     q = QueueMixin.__new__(QueueMixin)
-    assert not hasattr(q, "_edtalk_barge_in_hook")
+    assert not hasattr(q, "_realface_barge_in_hook")
 
 
 # ------------------------------------------- 段间让位（队列排序语义）
@@ -109,7 +109,7 @@ def test_segment_group_order_stable_among_copy():
 
 def test_priority_yield_builtin_kept_after_rename():
     """d12 builtin 让位保留（改名后语义不变）：在播权重 40 + 新音频 50 →
-    request_yield 触发；新音频路由 EDTalk（同声道前提）→ 不让位。"""
+    request_yield 触发；新音频路由 RealFace（同声道前提）→ 不让位。"""
     q = _QueueFixture({"comment": 50, "key_mapping": 40})
     yielded = []
     q.audio_player = SimpleNamespace(
@@ -156,12 +156,12 @@ def test_synth_queue_idle_matrix():
     # 待播放队列非空 + 在飞登记非空：不阻止触发（旧三条件门已退役）
     ts = _idle_gate_scheduler(SimpleNamespace(
         message_queue=[], voice_tmp_path_queue=["待播放"],
-        _edtalk_current_entry={"type": "trends_copywriting"}))
+        _realface_current_entry={"type": "trends_copywriting"}))
     assert ts._is_synth_queue_idle() is True
 
     busy_cases = [
         SimpleNamespace(message_queue=["待合成"], voice_tmp_path_queue=[],
-                        _edtalk_current_entry=None),
+                        _realface_current_entry=None),
     ]
     for audio in busy_cases:
         ts = _idle_gate_scheduler(audio)
@@ -178,7 +178,7 @@ def test_trends_copywriting_skips_round_when_busy(tmp_path):
 
     ts = _idle_gate_scheduler(SimpleNamespace(
         message_queue=["busy-entry"], voice_tmp_path_queue=[],
-        _edtalk_current_entry=None))
+        _realface_current_entry=None))
 
     # 金丝雀：文案读取面/LLM 面被触碰即失败（忙=本轮应整体跳过）
     ts.common = SimpleNamespace(
@@ -212,7 +212,7 @@ def test_trends_copywriting_triggers_despite_voice_queue_busy(tmp_path):
 
     ts = _idle_gate_scheduler(SimpleNamespace(
         message_queue=[], voice_tmp_path_queue=["busy-entry"],
-        _edtalk_current_entry=None))
+        _realface_current_entry=None))
 
     ts.config.get = lambda *keys: {
         ("trends_copywriting", "enable"): True,

@@ -7,10 +7,10 @@
     models/rvc/          RVC 变声模型
     models/asr/          SenseVoice + VAD（原 models/iic 更名）
     models/uvr5/         MDXNet 等人声分离模型（原 models/mdxnet 更名）
-    models/edtalk/       EDTalk 底模权重（原 edtalk/ckpts；edtalk/ckpts 为 junction 回指）
+    models/realface/       RealFace 底模权重（原 realface/ckpts；realface/ckpts 为 junction 回指）
     models/tuber/{角色}/ 数字人角色包（原根级 tuber/ 平移）
-- 解释器候选链收编三处分叉（EDTalk/fastrag 链、GPT-SoVITS 链、RVC/翻唱链），
-  utils/autolive_paths.py 与 utils/edtalk_realtime/runtime.py 改为薄委托。
+- 解释器候选链收编三处分叉（RealFace/fastrag 链、GPT-SoVITS 链、RVC/翻唱链），
+  utils/autolive_paths.py 与 utils/realface_realtime/runtime.py 改为薄委托。
 
 覆盖项语义：config.json ``paths`` 节同名键（非空才采纳）优先于默认布局；
 ``autolive_home`` 键整体平移资源根（frozen 下默认即 exe 目录）。
@@ -28,7 +28,7 @@ from typing import Optional
 from utils.my_log import logger
 
 # 兜底外部树（过渡期安全网：源已迁出后自然失效，发行包内永不命中）
-_EXTERNAL_EDTALK_RUNTIME = r"D:\AI\EDTalk\runtime312\python.exe"
+_EXTERNAL_REALFACE_RUNTIME = r"D:\AI\RealFace\runtime312\python.exe"
 _EXTERNAL_RUNTIME312_CLONE = r"D:\AI\runtime312-clone\python.exe"
 
 
@@ -117,12 +117,12 @@ def uvr5_models_dir() -> Path:
     return _resolve_dir("uvr5_models", models_root() / "uvr5")
 
 
-def edtalk_ckpts_dir() -> Path:
-    """EDTalk 底模权重目录：models/edtalk/（原 edtalk/ckpts）。
+def realface_ckpts_dir() -> Path:
+    """RealFace 底模权重目录：models/realface/（原 realface/ckpts）。
 
-    edtalk/ckpts 为目录 junction 回指——EDTalk 训练/推理脚本内部
+    realface/ckpts 为目录 junction 回指——RealFace 训练/推理脚本内部
     "ckpts/Audio2Lip.pt" 等相对路径约定不受迁移影响。"""
-    return _resolve_dir("edtalk_ckpts", models_root() / "edtalk")
+    return _resolve_dir("realface_ckpts", models_root() / "realface")
 
 
 def tuber_root(role: Optional[str] = None) -> Path:
@@ -141,9 +141,9 @@ def apps_root(name: Optional[str] = None) -> Path:
     return root / str(name) if name else root
 
 
-def edtalk_dir() -> Path:
-    """EDTalk 运行副本根：edtalk/（realtime_serve、ckpt_models 权威副本所在）。"""
-    return home() / "edtalk"
+def realface_dir() -> Path:
+    """RealFace 运行副本根：realface/（realtime_serve、ckpt_models 权威副本所在）。"""
+    return home() / "realface"
 
 
 def song_audio_root() -> Path:
@@ -166,7 +166,7 @@ def output_dir() -> Path:
 
 
 def data_dir() -> Path:
-    """运行时状态目录：data/（解释器记忆、edtalk_runtime 等）。"""
+    """运行时状态目录：data/（解释器记忆、realface_runtime 等）。"""
     d = home() / "data"
     d.mkdir(parents=True, exist_ok=True)
     return d
@@ -233,24 +233,24 @@ def _pick_first(candidates) -> str:
 
 
 def runtime_python(config=None) -> str:
-    """runtime312 解释器链（EDTalk/fastrag/主系统共用）。
+    """runtime312 解释器链（RealFace/fastrag/主系统共用）。
 
-    候选序：旧配置键（edtalk_realtime.interpreter_path 存量，存在才采纳）→
-    data/edtalk_runtime.json 记忆（上次实际使用）→ <home>/runtime312/python.exe
-    → EDTalk 兄弟安装兜底（过渡期）。"""
+    候选序：旧配置键（realface_realtime.interpreter_path 存量，存在才采纳）→
+    data/realface_runtime.json 记忆（上次实际使用）→ <home>/runtime312/python.exe
+    → RealFace 兄弟安装兜底（过渡期）。"""
     candidates = []
-    legacy = _config_get(config, "edtalk_realtime", "interpreter_path")
+    legacy = _config_get(config, "realface_realtime", "interpreter_path")
     if legacy and str(legacy).strip():
-        candidates.append(("config.edtalk_realtime.interpreter_path", str(legacy).strip()))
+        candidates.append(("config.realface_realtime.interpreter_path", str(legacy).strip()))
     try:
-        rt = json.loads((data_dir() / "edtalk_runtime.json").read_text(encoding="utf-8"))
+        rt = json.loads((data_dir() / "realface_runtime.json").read_text(encoding="utf-8"))
         remembered = str(rt.get("interpreter", "") or "").strip()
     except Exception:
         remembered = ""
     if remembered:
-        candidates.append(("memory[edtalk_runtime]", remembered))
+        candidates.append(("memory[realface_runtime]", remembered))
     candidates.append(("repo copy", str(home() / "runtime312" / "python.exe")))
-    candidates.append(("external default", _EXTERNAL_EDTALK_RUNTIME))
+    candidates.append(("external default", _EXTERNAL_REALFACE_RUNTIME))
     return _pick_first(candidates)
 
 
@@ -277,7 +277,7 @@ def gpt_sovits_python(config=None) -> str:
 def rvc_python(config=None) -> str:
     """RVC/翻唱解释器链：config paths.rvc_python →
     data/interpreter_memory.json[rvc_python] → <home>/runtime312/python.exe →
-    EDTalk 兄弟安装兜底（过渡期）。"""
+    RealFace 兄弟安装兜底（过渡期）。"""
     candidates = []
     ov = _config_get(config, "paths", "rvc_python")
     if ov and str(ov).strip():
@@ -286,5 +286,5 @@ def rvc_python(config=None) -> str:
     if mem and str(mem).strip():
         candidates.append(("memory[rvc_python]", str(mem).strip()))
     candidates.append(("repo copy", str(home() / "runtime312" / "python.exe")))
-    candidates.append(("external default", _EXTERNAL_EDTALK_RUNTIME))
+    candidates.append(("external default", _EXTERNAL_REALFACE_RUNTIME))
     return _pick_first(candidates)

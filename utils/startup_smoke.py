@@ -192,7 +192,7 @@ def check_choreography_materials(config):
             pass
         # ② 启用规则引用段 ⊆ 素材 meta 且 duration_s>0（E3：0.0 病态值同判缺）
         try:
-            from utils.edtalk_realtime.materials import get_material_meta
+            from utils.realface_realtime.materials import get_material_meta
             referenced = []
             for rule in rules:
                 seq = rule.get("sequence") or {}

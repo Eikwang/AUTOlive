@@ -272,14 +272,14 @@ class RuntimeStatusStrip:
 
     def _render_log_path(self):
         """完整日志路径固定行（webui loguru 未配置文件输出，落盘点=log/ 目录，
-        含 edtalk_realtime.log 等子进程落盘日志）。"""
+        含 realface_realtime.log 等子进程落盘日志）。"""
         try:
             from frontend.config.paths import get_log_dir
             log_dir = str(get_log_dir())
         except Exception:
             return
         ui.label(f"完整日志：{log_dir}").tooltip(
-            "webui 控制台日志输出至终端；EDTalk 推理日志为该目录下 edtalk_realtime.log"
+            "webui 控制台日志输出至终端；RealFace 推理日志为该目录下 realface_realtime.log"
         ).style(
             "font-size:10px;color:var(--text-hint);word-break:break-all;"
         )
@@ -1781,9 +1781,9 @@ class DrawerLayout:
             if result.get("applied"):
                 ui.notify(position="top", type="positive",
                           message=f"编排总开关已即时{'启用' if value else '停用'}（运行中生效）")
-            elif result.get("reason") == "edtalk_unreachable":
+            elif result.get("reason") == "realface_unreachable":
                 ui.notify(position="top", type="warning", duration=8,
-                          message="编排总开关已保存、暂未生效（EDTalk 不可达，就绪后重试「应用」）")
+                          message="编排总开关已保存、暂未生效（RealFace 不可达，就绪后重试「应用」）")
             elif result.get("status") == 409 or result.get("_status") == 409:
                 ui.notify(position="top", type="warning", duration=8,
                           message="编排序列执行中，总开关已保存、暂未生效（序列结束可重试「应用」）")

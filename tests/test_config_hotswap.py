@@ -4,7 +4,7 @@
 覆盖客户端/引擎类配置热切语义（快照固化 → 每请求现读）：
 - Custom_LLM：model/api_key/base_url/temperature 每请求现读（config_obj 注入）
 - Fastrag_LLM：host/port 每请求现读重建查询端点；旧签名（无 config_obj）兼容
-- EDTalkClient：api_token/api_ip_port 现读 + enable 关断即时停止新发送
+- RealFaceClient：api_token/api_ip_port 现读 + enable 关断即时停止新发送
 - AUDIO_PLAY_CENTER._hot_value：共享 Config 内存现读优先，回退链完整
 - GPT_Model.set_model_config：config_obj 透传
 
@@ -20,7 +20,7 @@ from unittest.mock import patch
 from utils.gpt_model.custom_llm import Custom_LLM
 from utils.gpt_model.fastrag_llm import Fastrag_LLM
 from utils.gpt_model.gpt import GPT_Model
-from utils.edtalk_realtime.edtalk_client import EDTalkClient
+from utils.realface_realtime.realface_client import RealFaceClient
 
 
 class _FakeConfig:
@@ -105,32 +105,32 @@ class TestFastragHotSwap(unittest.TestCase):
         self.assertEqual(url, "http://192.168.1.5:9999/query")
 
 
-class TestEDTalkClientHotSwap(unittest.TestCase):
-    """EDTalkClient 连接级参数现读 + enable 即时门控（2026-11-17 热切机制批次）。"""
+class TestRealFaceClientHotSwap(unittest.TestCase):
+    """RealFaceClient 连接级参数现读 + enable 即时门控（2026-11-17 热切机制批次）。"""
 
     def _make(self, cfg_obj=None, section=None):
         section = section if section is not None else {"api_token": "tok-a",
                                                        "api_ip_port": "http://127.0.0.1:8000"}
-        return EDTalkClient(dict(section), config_obj=cfg_obj)
+        return RealFaceClient(dict(section), config_obj=cfg_obj)
 
     def test_auth_token_hotswap(self):
-        cfg_obj = _FakeConfig({"edtalk_realtime": {"api_token": "tok-a"}})
+        cfg_obj = _FakeConfig({"realface_realtime": {"api_token": "tok-a"}})
         client = self._make(cfg_obj, section={"api_token": "tok-a"})
         self.assertEqual(client._auth_headers()["Authorization"], "Bearer tok-a")
-        cfg_obj.set_section("edtalk_realtime", {"api_token": "tok-b"})
+        cfg_obj.set_section("realface_realtime", {"api_token": "tok-b"})
         self.assertEqual(client._auth_headers()["Authorization"], "Bearer tok-b")
 
     def test_api_base_refresh_after_ttl(self):
-        cfg_obj = _FakeConfig({"edtalk_realtime": {"api_ip_port": "http://127.0.0.1:8000"}})
+        cfg_obj = _FakeConfig({"realface_realtime": {"api_ip_port": "http://127.0.0.1:8000"}})
         client = self._make(cfg_obj, section={"api_ip_port": "http://127.0.0.1:8000"})
-        # 隔离运行时文件（resolve_api_base 优先读 data/edtalk_runtime.json），
+        # 隔离运行时文件（resolve_api_base 优先读 data/realface_runtime.json），
         # 令 legacy 回退（节内 api_ip_port）可观测（源模块 patch——客户端函数内局部 import）
-        import utils.edtalk_realtime.runtime as rt
+        import utils.realface_realtime.runtime as rt
         with patch.object(rt, "resolve_api_base",
-                          lambda data: ((data or {}).get("edtalk_realtime", {})
+                          lambda data: ((data or {}).get("realface_realtime", {})
                                         .get("api_ip_port")) or "http://127.0.0.1:8000"):
             # TTL 内：缓存不变（防每请求磁盘 IO）
-            cfg_obj.set_section("edtalk_realtime", {"api_ip_port": "http://127.0.0.1:9999"})
+            cfg_obj.set_section("realface_realtime", {"api_ip_port": "http://127.0.0.1:9999"})
             self.assertEqual(client._api_base(), "http://127.0.0.1:8000")
             # TTL 过期：现读新值
             client._api_base_at -= 61.0
@@ -138,22 +138,22 @@ class TestEDTalkClientHotSwap(unittest.TestCase):
 
     def test_enable_gate_blocks_push(self):
         """enable 关断即时生效：push_full 入口现读门控，停止新发送。"""
-        import utils.edtalk_realtime.edtalk_client as ec
-        cfg_obj = _FakeConfig({"visual_body": "edtalk_realtime",
-                               "edtalk_realtime": {"enable": True}})
-        client = EDTalkClient({"enable": True}, config_obj=cfg_obj)
+        import utils.realface_realtime.realface_client as ec
+        cfg_obj = _FakeConfig({"visual_body": "realface_realtime",
+                               "realface_realtime": {"enable": True}})
+        client = RealFaceClient({"enable": True}, config_obj=cfg_obj)
         # 关断（前端开关写回 → 热重载）→ push_full 即刻短路
-        cfg_obj.set_section("edtalk_realtime", {"enable": False})
+        cfg_obj.set_section("realface_realtime", {"enable": False})
         with patch.object(ec, "_ensure_wav_riff") as m_ensure:
             ok = asyncio.run(client.push_full("/nonexistent.wav", content="测试"))
         self.assertFalse(ok)
         m_ensure.assert_not_called()  # 门控在文件处理前（零副作用）
 
     def test_enable_true_allows_push_path(self):
-        import utils.edtalk_realtime.edtalk_client as ec
-        cfg_obj = _FakeConfig({"visual_body": "edtalk_realtime",
-                               "edtalk_realtime": {"enable": True}})
-        client = EDTalkClient({"enable": True}, config_obj=cfg_obj)
+        import utils.realface_realtime.realface_client as ec
+        cfg_obj = _FakeConfig({"visual_body": "realface_realtime",
+                               "realface_realtime": {"enable": True}})
+        client = RealFaceClient({"enable": True}, config_obj=cfg_obj)
         with patch.object(ec, "_ensure_wav_riff",
                           side_effect=RuntimeError("probe")) as m_ensure:
             asyncio.run(client.push_full("/nonexistent.wav", content="测试"))
@@ -163,7 +163,7 @@ class TestEDTalkClientHotSwap(unittest.TestCase):
     def test_legacy_signature_no_gate(self):
         """旧签名（无 config_obj）不门控（维持旧行为：恒可推送）。"""
         client = self._make(cfg_obj=None)
-        self.assertTrue(client._edtalk_enabled())
+        self.assertTrue(client._realface_enabled())
 
 
 class TestBuiltinPlayerHotValue(unittest.TestCase):

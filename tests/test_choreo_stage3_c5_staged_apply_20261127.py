@@ -6,7 +6,7 @@
 - t1 序列执行中 apply → staged 暂存（不立即应用）
 - t2 回默认点冲刷 → 自动应用成功（cfg/enabled_rules 换装、暂存位清空）
 - t3 未回默认冲刷 → 保持暂存（不打断挂起/序列接续）
-- t4 冲刷时 EDTalk 失联 → 503 保存不生效语义、暂存消费不回滚
+- t4 冲刷时 RealFace 失联 → 503 保存不生效语义、暂存消费不回滚
 """
 import pytest
 from unittest.mock import MagicMock
@@ -22,7 +22,7 @@ from tests.test_choreography_p2 import _cfg_node, _facade
 def test_staged_on_sequence():
     """t1：序列执行中 apply → 202 staged，暂存位装载，未立即换装。"""
     ch, _ = _facade()
-    ch.engine.on_edtalk_ready(AVAILABLE)
+    ch.engine.on_realface_ready(AVAILABLE)
     ch.on_gift(gift_data())          # sequence
     assert ch.engine.state == "sequence"
     result = ch.apply_config(_cfg_node())
@@ -36,7 +36,7 @@ def test_staged_on_sequence():
 def test_flush_applies_at_default():
     """t2：回默认点冲刷 → 自动应用成功（换装生效+暂存位清空）。"""
     ch, _ = _facade()
-    ch.engine.on_edtalk_ready(AVAILABLE)
+    ch.engine.on_realface_ready(AVAILABLE)
     ch.on_gift(gift_data())
     result = ch.apply_config(_cfg_node())
     assert result.get("staged") is True
@@ -53,7 +53,7 @@ def test_flush_applies_at_default():
 def test_flush_keeps_pending_while_sequence():
     """t3：序列未收尾时冲刷 → 保持暂存（回默认点才应用）。"""
     ch, _ = _facade()
-    ch.engine.on_edtalk_ready(AVAILABLE)
+    ch.engine.on_realface_ready(AVAILABLE)
     ch.on_gift(gift_data())
     ch.apply_config(_cfg_node())
     assert ch._pending_cfg_node is not None
@@ -61,11 +61,11 @@ def test_flush_keeps_pending_while_sequence():
     assert ch._pending_cfg_node is not None          # 保持暂存
 
 
-def test_flush_edtalk_unreachable_consumes_staged():
-    """t4：冲刷时 EDTalk 失联 → 既有 503 保存不生效语义；暂存消费（不回滚
+def test_flush_realface_unreachable_consumes_staged():
+    """t4：冲刷时 RealFace 失联 → 既有 503 保存不生效语义；暂存消费（不回滚
     不悬挂——用户重试应用即校验生效）。"""
     ch, client = _facade()
-    ch.engine.on_edtalk_ready(AVAILABLE)
+    ch.engine.on_realface_ready(AVAILABLE)
     ch.on_gift(gift_data())
     ch.apply_config(_cfg_node())
     ch.engine.state = "default"

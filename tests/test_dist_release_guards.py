@@ -10,7 +10,7 @@ build_dist.validate 对 dist——既有函数）；本文件=pytest 守卫层�
 - 守卫②（example 干净度）与守卫④（切分/合并纯逻辑）无条件运行
 
 断言域标注：泄漏断言域=webui.dist 内平铺的编译产物目录（与发行包的
-runtime312/models/apps/edtalk 资产目录无关——对齐 verify_dist 的 LEAK_MODULES
+runtime312/models/apps/realface 资产目录无关——对齐 verify_dist 的 LEAK_MODULES
 口径：torch/GSV/funasr 等不得出现在编译面，发行包携带 runtime312 全量环境是设计内）。
 """
 import hashlib

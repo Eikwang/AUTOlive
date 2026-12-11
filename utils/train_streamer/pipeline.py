@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-训练主播一键全链路编排（EDTalk功能集成计划 §5.2）
+训练主播一键全链路编排（RealFace功能集成计划 §5.2）
 
 步骤模型（4 大阶段，Eng 修正：预处理以 run_preprocess.py 为唯一事实来源）：
-  1. 预处理编排 —— 调用 EDTalk 自带 run_preprocess.py（PIPELINE_STEPS=11 步，
+  1. 预处理编排 —— 调用 RealFace 自带 run_preprocess.py（PIPELINE_STEPS=11 步，
      含 prepare_gaze_data；继承其幂等/失败即停/--steps 步骤选择）
   2. 底模微调 —— train_fine_tune.py（--only_fine_tune_dec，默认 30000 iter）
   3. 评估 —— tools/eval_finetune.py（解析 eval_results.jsonl 机器可读输出；
@@ -62,22 +62,22 @@ def notify_train_result(success: bool, message: str, *, stop_requested: bool = F
             fix_hint="详见训练页日志定位失败步骤")
 
 
-def get_edtalk_dir() -> str:
-    """EDTalk 运行副本目录（AUTOlive/edtalk）。"""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "edtalk")
+def get_realface_dir() -> str:
+    """RealFace 运行副本目录（AUTOlive/realface）。"""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "realface")
 
 
 def get_interpreter(config_data: dict) -> str:
     """训练子进程解释器——与服务拉起链同源候选链（2026-11-09 用户实报根修）。
 
     此前本函数对已退役键 interpreter_path 硬编码外部兜底
-    D:\\AI\\EDTalk\\runtime312\\python.exe（.get 默认值）——runtime312 物理迁入
+    D:\\AI\\RealFace\\runtime312\\python.exe（.get 默认值）——runtime312 物理迁入
     仓库根后该键清空，get 落默认值必指向不存在路径（迁移批只改了服务拉起链
     runtime.resolve_interpreter，训练链漏改=双代码路径陷阱再现）。现委托同源
     候选链：legacy 键（存在才采纳）→ 运行时记忆 → 仓库根 runtime312 →
     外部兜底；全缺失返回空串（preflight 三段式报错）。
     """
-    from utils.edtalk_realtime.runtime import resolve_interpreter
+    from utils.realface_realtime.runtime import resolve_interpreter
     return resolve_interpreter(config_data)
 
 
@@ -88,9 +88,9 @@ def resolve_character_dir_name(config_data: dict) -> str:
 
     2026-10-31 审查修复 F2：此前部署 fallback 取 role_name，与服务默认
     wy 两源不一致——character_dir 键退役删除后，训练产物会部署到
-    edtalk/<角色名>/ 而服务加载的是 wy，训练结果永不生效。
+    realface/<角色名>/ 而服务加载的是 wy，训练结果永不生效。
     """
-    ed_cfg = (config_data.get("edtalk_realtime", {}) or {})
+    ed_cfg = (config_data.get("realface_realtime", {}) or {})
     return str(ed_cfg.get("character_dir") or "wy")
 
 
@@ -126,7 +126,7 @@ def pid_alive(pid: int) -> bool:
         return False
 
 
-# 评估门槛（EDTalk RUNBOOK §单角色微调，底模校准值）
+# 评估门槛（RealFace RUNBOOK §单角色微调，底模校准值）
 EVAL_THRESHOLDS = {
     "pose_mae": 11.1,       # 姿势 MAE ≤ 11.1px
     "paste_proxy": 3.6,     # 贴回代理 ≤ 3.6px
@@ -239,7 +239,7 @@ class TrainPipeline:
         self.stages = set(int(s) for s in stages) if stages else set(range(self.start_stage, 5))
         self.stages = {s for s in self.stages if 1 <= s <= 4}
 
-        self.edtalk_dir = get_edtalk_dir()
+        self.realface_dir = get_realface_dir()
         self.interpreter = get_interpreter(config_data)
         # 高级参数：dict(DEFAULTS) 全量合并再覆盖表单值（义务块"训练高级参数暴露"；
         # epoch 终门 uc2b 默认 2；iter R3 实践推荐 50000）
@@ -254,7 +254,7 @@ class TrainPipeline:
         # 训练数据根（上传落点义务：config.train_streamer.data_root）
         self.data_root = _ts.get("data_root") or os.path.join(
             os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-            "data", "edtalk_train")
+            "data", "realface_train")
         # 训练开始墙钟（ETA/总耗时义务）
         self._t_start: float | None = None
         self._stage_t0: float | None = None
@@ -286,18 +286,18 @@ class TrainPipeline:
 
     @property
     def progress_path(self) -> str:
-        return os.path.join(self.edtalk_dir, "train_progress", f"{self.role_name}.json")
+        return os.path.join(self.realface_dir, "train_progress", f"{self.role_name}.json")
 
     @property
     def lock_path(self) -> str:
-        return os.path.join(self.edtalk_dir, "train_progress", f".lock-{self.role_name}")
+        return os.path.join(self.realface_dir, "train_progress", f".lock-{self.role_name}")
 
     def _log(self, line: str, stage=None):
         """日志回显 + 落盘（logs/train_streamer/<日期>-<角色>.log）。"""
         self.on_log(line, stage if stage is not None else self.current_stage)
         try:
             if self._log_file is None:
-                log_dir = os.path.join(os.path.dirname(self.edtalk_dir), "logs", "train_streamer")
+                log_dir = os.path.join(os.path.dirname(self.realface_dir), "logs", "train_streamer")
                 os.makedirs(log_dir, exist_ok=True)
                 self._log_file = open(
                     os.path.join(log_dir, f"{time.strftime('%Y%m%d')}-{self.role_name}.log"),
@@ -334,7 +334,7 @@ class TrainPipeline:
     @staticmethod
     def read_progress(role_name: str) -> dict | None:
         """读取进度文件（静态方法；损坏返回 None）。"""
-        path = os.path.join(get_edtalk_dir(), "train_progress", f"{role_name}.json")
+        path = os.path.join(get_realface_dir(), "train_progress", f"{role_name}.json")
         try:
             with open(path, encoding="utf-8") as f:
                 return json.load(f)
@@ -368,19 +368,19 @@ class TrainPipeline:
             return (
                 f"problem=目录中未找到 original_videos 子目录。"
                 f"cause=原始视频需放入 <目录>\\original_videos\\ 下；"
-                f"fix=按 EDTalk 数据集处理流程组织目录后重试"
+                f"fix=按 RealFace 数据集处理流程组织目录后重试"
             )
         if not os.path.exists(self.interpreter):
             return (
                 f"problem=解释器不存在：{self.interpreter or '（候选链全缺失）'}。"
                 f"cause=仓库根 runtime312 与运行时记忆均无可用解释器（候选链已尽）；"
                 f"fix=确认仓库根 runtime312\\python.exe 在位（python Scripts/migrate_runtime_check.py --dry-run 校验迁移）；"
-                f"或在 edtalk_runtime.json 记忆一个可用解释器路径"
+                f"或在 realface_runtime.json 记忆一个可用解释器路径"
             )
-        if not os.path.isfile(os.path.join(self.edtalk_dir, "data_preprocess", "data_preprocess_for_train", "run_preprocess.py")):
+        if not os.path.isfile(os.path.join(self.realface_dir, "data_preprocess", "data_preprocess_for_train", "run_preprocess.py")):
             return (
-                f"problem=EDTalk 运行副本缺失：{self.edtalk_dir}。"
-                f"cause=尚未执行复制；fix=运行 Scripts/copy_edtalk.py 一键复制脚本"
+                f"problem=RealFace 运行副本缺失：{self.realface_dir}。"
+                f"cause=尚未执行复制；fix=运行 Scripts/copy_realface.py 一键复制脚本"
             )
         # 双向互斥组合判据（Eng F-E2：端口活性+子进程注册表+启动标志，任一为真即拦截）
         conflict = self._check_gpu_conflict()
@@ -415,17 +415,17 @@ class TrainPipeline:
 
     def _check_gpu_conflict(self) -> str | None:
         """双向互斥组合判据（Eng F-E2）：反向（主系统运行中→拦训练）。
-        组合判据=EDTalk 端口活性+主系统子进程注册表，任一为真即拦截。
+        组合判据=RealFace 端口活性+主系统子进程注册表，任一为真即拦截。
 
-        2026-10-15 修复：首条判据原误用 is_edtalk_active——那是**配置意图**
-        判定（用户选择了 EDTalk 驱动且 enable=True），并非运行状态，导致用户
+        2026-10-15 修复：首条判据原误用 is_realface_active——那是**配置意图**
+        判定（用户选择了 RealFace 驱动且 enable=True），并非运行状态，导致用户
         未启动系统也被拦"实时推理服务正在运行"（实测：8000 无监听、GPU 空闲
         仍被拦）。配置开关≠进程在跑（同 danmaku 监听开关语义教训），改为端口
         活性探测——与训练主播 tab 层 _check_gpu_conflict 同款判据。"""
         # 1) 端口活性（真实运行状态探测）
         try:
             import requests as _requests
-            port = (self.config_data.get("edtalk_realtime", {}) or {}).get("port", 8000)
+            port = (self.config_data.get("realface_realtime", {}) or {}).get("port", 8000)
             r = _requests.get(f"http://127.0.0.1:{port}/status", timeout=1)
             if r.status_code == 200:
                 return ("problem=实时推理服务正在运行；cause=16GB 显存下训练与推理不可并存"
@@ -465,7 +465,7 @@ class TrainPipeline:
             # 父子进程互等死锁（实测 22.mp4 写到 6% 后 22 分钟零输出全灭）。
             # 改为按块消费：\r 与 \n 都算行分隔——进度条实时可见，死锁解除。
             self._process = subprocess.Popen(
-                cmd, cwd=cwd or self.edtalk_dir, shell=False,
+                cmd, cwd=cwd or self.realface_dir, shell=False,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=0, env=_env,
             )
@@ -606,13 +606,13 @@ class TrainPipeline:
         self._log(f"[基线] 训练前显存占用 {self._vram_baseline_gb if self._vram_baseline_gb is not None else '未知（降级）'}GB")
 
     def _latest_ckpt(self) -> str:
-        """底模微调最后产物（相对 edtalk_dir 的路径）。
+        """底模微调最后产物（相对 realface_dir 的路径）。
 
         训练循环 0 起计数，终点保存编号为 iter_count-1（实测 iter=20000
         产物为 019999.pt，无 020000.pt）——动态取最大编号文件，不硬编码
         off-by-one；目录缺失/为空时退回旧假设路径，让前置校验/下游报出
         明确的文件缺失信息。"""
-        ckpt_dir = os.path.join(self.edtalk_dir, "ckpt_models", self.role_name, "checkpoint")
+        ckpt_dir = os.path.join(self.realface_dir, "ckpt_models", self.role_name, "checkpoint")
         try:
             pts = [f for f in os.listdir(ckpt_dir) if f.endswith(".pt")]
         except OSError:
@@ -661,7 +661,7 @@ class TrainPipeline:
             # 训练必拦成"底模产物缺失"（2026-10-31 审查修复 F1）
             if (self.stages & {3, 4}) and 2 not in self.stages:
                 self._ckpt_rel = self._latest_ckpt()
-                if not os.path.exists(os.path.join(self.edtalk_dir, self._ckpt_rel)):
+                if not os.path.exists(os.path.join(self.realface_dir, self._ckpt_rel)):
                     stage_hit = min(self.stages & {3, 4})
                     message = (f"problem=底模微调产物缺失；cause={self._ckpt_rel} 不存在"
                                f"（阶段 2 未完成或产物目录异常）；"
@@ -692,7 +692,7 @@ class TrainPipeline:
                 self._write_progress(2, "running")
                 # --datapath 语义=预处理产物根（train_fine_tune 在其下找 count/
                 # 子目录；facemark 取其同级目录）——原传 role_name 相对名在
-                # edtalk cwd 下不存在必 FileNotFoundError（2026-10-15 实测）
+                # realface cwd 下不存在必 FileNotFoundError（2026-10-15 实测）
                 cmd = [self.interpreter, "-u", "train_fine_tune.py",
                        "--datapath", self.video_dir,
                        "--exp_name", self.role_name,
@@ -708,7 +708,7 @@ class TrainPipeline:
                 # 终点保存编号=iter-1，动态取最大编号不硬编码）；缺失即拦，
                 # 不进评估静默空过/口型微调深处报错（2026-10-31 审查修复 F1）
                 self._ckpt_rel = self._latest_ckpt()
-                if not os.path.exists(os.path.join(self.edtalk_dir, self._ckpt_rel)):
+                if not os.path.exists(os.path.join(self.realface_dir, self._ckpt_rel)):
                     message = (
                         f"problem=底模微调产物缺失；cause={self._ckpt_rel} 不存在"
                         f"（阶段 2 子进程未产出权重）；"
@@ -732,7 +732,7 @@ class TrainPipeline:
                     message = "评估执行失败，详见日志"
                     self._write_progress(3, "failed")
                     return
-                metrics = self._parse_eval_results(os.path.join(self.edtalk_dir, eval_out))
+                metrics = self._parse_eval_results(os.path.join(self.realface_dir, eval_out))
                 # D12：评估指标摘要（确认框展示具体数字，不盲选）
                 self._last_eval_summary = {
                     "candidate": metrics.get("candidate") or {},
@@ -899,7 +899,7 @@ class TrainPipeline:
         return parsed
 
     def _judge_eval(self, parsed: dict) -> str | None:
-        """按门槛判定评估结果（EDTalk RUNBOOK §单角色微调）。
+        """按门槛判定评估结果（RealFace RUNBOOK §单角色微调）。
 
         实测字段（eval_results.jsonl metrics 嵌套）：
         - pose_keep_mae_px ≤ 11.1（姿势保持）
@@ -959,14 +959,14 @@ class TrainPipeline:
     # ---------- 应用到数字人（训练→开播接线，A1 映射已验证） ----------
 
     @staticmethod
-    def _find_latest_a2l_ckpt(edtalk_dir: str, role_name: str) -> str | None:
+    def _find_latest_a2l_ckpt(realface_dir: str, role_name: str) -> str | None:
         """口型微调最新产物路径（部署用），无则 None。
 
         实际布局（2026-10-16 实测）：logs/Audio2Lip/<角色>/<运行时间戳
         YYYYMMDD_HHMM>/checkpoint/<iter:06d>.pt——按时间戳目录倒序取最新、
         其 checkpoint 下最大编号；兼容旧布局 Audio2Lip/<角色>/ 直下
         （历史冒烟验证时的假设，原部署因此一直'未找到口型微调产物'）。"""
-        root = os.path.join(edtalk_dir, "logs", "Audio2Lip", role_name)
+        root = os.path.join(realface_dir, "logs", "Audio2Lip", role_name)
         if os.path.isdir(root):
             date_dirs = sorted(
                 d for d in os.listdir(root)
@@ -977,7 +977,7 @@ class TrainPipeline:
                     pts = sorted(f for f in os.listdir(ck) if f.endswith(".pt"))
                     if pts:
                         return os.path.join(ck, pts[-1])
-        legacy = os.path.join(edtalk_dir, "Audio2Lip", role_name)
+        legacy = os.path.join(realface_dir, "Audio2Lip", role_name)
         if os.path.isdir(legacy):
             for r, _, files in os.walk(legacy):
                 pts = sorted(f for f in files if f.endswith(".pt"))
@@ -1021,7 +1021,7 @@ class TrainPipeline:
         整合断层（2026-10-16 实测）：部署只落模型权重（new.pt/audio2lip.pt），
         realtime_serve 启动第 1 步就因 "orifra directory not found" 崩溃且
         print 输出丢失无人看见——角色包还需要预处理数据。训练产物根
-        data/edtalk_train/<角色>/ 有全套，目录联接引入并随训练重跑自动更新。
+        data/realface_train/<角色>/ 有全套，目录联接引入并随训练重跑自动更新。
         已存在且指向本次角色数据的联接、真目录不动。
 
         跨角色重对齐（2026-10-31 审查修复 F3）：character_dir 为固定角色包
@@ -1034,7 +1034,7 @@ class TrainPipeline:
             RuntimeError: 联接创建/重对齐失败（三段式）。
         """
         data_root = os.path.join(
-            os.path.dirname(get_edtalk_dir()), "data", "edtalk_train", role_name)
+            os.path.dirname(get_realface_dir()), "data", "realface_train", role_name)
         if not os.path.isdir(data_root):
             raise FileNotFoundError(
                 f"problem=训练产物数据根不存在；cause={data_root}；"
@@ -1081,9 +1081,9 @@ class TrainPipeline:
             return f"推理数据子目录已齐全（{', '.join(skipped)}）"
         parts = []
         if linked:
-            parts.append(f"推理数据联接：{', '.join(linked)} ← data/edtalk_train/{role_name}")
+            parts.append(f"推理数据联接：{', '.join(linked)} ← data/realface_train/{role_name}")
         if realigned:
-            parts.append(f"跨角色重对齐：{', '.join(realigned)} ← data/edtalk_train/{role_name}")
+            parts.append(f"跨角色重对齐：{', '.join(realigned)} ← data/realface_train/{role_name}")
         msg = "；".join(parts)
         if skipped:
             msg += f"（已有：{', '.join(skipped)}）"
@@ -1134,13 +1134,13 @@ class TrainPipeline:
         - 口型微调产物 audio2lip ckpt → tuber/<角色>/checkpoint/audio2lip.pt
           + ckpt_models/<角色>/audio2lip.pt（统一落位权威副本）
         - 推理数据子目录 orifra/count/metadata/facemark(+gaze_data)
-          junction ← data/edtalk_train/<角色>/（缺了服务启动第 1 步即崩）
+          junction ← data/realface_train/<角色>/（缺了服务启动第 1 步即崩）
 
         Args:
             role_name: 训练角色名（=角色包目录名）
             character_dir: 已废弃（保留兼容旧调用签名；部署目标由 role_name 决定）
             iter_count: 底模微调 iter（定位产物文件名；ckpt_rel 未传时的旧假设）
-            ckpt_rel: 底模产物相对 edtalk_dir 的路径（动态发现，优先于 iter_count 假设）
+            ckpt_rel: 底模产物相对 realface_dir 的路径（动态发现，优先于 iter_count 假设）
 
         Returns:
             成功消息；失败抛异常（调用方 catch 后 notify）。
@@ -1149,15 +1149,15 @@ class TrainPipeline:
 
         from utils.digital_human_models import tuber_root
 
-        edtalk_dir = get_edtalk_dir()
+        realface_dir = get_realface_dir()
         char_root = os.path.join(tuber_root(), role_name)
         ckpt_dir = os.path.join(char_root, "checkpoint")
         os.makedirs(ckpt_dir, exist_ok=True)
 
         # 1) 全量 ckpt 原子部署（2026-12-11 终门 uc2a：移除 gen-only 提取；
         #    仅自产 ckpt 校验，native S2）
-        cand_path = (os.path.join(edtalk_dir, ckpt_rel) if ckpt_rel else
-                     os.path.join(edtalk_dir, "ckpt_models", role_name, "checkpoint", f"{iter_count:06d}.pt"))
+        cand_path = (os.path.join(realface_dir, ckpt_rel) if ckpt_rel else
+                     os.path.join(realface_dir, "ckpt_models", role_name, "checkpoint", f"{iter_count:06d}.pt"))
         if not os.path.exists(cand_path):
             raise FileNotFoundError(f"训练产物不存在：{cand_path}")
         cand = TrainPipeline._validate_full_ckpt_gen_key(cand_path)
@@ -1200,15 +1200,15 @@ class TrainPipeline:
         #    权威副本是部署链的唯一长期源）→ 数据包 checkpoint/audio2lip.pt
         #    （get_model_paths 约定：checkpoint/ 下 audio2lip.pt + new.pt 并排）。
         a2l_src = None
-        unified_first = os.path.join(edtalk_dir, "ckpt_models", role_name, "audio2lip.pt")
+        unified_first = os.path.join(realface_dir, "ckpt_models", role_name, "audio2lip.pt")
         if os.path.isfile(unified_first):
             a2l_src = unified_first
         else:
-            a2l_src = TrainPipeline._find_latest_a2l_ckpt(edtalk_dir, role_name)
+            a2l_src = TrainPipeline._find_latest_a2l_ckpt(realface_dir, role_name)
         if a2l_src:
             a2l_dst = os.path.join(ckpt_dir, "audio2lip.pt")
             shutil.copy2(a2l_src, a2l_dst)
-            unified = os.path.join(edtalk_dir, "ckpt_models", role_name, "audio2lip.pt")
+            unified = os.path.join(realface_dir, "ckpt_models", role_name, "audio2lip.pt")
             if os.path.abspath(a2l_src) != os.path.abspath(unified):
                 os.makedirs(os.path.dirname(unified), exist_ok=True)
                 shutil.copy2(a2l_src, unified)

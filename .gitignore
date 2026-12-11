@@ -216,10 +216,10 @@ data/data.db-shm
 data/data.db-wal
 tests/_tmp_test_*.wav
 
-# EDTalk 运行时本机数据（端口/解释器记忆、素材元数据迁移记录——与 config.json 同性质，不入库）
-data/edtalk_runtime.json
-data/edtalk_materials/
-data/edtalk_materials_meta.json
+# RealFace 运行时本机数据（端口/解释器记忆、素材元数据迁移记录——与 config.json 同性质，不入库）
+data/realface_runtime.json
+data/realface_materials/
+data/realface_materials_meta.json
 
 webui2.py
 
@@ -313,33 +313,33 @@ docs/*
 docs/开发记录/*
 !docs/开发记录/2026-10-12_整合阶段改动盘点.md
 
-# === EDTalk 运行副本大文件（EDTalk功能集成计划 §3） ===
-edtalk/ckpts/
-# EDTalk 整合副本（copy_edtalk.py 范式；代码+模型 20GB——入库决策留 EDTalk 计划）
-edtalk/__pycache__/
-edtalk/data_preprocess/
-edtalk/datasets/
-edtalk/face_detection/
-edtalk/face_sr/
-edtalk/fastrag/
-edtalk/fine_tune/
-edtalk/networks/
-edtalk/pytorch_gaze_redirection/
+# === RealFace 运行副本大文件（RealFace功能集成计划 §3） ===
+realface/ckpts/
+# RealFace 整合副本（copy_realface.py 范式；代码+模型 20GB——入库决策留 RealFace 计划）
+realface/__pycache__/
+realface/data_preprocess/
+realface/datasets/
+realface/face_detection/
+realface/face_sr/
+realface/fastrag/
+realface/fine_tune/
+realface/networks/
+realface/pytorch_gaze_redirection/
 /runtime312/
-edtalk/runtime312/
-edtalk/test_data/
-edtalk/tools/
-edtalk/ckpt_models/
-edtalk/ckpt_models/
-edtalk/realtime_serve/weights/
-edtalk/realtime_serve/*.log
-edtalk/fastrag/*.exe
-edtalk/fastrag/target/
-edtalk/fastrag/chekpoint/
-edtalk/fastrag/kbindex/
-edtalk/fastrag/*.log
-edtalk/train_progress/.lock-*
-edtalk/data_preprocess/data_preprocess_for_train/__pycache__/
+realface/runtime312/
+realface/test_data/
+realface/tools/
+realface/ckpt_models/
+realface/ckpt_models/
+realface/realtime_serve/weights/
+realface/realtime_serve/*.log
+realface/fastrag/*.exe
+realface/fastrag/target/
+realface/fastrag/chekpoint/
+realface/fastrag/kbindex/
+realface/fastrag/*.log
+realface/train_progress/.lock-*
+realface/data_preprocess/data_preprocess_for_train/__pycache__/
 
 # P1-4: 共享 RVC 模型目录（大文件走安装包分发，不入库）
 models/rvc/
@@ -368,16 +368,16 @@ apps/
 # 测试素材与运行产物（不入库）
 /tests/sound/
 /音频输出/
-edtalk/train/
-edtalk/UnityCapture-master/
+realface/train/
+realface/UnityCapture-master/
 logs/
 
-# EDTalk 训练产物与角色包（大文件，2026-10-16 E2E 收官补充；
+# RealFace 训练产物与角色包（大文件，2026-10-16 E2E 收官补充；
 # data/ 只挡训练数据根——已有 data/vector_base 等细粒度规则+反排除，
 # 整目录 data/ 会使其失效）
-data/edtalk_train/
-edtalk/train_progress/
-edtalk/wy/
+data/realface_train/
+realface/train_progress/
+realface/wy/
 frontend/config/.tts_inproc_hinted
 
 # D-20 参数生效语义矩阵：实施中枢工件（A6 守卫引用），强制入库
@@ -385,7 +385,6 @@ frontend/config/.tts_inproc_hinted
 
 # C4 LLM 收敛：请求模板文档（OpenAI-compatible 标准协议，UI 指引引用）
 !docs/llm-request-template.md
-config.json
 
 # 测试视频素材存档（2026-10-21 批次裁决 uc1a：已移出仓库至 D:/AI/AUTOlive-assets-archive/tests-vodeo/，防同名目录误入库）
 tests/vodeo/
@@ -409,7 +408,7 @@ tuber/
 # （git 不重含被排除父目录内的文件）。models/uvr5/model_data.json 是
 # UVR5 分离的运行时硬依赖（utils/train_process_utils.py 直接读取），强制入库。
 models/asr/**
-models/edtalk/**
+models/realface/**
 models/gpt_sovits/**
 models/uvr5/**
 !models/uvr5/model_data.json
@@ -428,3 +427,6 @@ queue-mechanism-flowchart/
 
 # 历史配置备份（不入库）
 config.json.bak_*
+
+# 用户在产配置（敏感信息——LLM 密钥/webhook；2026-12-11 更名批次 Eng F11：git status 实证 ?? config.json 未忽略）
+/config.json

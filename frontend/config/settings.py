@@ -35,6 +35,7 @@ class Settings:
             self._config = {}
             return
         try:
+            self._migrate_realface_keys()
             with open(self.config_path, 'r', encoding='utf-8') as f:
                 self._config = json.load(f)
         except Exception as e:
@@ -50,6 +51,77 @@ class Settings:
                 f"请修复或恢复 {self.config_path} 后重新启动（ refusing to start with empty config）。"
             ) from e
 
+    # ------------------------------------------------------------------
+    # EDTalk→RealFace 更名迁移（2026-12-11 autoplan 批次 T3，幂等可重入）。
+    # 写入机制钉死（Eng F2）：**文本级节改名**（对齐 norestart 先例——防 JSON
+    # 往返键序/格式漂移破坏在产文件可审查性）：仅替换带引号的 JSON 令牌
+    # （键名与 visual_body 值同为 "edtalk_realtime" 串），其余字节零改动。
+    # 备份先行（config.json.bak_realface_* 模式；已存在不覆盖最早备份）；
+    # 原子写（tmp+os.replace）；迁移后零残留兜底（枚举外残留→warning 列出，
+    # 不硬失败启动）。
+    # ------------------------------------------------------------------
+    _REALFACE_KEY_TOKENS = (
+        ('"edtalk_realtime"', '"realface_realtime"'),
+        ('"edtalk_ckpts"', '"realface_ckpts"'),
+        ('"edtalk_materials"', '"realface_materials"'),
+    )
+
+    def _migrate_realface_keys(self) -> None:
+        try:
+            raw = self.config_path.read_text(encoding='utf-8')
+        except UnicodeDecodeError:
+            return  # 非 UTF-8 配置（罕见）——留给人工，不误伤
+        if 'edtalk' not in raw.lower():
+            return  # 幂等：无旧键即 no-op
+        # 实施期机制定案（Eng F2 二选一）：主路径=文本级节改名（norestart 先例）；
+        # 双键并存（新旧同名节都在）→ JSON-aware 兜底（新键优先删旧键——Eng F5②，
+        # 盲目文本替换会造成重复键由后者覆盖=旧值复活）。备份在两种路径下都先落。
+        has_new = '"realface_realtime"' in raw
+        has_old = '"edtalk_realtime"' in raw
+        migrated = raw
+        json_aware = has_new and has_old
+        if json_aware:
+            try:
+                cfg = json.loads(raw)
+                cfg.pop('edtalk_realtime', None)
+                paths = cfg.get('paths')
+                if isinstance(paths, dict):
+                    paths.pop('edtalk_ckpts', None)
+                cfg.pop('edtalk_materials', None)
+                migrated = json.dumps(cfg, ensure_ascii=False, indent=2)
+            except Exception:
+                json_aware = False  # 解析失败退回文本级（保守）
+        if not json_aware:
+            for old, new in self._REALFACE_KEY_TOKENS:
+                migrated = migrated.replace(old, new)
+        if migrated == raw:
+            # 有 edtalk 残留但非已知键令牌形态（枚举外）——告警兜底不硬失败
+            from utils.my_log import logger
+            logger.warning(
+                f"config.json 含枚举外 edtalk 残留（迁移跳过，人工核对）："
+                f"{self.config_path}")
+            return
+        # 备份命名=完整文件名形（config.json.bak_realface_*——对齐 .gitignore
+        # config.json.bak_* 忽略模式；stem 形 config.bak_* 不匹配会成未跟踪泄漏面）
+        backup = self.config_path.with_name(
+            f"{self.config_path.name}.bak_realface_{int(time.time())}")
+        if not backup.exists():
+            shutil.copy2(self.config_path, backup)
+        tmp = self.config_path.with_name(f"{self.config_path.stem}.migrate-tmp{self.config_path.suffix}")
+        tmp.write_text(migrated, encoding='utf-8', newline='')
+        os.replace(str(tmp), str(self.config_path))
+        try:
+            from utils.my_log import logger
+            logger.info(f"config.json EDTalk→RealFace 键迁移完成"
+                        f"（{'json-aware 双键' if json_aware else 'text-level'}；备份：{backup.name}）")
+        except Exception:
+            pass
+        # 零残留兜底（R3 F-2）：枚举外残留告警
+        residual = migrated.lower().count('edtalk')
+        if residual:
+            from utils.my_log import logger
+            logger.warning(f"config.json 迁移后仍有 {residual} 处 edtalk 残留（枚举外，人工核对）")
+
     def save(self) -> None:
         """保存配置到文件（原子写：tmp + os.replace；异常上抛，不吞）。
 
@@ -63,7 +135,7 @@ class Settings:
         实测导致房间/关键词/开关全部"保存后消失"）。
 
         choreography 节（2026-11-04 实测三批）：**无条件整节磁盘回读（enable 也是）**。
-        该节磁盘写者=main 编排端点（applied/edtalk_unreachable）+webui 降级窄写
+        该节磁盘写者=main 编排端点（applied/realface_unreachable）+webui 降级窄写
         （main 不可达时）+二级菜单开关单键窄写（narrow_write_choreography_enable）
         ——三者都直接落盘；webui 内存该节只是进页快照（含 enable），任何一次全量
         save dump 都会用旧快照覆盖磁盘新值（实测「点应用保存成功→切二级菜单开关
@@ -299,12 +371,12 @@ class Settings:
 _config_instance: Optional[Settings] = None
 
 
-# 新配置节默认值（EDTalk功能集成计划 §4.1.4：init 时 ensure-default，
+# 新配置节默认值（RealFace功能集成计划 §4.1.4：init 时 ensure-default，
 # 加载后补写缺失键并落盘，防 get 返回 None）。
 # 注意：此处只补"缺失键"，不覆盖用户已配置的值。
-_EDTALK_REALTIME_DEFAULTS: Dict[str, Any] = {
+_REALFACE_REALTIME_DEFAULTS: Dict[str, Any] = {
     # 2026-10-26 配置面收敛：api_ip_port/port/interpreter_path/segments 均为
-    # 系统内部量（utils/edtalk_realtime/runtime.py 自动解析+记忆；端口被占自动
+    # 系统内部量（utils/realface_realtime/runtime.py 自动解析+记忆；端口被占自动
     # 切换；段调度并入动作编排页），不再入默认表；存量键一次性告知后可手动删除。
     "enable": False,
     "character_dir": "wy",
@@ -317,8 +389,8 @@ _EDTALK_REALTIME_DEFAULTS: Dict[str, Any] = {
     # 长直播劣化探针+自愈（2026-12-09 批次；2026-12-10 四层方案 d1' 终门裁决翻转）：
     # restart_interval_s=T3 空闲自愈重启——**默认 0 禁用**（F2 忙直播无 60s 空闲
     # 窗口自愈永不触发 + F1 服务进程独占虚拟摄像头/音频，重启即 OBS 空窗）；
-    # 保留手动兜底（画面设置页重启）。degrade_* 四键=检测器参数（EDTALK_DEGRADE_*
-    # 注入）。maintain_interval_s=B 层帧边界周期维护（EDTALK_MAINTAIN_INTERVAL_S
+    # 保留手动兜底（画面设置页重启）。degrade_* 四键=检测器参数（REALFACE_DEGRADE_*
+    # 注入）。maintain_interval_s=B 层帧边界周期维护（REALFACE_MAINTAIN_INTERVAL_S
     # 注入，d1a 终门=20min 常开；0=禁用）——忙直播可执行的 WDDM 防护。
     "restart_interval_s": 0,
     "maintain_interval_s": 1200,
@@ -422,26 +494,26 @@ def _ensure_defaults(config: "Settings") -> None:
     cfg = config._config
 
     # metahuman_stream 驱动退役归一化（2026-10-22 批次 G2/A3）：
-    # 存量 visual_body=metahuman_stream → edtalk_realtime 并 log 告知
+    # 存量 visual_body=metahuman_stream → realface_realtime 并 log 告知
     if cfg.get("visual_body") == "metahuman_stream":
-        cfg["visual_body"] = "edtalk_realtime"
+        cfg["visual_body"] = "realface_realtime"
         changed = True
         try:
             from utils.base import logger
             logger.warning(
                 "visual_body=metahuman_stream 已弃用（2026-10-22 批次退役）——已自动迁移为 "
-                "edtalk_realtime；如需回看请查发布说明。metahuman_stream 配置节不再读取")
+                "realface_realtime；如需回看请查发布说明。metahuman_stream 配置节不再读取")
         except Exception:
             pass
     # metahuman_stream 配置节退役（不再读取；保留于存量文件不影响运行）
 
-    if "edtalk_realtime" not in cfg:
-        cfg["edtalk_realtime"] = dict(_EDTALK_REALTIME_DEFAULTS)
+    if "realface_realtime" not in cfg:
+        cfg["realface_realtime"] = dict(_REALFACE_REALTIME_DEFAULTS)
         changed = True
     else:
-        for key, value in _EDTALK_REALTIME_DEFAULTS.items():
-            if key not in cfg["edtalk_realtime"]:
-                cfg["edtalk_realtime"][key] = value
+        for key, value in _REALFACE_REALTIME_DEFAULTS.items():
+            if key not in cfg["realface_realtime"]:
+                cfg["realface_realtime"][key] = value
                 changed = True
     if "fastrag" not in cfg:
         cfg["fastrag"] = dict(_FASTRAG_DEFAULTS)

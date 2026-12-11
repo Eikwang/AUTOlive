@@ -68,8 +68,8 @@ def rvc_runtime_python(config: Config, paths: AutolivePaths) -> str:
 
     顺序：rvc_vc.runtime_python（rvc_vc 节显式覆盖，指向真实文件才采纳——
     迁移清键对象 X3-T7，实盘迁移前该键指外部、语义不变）→ paths.rvc_python
-    （已候选链化：config paths 覆盖 → 记忆 → edtalk/runtime312 仓库副本 →
-    EDTalk 兄弟安装兜底，见 autolive_paths.resolve_python_interpreter）。
+    （已候选链化：config paths 覆盖 → 记忆 → realface/runtime312 仓库副本 →
+    RealFace 兄弟安装兜底，见 autolive_paths.resolve_python_interpreter）。
     全部缺失返回空串（调用方三要素报错；禁止再从 rvc_root 派生——apps/rvc
     副本翻转后派生值不存在）。"""
     config = as_keyed_config(config)  # 双形态归一（dict 直调场景）

@@ -414,16 +414,16 @@ class TestMetahumanRetirement:
         assert code_hits == [], f"运行时模块代码行仍有 metahuman 引用：{code_hits}"
 
     def test_settings_normalizes_legacy_value(self):
-        """存量 visual_body=metahuman_stream → edtalk_realtime（A3 归一化）。"""
+        """存量 visual_body=metahuman_stream → realface_realtime（A3 归一化）。"""
         from frontend.config.settings import _ensure_defaults
         fake = MagicMock()
         fake._config = {"visual_body": "metahuman_stream",
-                        "edtalk_realtime": {"enable": False},
+                        "realface_realtime": {"enable": False},
                         "fastrag": {"enable": False},
                         "danmaku_listener": {"enable": False}}
         with patch("frontend.config.settings.Settings", MagicMock()):
             _ensure_defaults(fake)
-        assert fake._config["visual_body"] == "edtalk_realtime"
+        assert fake._config["visual_body"] == "realface_realtime"
 
 
 # ---------- 接线契约测试（native F1：8 键运行时消费点） ----------

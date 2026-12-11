@@ -12,7 +12,7 @@ backfill_authority_from_package / evaluate_external_source 纯函数路径参数
     python Scripts/recover_digital_human_model.py --execute
     python Scripts/recover_digital_human_model.py --remove-links
     python Scripts/recover_digital_human_model.py --execute --role WY \
-        --source D:\\AI\\EDTalk\\ckpt_models\\wy_runC\\checkpoint\\035000.pt
+        --source D:\\AI\\RealFace\\ckpt_models\\wy_runC\\checkpoint\\035000.pt
 
 子命令语义（R2 定案）：
   --audit-all     全角色双源审计矩阵（权威库/包权重/工作区/口型权重四列
@@ -32,11 +32,11 @@ ckpt_models/ 与 logs/）——工作区反向 junction 下的五目录在续训
 
 **包内五目录来源判定（R2⑨）**：models/tuber/wy/{orifra,count,metadata,
 facemark,gaze_data} 为真实目录（2026-12-08 PowerShell LinkType 实证，非
-junction）；段目录结构（orifra/{段}/count/帧序列）与 data/edtalk_train 训练
+junction）；段目录结构（orifra/{段}/count/帧序列）与 data/realface_train 训练
 产物布局同构（2026-11-04 部署批次产物，mtimes 早于 11-10 重训）——判定为
 训练代数据的部署副本。续训质量折损可能：若其帧参数与外部原始数据集处理
 代次不一致，续训起点质量可能低于原训练；判定方法=对比段目录结构与数量
-（--dry-run 输出）与外部 D:\\AI\\EDTalk\\wy 数据集结构。
+（--dry-run 输出）与外部 D:\\AI\\RealFace\\wy 数据集结构。
 """
 import argparse
 import inspect
@@ -54,8 +54,8 @@ from utils.my_log import logger  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ROLE = "WY"
-# 外部候选源默认位置（R2①；EDTALK_EXT_CKPT 环境变量可覆盖——测试注入用）
-DEFAULT_EXT_DIR = r"D:\AI\EDTalk\ckpt_models\wy_runC\checkpoint"
+# 外部候选源默认位置（R2①；REALFACE_EXT_CKPT 环境变量可覆盖——测试注入用）
+DEFAULT_EXT_DIR = r"D:\AI\RealFace\ckpt_models\wy_runC\checkpoint"
 
 
 def _load_config() -> dict:
@@ -78,7 +78,7 @@ def _order_gate() -> bool:
 
 
 def _find_external_source() -> str:
-    env = os.environ.get("EDTALK_EXT_CKPT")
+    env = os.environ.get("REALFACE_EXT_CKPT")
     if env and os.path.isfile(env):
         return env
     d = DEFAULT_EXT_DIR
@@ -91,7 +91,7 @@ def _find_external_source() -> str:
 
 def _print_audit(cfg, args):
     audit = dhm.audit_role_sources(cfg, tuber_root_arg=args.tuber_root,
-                                   edtalk_dir=args.edtalk_dir)
+                                   realface_dir=args.realface_dir)
     header = (f"{'角色':<10}{'状态':<14}{'权威库底模':<10}{'权威库口型':<10}"
               f"{'包new.pt':<9}{'包口型':<8}{'GB':>6}{'工作区':<8}"
               f"{'权威库mtime':<20}{'包mtime':<20}")
@@ -147,7 +147,7 @@ def _plan_recover(role, cfg, args):
         "role": role, "pkg": pkg, "choice": choice, "reason": reason,
         "ext": ext, "eval": ev,
         "dst_ckpt_dir": os.path.join(
-            args.edtalk_dir or dhm._edtalk_root(), "ckpt_models", role, "checkpoint"),
+            args.realface_dir or dhm._realface_root(), "ckpt_models", role, "checkpoint"),
         "junction_targets": {},
     }
     for sub in dhm._JUNCTION_SUBDIRS:
@@ -187,7 +187,7 @@ def _execute_recover(role, cfg, args):
             print(f"✓ 口型权重回填：{pkg_a2l} → {dst_a2l}")
     else:
         r = dhm.backfill_authority_from_package(role, tuber_root_arg=args.tuber_root,
-                                                edtalk_dir=args.edtalk_dir)
+                                                realface_dir=args.realface_dir)
         if not r["ok"]:
             print(f"✗ gen-only 回填失败：{r['error']}")
             return 1
@@ -197,7 +197,7 @@ def _execute_recover(role, cfg, args):
             print("⏭ 幂等跳过：权威库已与部署包一致")
 
     # 工作区反向 junction（幂等；真目录=手工资产不动）
-    ws_root = dhm._train_root(args.edtalk_dir)
+    ws_root = dhm._train_root(args.realface_dir)
     ws_role = dhm._find_casefold(ws_root, role) or os.path.join(ws_root, role)
     import _winapi
     for sub, target in plan["junction_targets"].items():
@@ -227,7 +227,7 @@ def main():
     ap.add_argument("--role", default=DEFAULT_ROLE)
     ap.add_argument("--source", default="", help="显式全状态源路径（035000.pt 等）")
     ap.add_argument("--tuber-root", default=None)
-    ap.add_argument("--edtalk-dir", default=None)
+    ap.add_argument("--realface-dir", default=None)
     ap.add_argument("--workspace-root", default=None)
     args = ap.parse_args()
     cfg = _load_config()
@@ -238,7 +238,7 @@ def main():
         return 0
 
     if args.remove_links:
-        ws_root = args.workspace_root or dhm._train_root(args.edtalk_dir)
+        ws_root = args.workspace_root or dhm._train_root(args.realface_dir)
         ws_role = dhm._find_casefold(ws_root, role) or os.path.join(ws_root, role)
         links = dhm.find_workspace_junctions(ws_role)
         if not links:
@@ -262,7 +262,7 @@ def main():
         print(f"择优结论：{plan['reason']}")
         print("回填计划：")
         for k, v in plan["junction_targets"].items():
-            print(f"  junction {os.path.join(dhm._train_root(args.edtalk_dir), role, k)} → {v}")
+            print(f"  junction {os.path.join(dhm._train_root(args.realface_dir), role, k)} → {v}")
         if choice == "full_state":
             print(f"  copy {plan['ext']} → {plan['dst_ckpt_dir']}\\{os.path.basename(plan['ext'])}"
                   "（全状态，trainer.resume 可用）")

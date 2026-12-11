@@ -382,9 +382,9 @@ class TestGetStateFields:
     def test_sequence_state_fields(self):
         ch, _ = _facade()
         ch._worker = None
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())
-        # 计时起点=切换被 EDTalk 接受（CL-1）：none 步在接受后置 deadline
+        # 计时起点=切换被 RealFace 接受（CL-1）：none 步在接受后置 deadline
         ch.engine.on_switch_result(ch.engine.seq["steps"][0]["step_id"], True, 1000.0)
         st = ch.get_state()
         assert st["state"] == "sequence"

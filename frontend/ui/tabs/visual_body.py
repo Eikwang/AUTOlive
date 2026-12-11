@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-画面设置标签页模块（EDTalk功能集成计划 §4.1，原"虚拟身体"页重做）
+画面设置标签页模块（RealFace功能集成计划 §4.1，原"虚拟身体"页重做）
 
 三卡顺序 = 摄像头/虚拟设备 → 数字人基础配置 → 推理配置（默认折叠）。
 - 摄像头区：UnityCapture 虚拟摄像头安装/检测（安装=helpers.install_unity_capture，
@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict
 from frontend.ui.components import FormField
 from frontend.ui.components.config_helper import get_nested_value
 from frontend.config.paths import get_base_path
-from utils.edtalk_realtime.helpers import (
+from utils.realface_realtime.helpers import (
     install_unity_capture,
     query_unity_capture,
 )
@@ -53,23 +53,23 @@ def create_visual_body_tab(
         ui.label("驱动类型")
         driver_select = FormField.create_select(
             label='数字人驱动',
-            # 2026-10-22 批次（G2）：metahuman_stream 驱动退役移除——单驱动 edtalk_realtime
-            options={'edtalk_realtime': 'EDTalk 实时推理（推荐）'},
-            value=get_nested_value(config, "visual_body", default="edtalk_realtime"),
+            # 2026-10-22 批次（G2）：metahuman_stream 驱动退役移除——单驱动 realface_realtime
+            options={'realface_realtime': 'RealFace 实时推理（推荐）'},
+            value=get_nested_value(config, "visual_body", default="realface_realtime"),
             on_change=lambda e: set_config_callback("visual_body", value=e.value),
             style="width:100%;",
-        ).tooltip("EDTalk 实时推理 = 本地 TTS + 音频推送 + 虚拟摄像头帧锁定播放"
+        ).tooltip("RealFace 实时推理 = 本地 TTS + 音频推送 + 虚拟摄像头帧锁定播放"
                   "（metahuman_stream 驱动已随 2026-10-22 批次退役）")
 
         # 驱动类型 × enable 组合提示（常驻区）
         combo_warning = ui.label("").style("color: var(--color-warning); white-space: pre-wrap")
 
         def _update_combo_warning():
-            body = get_nested_value(config, "visual_body", default="edtalk_realtime")
-            ed_enable = bool(get_nested_value(config, "edtalk_realtime", "enable", default=False))
+            body = get_nested_value(config, "visual_body", default="realface_realtime")
+            ed_enable = bool(get_nested_value(config, "realface_realtime", "enable", default=False))
             msgs = []
-            if body == "edtalk_realtime" and not ed_enable:
-                msgs.append("EDTalk 服务未启用（enable 关闭）：运行系统不会拉起数字人，"
+            if body == "realface_realtime" and not ed_enable:
+                msgs.append("RealFace 服务未启用（enable 关闭）：运行系统不会拉起数字人，"
                             "声音走本地播放、无数字人画面与口型")
             combo_warning.set_text("\n".join(msgs) if msgs else "")
 
@@ -154,8 +154,8 @@ def create_visual_body_tab(
 
     # ================= 卡片 2：数字人基础配置区 =================
     # 2026-10-26 配置面收敛：端口/解释器/段调度改为系统内部量——
-    #   端口：拉起时自动择址（被占自动切换），实际端口写入 data/edtalk_runtime.json，
-    #         消费方经 utils/edtalk_realtime/runtime.resolve_api_base 统一解析；
+    #   端口：拉起时自动择址（被占自动切换），实际端口写入 data/realface_runtime.json，
+    #         消费方经 utils/realface_realtime/runtime.resolve_api_base 统一解析；
     #   解释器：自动探测+记忆（runtime.resolve_interpreter）；
     #   段调度：与『动作编排』重合，画面接管统一走编排页（启动固定 --segments auto）。
     # 推理参数（修复/视线/口型）整合至卡片 3『推理配置』（热切+保存初值）。
@@ -164,8 +164,8 @@ def create_visual_body_tab(
 
         enable_switch = ui.switch(
             "启用数字人服务（开启后随系统启动）",
-            value=bool(get_nested_value(config, "edtalk_realtime", "enable", default=False)),
-            on_change=lambda e: (set_config_callback("edtalk_realtime", "enable", value=e.value),
+            value=bool(get_nested_value(config, "realface_realtime", "enable", default=False)),
+            on_change=lambda e: (set_config_callback("realface_realtime", "enable", value=e.value),
                                  _update_combo_warning()),
         ).tooltip("开启后『运行系统』时自动拉起 realtime_serve；端口与解释器自动解析，无需配置")
 
@@ -174,7 +174,7 @@ def create_visual_body_tab(
         # 写 character_dir（=当前启用角色）并在服务运行中自动重启加载。
         def _role_options() -> dict:
             from utils.digital_human_models import tuber_root
-            cur = str(get_nested_value(config, "edtalk_realtime", "character_dir",
+            cur = str(get_nested_value(config, "realface_realtime", "character_dir",
                                        default="wy") or "wy")
             opts = {cur: f"{cur}（当前）"}
             tb = tuber_root()
@@ -194,11 +194,11 @@ def create_visual_body_tab(
             if err:
                 ui.notify(position="top", type="negative", message=err)
                 role_select.value = str(get_nested_value(
-                    config, "edtalk_realtime", "character_dir", default="wy") or "wy")
+                    config, "realface_realtime", "character_dir", default="wy") or "wy")
                 return
-            set_config_callback("edtalk_realtime", "character_dir", value=role,
+            set_config_callback("realface_realtime", "character_dir", value=role,
                                 _notify=False)
-            from utils.edtalk_realtime.materials import service_status
+            from utils.realface_realtime.materials import service_status
             online = service_status(config) is not None
             if not online:
                 ui.notify(position="top", type="positive",
@@ -216,9 +216,9 @@ def create_visual_body_tab(
             ui.notify(position="top", type="info", timeout=None,
                       message=f"正在按角色 {role} 重启数字人服务（模型+画面加载约 20-40 秒）……")
             try:
-                await asyncio.to_thread(app.stop_program, "edtalk_realtime")
+                await asyncio.to_thread(app.stop_program, "realface_realtime")
                 ok, reason, fix_hint = await asyncio.to_thread(
-                    app._start_edtalk_realtime, config)
+                    app._start_realface_realtime, config)
                 if ok:
                     ui.notify(position="top", type="positive",
                               message=f"数字人服务已按角色 {role} 重启完成——"
@@ -233,7 +233,7 @@ def create_visual_body_tab(
         role_select = ui.select(
             label="数字人角色（微调模型）",
             options=_role_options(),
-            value=str(get_nested_value(config, "edtalk_realtime", "character_dir",
+            value=str(get_nested_value(config, "realface_realtime", "character_dir",
                                        default="wy") or "wy"),
             on_change=_switch_role,
             with_input=True,  # 角色随训练主播流程增长，键入过滤（搜索下拉统一 2026-12-08）
@@ -247,25 +247,25 @@ def create_visual_body_tab(
             # 与启动参数同源兜底）——UI 配置项移除，存量键经 _RETIRED_CONFIG_KEYS 告知
             FormField.create_input(
                 label='目标帧率',
-                value=str(get_nested_value(config, "edtalk_realtime", "target_fps", default=25)),
+                value=str(get_nested_value(config, "realface_realtime", "target_fps", default=25)),
                 on_change=lambda e: set_config_callback(
-                    "edtalk_realtime", "target_fps", value=_int_or(e.value, 25)),
+                    "realface_realtime", "target_fps", value=_int_or(e.value, 25)),
                 tooltip="数字人服务器输出帧率",
                 style="width:100%;",
             )
             FormField.create_input(
                 label='缓冲帧数',
-                value=str(get_nested_value(config, "edtalk_realtime", "buffer_frames", default=16)),
+                value=str(get_nested_value(config, "realface_realtime", "buffer_frames", default=16)),
                 on_change=lambda e: set_config_callback(
-                    "edtalk_realtime", "buffer_frames", value=_int_or(e.value, 16)),
+                    "realface_realtime", "buffer_frames", value=_int_or(e.value, 16)),
                 tooltip="输出缓冲容量，让画面更流畅；每帧约 11MB@1440×2560",
                 style="width:100%;",
             )
             FormField.create_input(
                 label='预填充帧数',
-                value=str(get_nested_value(config, "edtalk_realtime", "preroll_frames", default=8)),
+                value=str(get_nested_value(config, "realface_realtime", "preroll_frames", default=8)),
                 on_change=lambda e: set_config_callback(
-                    "edtalk_realtime", "preroll_frames", value=_int_or(e.value, 8)),
+                    "realface_realtime", "preroll_frames", value=_int_or(e.value, 8)),
                 tooltip="启动预填充帧数，须 ≤ 缓冲帧数（越界由启动链自动修正）",
                 style="width:100%;",
             )
@@ -285,18 +285,18 @@ def create_visual_body_tab(
                 repair_select = FormField.create_select(
                     label='面部修复',
                     options={'adaptive': 'adaptive（推荐）', 'on': 'on', 'off': 'off'},
-                    value=get_nested_value(config, "edtalk_realtime", "face_repair", default="adaptive"),
+                    value=get_nested_value(config, "realface_realtime", "face_repair", default="adaptive"),
                     style="width:100%;",
                 ).tooltip("off 启动的服务热切不可用（409）——需重启服务开启")
                 gaze_select = FormField.create_select(
                     label='视线纠正',
                     options={'adaptive': 'adaptive（推荐）', 'on': 'on', 'off': 'off'},
-                    value=get_nested_value(config, "edtalk_realtime", "gaze_correction", default="adaptive"),
+                    value=get_nested_value(config, "realface_realtime", "gaze_correction", default="adaptive"),
                     style="width:100%;",
                 ).tooltip("off 启动的服务热切不可用（409）——需重启服务开启")
                 gaze_conv_input = FormField.create_input(
                     label='视线收敛角',
-                    value=str(get_nested_value(config, "edtalk_realtime", "gaze_convergence", default=0.05)),
+                    value=str(get_nested_value(config, "realface_realtime", "gaze_convergence", default=0.05)),
                     style="width:100%;",
                 ).tooltip("[-1,1]；随『应用』热推+保存；素材人物坐姿/朝向不同可调，负值发散")
                 lip_select = FormField.create_select(
@@ -343,16 +343,16 @@ def create_visual_body_tab(
     ui.timer(5.0, _poll_choreo_active)
 
     # （2026-10-22 批次 G2）卡片 4：metahuman_stream 参数卡已随驱动退役移除——
-    # 存量 metahuman_stream 配置节由 frontend/config/settings.py 归一化为 edtalk_realtime
+    # 存量 metahuman_stream 配置节由 frontend/config/settings.py 归一化为 realface_realtime
 
     # ================= 交互函数 =================
 
-    def _edtalk_api() -> str:
-        from utils.edtalk_realtime.runtime import resolve_api_base
+    def _realface_api() -> str:
+        from utils.realface_realtime.runtime import resolve_api_base
         return resolve_api_base(config)
 
     def _auth_headers() -> dict:
-        token = (get_nested_value(config, "edtalk_realtime", "api_token", default="") or "").strip()
+        token = (get_nested_value(config, "realface_realtime", "api_token", default="") or "").strip()
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     async def _apply_inference():
@@ -361,14 +361,14 @@ def create_visual_body_tab(
         2) 保存初值（face_repair/gaze_correction/gaze_convergence 写回 config，
            下次启动生效；口型为纯运行中开关，不落 config）。"""
         # 1) 保存初值（先落盘——即使服务未运行，用户意图也已持久化）
-        set_config_callback("edtalk_realtime", "face_repair", value=repair_select.value)
-        set_config_callback("edtalk_realtime", "gaze_correction", value=gaze_select.value)
+        set_config_callback("realface_realtime", "face_repair", value=repair_select.value)
+        set_config_callback("realface_realtime", "gaze_correction", value=gaze_select.value)
         try:
             conv = float(gaze_conv_input.value or 0.05)
         except (TypeError, ValueError):
             conv = 0.05
             gaze_conv_input.set_value("0.05")
-        set_config_callback("edtalk_realtime", "gaze_convergence", value=conv)
+        set_config_callback("realface_realtime", "gaze_convergence", value=conv)
 
         # 2) 热推（to_thread 异步——同步 requests 会阻塞 UI 线程）
         results = []
@@ -377,7 +377,7 @@ def create_visual_body_tab(
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.post, f"{_edtalk_api()}{path}",
+                    requests.post, f"{_realface_api()}{path}",
                     json=payload, headers=_auth_headers(), timeout=3)
                 return resp.status_code
             except Exception:
@@ -431,7 +431,7 @@ def create_visual_body_tab(
         try:
             import requests
             resp = await asyncio.to_thread(
-                requests.post, f"{_edtalk_api()}/segment/switch",
+                requests.post, f"{_realface_api()}/segment/switch",
                 json={"segment": segment, "at": "segment_end"},
                 headers=_auth_headers(), timeout=5,
             )
@@ -450,11 +450,11 @@ def create_visual_body_tab(
         api_ip = get_nested_value(config, "api_ip", default="127.0.0.1")
         if str(api_ip) == "0.0.0.0":
             api_ip = "127.0.0.1"
-        # 1) EDTalk /status（webui 直连）
+        # 1) RealFace /status（webui 直连）
         try:
             import requests
             resp = await asyncio.to_thread(
-                lambda: __import__("requests").get(f"{_edtalk_api()}/status", headers=_auth_headers(), timeout=2)
+                lambda: __import__("requests").get(f"{_realface_api()}/status", headers=_auth_headers(), timeout=2)
             )
             status = resp.json() if resp.status_code == 200 else {}
         except Exception:
@@ -493,23 +493,23 @@ def create_visual_body_tab(
         try:
             import requests
             resp = await asyncio.to_thread(
-                lambda: __import__("requests").get(f"http://{api_ip}:{api_port}/edtalk_status", timeout=2)
+                lambda: __import__("requests").get(f"http://{api_ip}:{api_port}/realface_status", timeout=2)
             )
             data = (resp.json() or {}).get("data", {}) if resp.status_code == 200 else {}
             if data.get("available"):
                 fc = data.get("failure_count", 0)
                 if fc == 0:
-                    push_health_label.set_text("EDTalk 推送：正常").style("color: var(--color-positive)")
+                    push_health_label.set_text("RealFace 推送：正常").style("color: var(--color-positive)")
                 else:
                     push_health_label.set_text(
-                        f"EDTalk 推送：最近 {fc} 次失败（{data.get('last_error', '')[:60]}）"
+                        f"RealFace 推送：最近 {fc} 次失败（{data.get('last_error', '')[:60]}）"
                     ).style("color: var(--color-negative)")
             else:
-                push_health_label.set_text("EDTalk 推送：未知（音频模块未初始化）").style("color: var(--text-hint)")
+                push_health_label.set_text("RealFace 推送：未知（音频模块未初始化）").style("color: var(--text-hint)")
         except Exception:
-            push_health_label.set_text("EDTalk 推送：未知（直播运行时未启动）").style("color: var(--text-hint)")
+            push_health_label.set_text("RealFace 推送：未知（直播运行时未启动）").style("color: var(--text-hint)")
 
-    # 5 秒轮询（仅当 edtalk 被选中时活动；native F14：失败不转全局离线，仅本页显示）
+    # 5 秒轮询（仅当 realface 被选中时活动；native F14：失败不转全局离线，仅本页显示）
     ui.timer(5.0, _poll_status_once)
     # （2026-10-26 修复迁移遗留）原 `ui.timer(5.0, _poll_choreo_status)` 引用
     # 编排卡迁移后已不存在的函数（页面渲染 NameError）——F7 互锁状态源由

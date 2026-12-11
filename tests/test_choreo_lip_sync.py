@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-口型推理联动守卫（2026-10-25 goal：编排与 EDTalk 联动收口）
+口型推理联动守卫（2026-10-25 goal：编排与 RealFace 联动收口）
 
 语义：编排序列执行中，audio_mode=none 的步骤（跳舞/转场纯画面片段）构成
-「纯画面窗口」——数字人只播画面不出声不做口型；playback_manager EDTalk
+「纯画面窗口」——数字人只播画面不出声不做口型；playback_manager RealFace
 推送分支在该窗口内延迟推送音频（队列背压保序不丢失）。带语音步骤
 （tts/file）不构成窗口——其音频本身就是口型驱动源。
 
@@ -35,7 +35,7 @@ class TestMuteWindowMatrix:
         """序列中 audio_mode=none 步且切换已接受：纯画面窗口。"""
         h = EngineHarness()
         h.engine.decide_trigger("gift", "小心心", gift_data())
-        # enter 步（make_rule 默认无 audio → none），模拟 EDTalk 接受切换
+        # enter 步（make_rule 默认无 audio → none），模拟 RealFace 接受切换
         h.engine.on_switch_result(h.engine.seq["steps"][0]["step_id"], True, h.now)
         assert h.engine.mute_window() is True
         assert h.engine.mute_window_remaining_s() == pytest.approx(4.0)  # enter duration_s
@@ -118,30 +118,30 @@ class TestStateSnapshot:
 
 
 class TestPlaybackGuardWiring:
-    """playback_manager EDTalk 分支守卫接线（源级：窗口判定在 push_full 之前）。"""
+    """playback_manager RealFace 分支守卫接线（源级：窗口判定在 push_full 之前）。"""
 
     def test_guard_before_push(self):
         import inspect
         from utils.audio import playback_manager
-        # 方法域源断言（T7 后模块源含 _repush_edtalk_999_remainder 的同型
+        # 方法域源断言（T7 后模块源含 _repush_realface_999_remainder 的同型
         # push 串——模块级 index 会被新方法抢先匹配）。
-        # T2-批（2026-11-06 协作审查 W2 根修）：EDTalk 分支体提取为
-        # _consume_edtalk_entry——守卫/推送/等待循环随迁，断言域改为
-        # only_play_audio + _consume_edtalk_entry 两方法联合源。
+        # T2-批（2026-11-06 协作审查 W2 根修）：RealFace 分支体提取为
+        # _consume_realface_entry——守卫/推送/等待循环随迁，断言域改为
+        # only_play_audio + _consume_realface_entry 两方法联合源。
         src = (inspect.getsource(playback_manager.PlaybackMixin.only_play_audio)
-               + inspect.getsource(playback_manager.PlaybackMixin._consume_edtalk_entry))
-        push_pos = src.index("await self.edtalk_client.push_full(")
+               + inspect.getsource(playback_manager.PlaybackMixin._consume_realface_entry))
+        push_pos = src.index("await self.realface_client.push_full(")
         guard_pos = src.index("in_mute_window()")
         assert guard_pos < push_pos  # 守卫判定先于推送
         assert "_CHOREO_MUTE_MAX_WAIT" in src  # 防呆上限常量在位
         # 等待循环消费 in_mute_window（窗口结束才放行推送）
         assert "while _choreo_guard.in_mute_window()" in src
-        # W2 finally 化守卫（2026-11-15 批次：999 active 标记退役，改为 EDTalk
-        # 在飞条目登记 _edtalk_current_entry 的 finally 清理）
+        # W2 finally 化守卫（2026-11-15 批次：999 active 标记退役，改为 RealFace
+        # 在飞条目登记 _realface_current_entry 的 finally 清理）
         caller = inspect.getsource(playback_manager.PlaybackMixin.only_play_audio)
         assert "finally:" in caller
-        consumer = inspect.getsource(playback_manager.PlaybackMixin._consume_edtalk_entry)
-        assert "_edtalk_current_entry = None" in consumer  # finally 清理在飞登记
+        consumer = inspect.getsource(playback_manager.PlaybackMixin._consume_realface_entry)
+        assert "_realface_current_entry = None" in consumer  # finally 清理在飞登记
 
     def test_mute_wait_limit_defined(self):
         from utils.audio.playback_manager import _CHOREO_MUTE_MAX_WAIT
@@ -149,7 +149,7 @@ class TestPlaybackGuardWiring:
 
 
 def _facade_ready():
-    """同步驱动门面（worker 停掉；EDTalk 就绪后可触发序列）。沿 p2 _facade 模式。"""
+    """同步驱动门面（worker 停掉；RealFace 就绪后可触发序列）。沿 p2 _facade 模式。"""
     from unittest.mock import MagicMock
     client = MagicMock()
     client.switch_segment.return_value = {"ok": True}
@@ -164,5 +164,5 @@ def _facade_ready():
         clock=lambda: 1000.0)
     ch._worker = None
     ch._ensure_worker = lambda enable=None: True
-    ch.engine.on_edtalk_ready(AVAILABLE)
+    ch.engine.on_realface_ready(AVAILABLE)
     return ch

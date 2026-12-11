@@ -8,7 +8,7 @@
 ```
 AUTOlive/               ← 仓库代码（git clone 或 zip）
   apps/
-    gpt-sovits/         ← GPT-SoVITS 代码副本（EDTalk 范式：复制为唯一副本）
+    gpt-sovits/         ← GPT-SoVITS 代码副本（RealFace 范式：复制为唯一副本）
     rvc/                ← RVC 代码副本（P2 接入）
     aicovergen/         ← AICoverGen 代码副本（P3 接入）
   models/rvc/           ← 共享 RVC 模型（P1-4 已建）
@@ -19,7 +19,7 @@ AUTOlive/               ← 仓库代码（git clone 或 zip）
 
 ## 构建步骤（人工先行；CI 化为后续演进项）
 
-1. 复制三项目代码进 apps/（参考 Scripts/copy_edtalk.py 范式，复制为唯一副本）。
+1. 复制三项目代码进 apps/（参考 Scripts/copy_realface.py 范式，复制为唯一副本）。
 2. 打包 runtime/：复制 runtime312-clone 并执行 docs/开发环境搭建.md 环境补丁五条目。
 3. 生成 config/tts_infer yaml：底模/权重路径按装机根重写为绝对路径。
 4. 生成 assets-manifest.json：逐项体积+SHA-256（S-3）+许可（docs/许可核查清单.md）。
@@ -30,6 +30,6 @@ AUTOlive/               ← 仓库代码（git clone 或 zip）
 ## 状态
 
 - [x] 启动器 start_autolive.bat（本仓库根，8086/9880 双探活）
-- [ ] apps/ 复制脚本（参照 copy_edtalk.py 泛化——待实施）
+- [ ] apps/ 复制脚本（参照 copy_realface.py 泛化——待实施）
 - [ ] assets-manifest.json 生成器（待实施）
 - [ ] 首台干净机器装机实测（北极星第 1 样本）

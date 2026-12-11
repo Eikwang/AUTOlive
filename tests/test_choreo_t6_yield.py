@@ -1,4 +1,4 @@
-"""T6 让位泛化+EDTalk 任意点暂停守卫（2026-11-05 编排优化批次；
+"""T6 让位泛化+RealFace 任意点暂停守卫（2026-11-05 编排优化批次；
 2026-11-15 批次：999 机制退役，e3 泛化让位保留为唯一让位面）。
 
 覆盖裁决条款：
@@ -20,13 +20,13 @@ import pytest
 
 from utils.audio.queue_manager import QueueMixin
 
-# edtalk 服务模块按独立包根导入（realtime_serve 顶层——服务 standalone 布局；
-# 沿 test_edtalk_segment_scheduler 的 sys.path 注入惯例，service 模块级仅
+# realface 服务模块按独立包根导入（realtime_serve 顶层——服务 standalone 布局；
+# 沿 test_realface_segment_scheduler 的 sys.path 注入惯例，service 模块级仅
 # numpy/config 轻依赖）
-_EDTALK_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "edtalk")
-if _EDTALK_DIR not in sys.path:
-    sys.path.insert(0, _EDTALK_DIR)
+_REALFACE_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "realface")
+if _REALFACE_DIR not in sys.path:
+    sys.path.insert(0, _REALFACE_DIR)
 
 
 # ------------------------------------------------- e3 播放器侧泛化
@@ -642,8 +642,8 @@ def test_fi_endpoints_require_auth_token():
 def test_client_wrapper_degrades_on_failure(monkeypatch):
     """client 包装失败降级 {"ok": False}（d17 fallback：运行时降级=维持排序，
     不阻塞入队主链）。"""
-    from utils.edtalk_realtime.edtalk_client import EDTalkClient
-    c = EDTalkClient.__new__(EDTalkClient)
+    from utils.realface_realtime.realface_client import RealFaceClient
+    c = RealFaceClient.__new__(RealFaceClient)
     c.api_ip_port = "http://127.0.0.1:1"
     # 2026-11-17 热切批次：__new__ 绕过 __init__，手工补热切实例态
     # （_config_obj=None 维持旧签名不门控；api_base 走 TTL 命中不触发现读）
@@ -663,10 +663,10 @@ def test_client_wrapper_degrades_on_failure(monkeypatch):
 def test_client_pause_success_normalizes_ok(monkeypatch):
     """2026-11-14 实测修复回归：服务端成功体 {"paused": true}（无 ok 键）须
     归一 ok=True——否则调用方 .get("ok", False)（2026-11-15 批次前为
-    _on_edtalk_yield 999 让位编排）把真实暂停成功误判为失败 → 走 d17 降级
+    _on_realface_yield 999 让位编排）把真实暂停成功误判为失败 → 走 d17 降级
     分支且永不 resume → 服务端输出永久冻结（画面停住、口型音频不消费）。"""
-    from utils.edtalk_realtime.edtalk_client import EDTalkClient
-    c = EDTalkClient.__new__(EDTalkClient)
+    from utils.realface_realtime.realface_client import RealFaceClient
+    c = RealFaceClient.__new__(RealFaceClient)
     c.api_ip_port = "http://127.0.0.1:1"
     # 2026-11-17 热切批次：同上补热切实例态（TTL 命中走缓存基址）
     c._config_obj = None

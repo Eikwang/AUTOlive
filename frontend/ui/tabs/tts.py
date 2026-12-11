@@ -137,7 +137,7 @@ def create_tts_tab(
                 "gpt_sovits", "stream_reply", value={"enable": bool(e.value)}),
         ).style(switch_internal_css).tooltip(
             '开启后合成按切分片段逐段产出并即时入队播放（首段不等全文合成完），'
-            '显著降低首响延迟；数字人（EDTalk）逐段推送，单飞行句背压保序。')
+            '显著降低首响延迟；数字人（RealFace）逐段推送，单飞行句背压保序。')
 
         # 声音档案选择器（P2-4/D7：身份参数唯一入口——D-4 裁决双路径框退役）
         _render_voice_profile_selector(config, card_css)

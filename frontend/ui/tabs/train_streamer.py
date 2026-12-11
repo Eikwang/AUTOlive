@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-训练主播标签页模块（EDTalk功能集成计划 §5.1）
+训练主播标签页模块（RealFace功能集成计划 §5.1）
 
 选择素材视频（本地文件选择对话框，只记录路径） → 开始 → 素材复制到角色
 目录 → 预处理编排(11子步) → 底模微调 → 评估 → 口型微调。无开关、独立
@@ -33,7 +33,7 @@ from frontend.ui.components.local_file_picker import LocalFilePicker, format_siz
 from utils.my_log import logger
 from utils.train_streamer.pipeline import (
     TrainPipeline,
-    get_edtalk_dir,
+    get_realface_dir,
     validate_role_name,
 )
 
@@ -47,13 +47,13 @@ _pipeline_lock = threading.Lock()
 def _upload_dir_for(role: str, data_root: str = "") -> str:
     """素材落点（original_videos 目录本身）。配置化数据根（义务块：
     config.train_streamer.data_root，未配置时默认 <AUTOlive根>/data/
-    edtalk_train/{role}/original_videos/——基准取 get_edtalk_dir() 的
-    父目录即 AUTOlive 根，与 edtalk 副本/进度文件同一事实源；此前
+    realface_train/{role}/original_videos/——基准取 get_realface_dir() 的
+    父目录即 AUTOlive 根，与 realface 副本/进度文件同一事实源；此前
     dirname 层数算错落到 frontend/data/ 下，2026-10-15 修正）。
     data_root 由调用方从 config 传入（本函数为模块级，不持有 tab 闭包
     的 config）。"""
     if not data_root:
-        data_root = os.path.join(os.path.dirname(get_edtalk_dir()), "data", "edtalk_train")
+        data_root = os.path.join(os.path.dirname(get_realface_dir()), "data", "realface_train")
     return os.path.join(data_root, role, "original_videos")
 
 
@@ -202,7 +202,7 @@ def create_train_streamer_tab(
         ui.label(
             "全新训练（勾选阶段 1）时，已选素材将在开始训练时复制到 数据根/<角色名>/original_videos/；"
             "仅勾选阶段 2-4（续训）则无需素材，直接使用该角色已处理的数据集。"
-            "素材时长与数量参照 EDTalk 数据集处理流程"
+            "素材时长与数量参照 RealFace 数据集处理流程"
             "（wy 实例 = 529 视频 / 63055 clips；更少素材可训，口型质量预期下降）"
         ).style("color: var(--text-hint); font-size: var(--font-size-body)")
 
@@ -240,7 +240,7 @@ def create_train_streamer_tab(
             # 系统运行态由调用方 app 注入较深，此处以端口探测为准 + 计划义务 running_flag
             # 检测在 start_programs 侧同样存在（双向防护）
             import requests as _requests
-            ed_port = get_nested_value(config, "edtalk_realtime", "port", default=8000)
+            ed_port = get_nested_value(config, "realface_realtime", "port", default=8000)
             try:
                 r = _requests.get(f"http://127.0.0.1:{ed_port}/status", timeout=1)
                 if r.status_code == 200:
@@ -753,7 +753,7 @@ def create_train_streamer_tab(
                 "font-weight:var(--font-weight-emphasis)")
             ui.label(
                 f"将从部署包 tuber/{role}/checkpoint 复制权重到权威库"
-                f" edtalk/ckpt_models/{role}/（对账收敛双全）：\n"
+                f" realface/ckpt_models/{role}/（对账收敛双全）：\n"
                 "① new.pt（全量 ckpt）→ checkpoint/000001.pt（作显示与重部署源）\n"
                 "② audio2lip.pt → 权威库 audio2lip.pt\n\n"
                 "幂等：已存在且一致的内容自动跳过。完成后角色行标注消失。").style(

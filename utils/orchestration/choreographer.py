@@ -10,11 +10,11 @@
 - ActionChoreographer：单工作线程 + 线程安全事件队列；on_* 同步纯内存判定
   返回接管与否，切段/入队动作由工作线程串行执行
 - 完成判定谓词（C1-1/F1）：audio 存在=完成回调匹配，duration_s 上限兜底；
-  无 audio=duration_s 计时（起点=切换被 EDTalk 接受）
+  无 audio=duration_s 计时（起点=切换被 RealFace 接受）
 - 条件1/2/3 + 全局 hold（F5 防乒乓）+ 计数器（D-4：他键清零/回默认不清零/
   忽略不计数/超档兜底）
 
-失败降级（义务 C5-1/F1/S1-1）：EDTalk 不可用期间切段失败跳过并计数，
+失败降级（义务 C5-1/F1/S1-1）：RealFace 不可用期间切段失败跳过并计数，
 恢复后状态机续走；worker 循环体整体 try/except 防线程死亡=永久静默。
 """
 import queue
@@ -69,7 +69,7 @@ TICK_CAP_S = 1.0
 # 恢复默认轮播重试参数（义务：恢复是回默认唯一路径，失败重试）
 RESTORE_RETRY_MAX = 3
 RESTORE_RETRY_INTERVAL_S = 5.0
-# EDTalk 就绪探测间隔（秒）
+# RealFace 就绪探测间隔（秒）
 READY_PROBE_INTERVAL_S = 5.0
 
 # O7（2026-10-28 消费批次；B2 因果对齐批次 2026-11-27 迁值）：编排音轨插队
@@ -378,7 +378,7 @@ class ChoreoEngine:
         # A3 分机制遥测（2026-11-27）：degrade_total 单一累计数看不出「哪个机制
         # 在坏」——按机制分账，get_state 快照透出供回归遥测/告警消费。
         self.degrade_breakdown: dict = {
-            "switch_failed": 0,     # EDTalk 切段失败跳步
+            "switch_failed": 0,     # RealFace 切段失败跳步
             "audio_timeout": 0,     # audio 步完成回调超时/生成失败（F1 降级推进）
             "duration_unknown": 0,  # sidecar 时长缺失兜底推进
         }
@@ -1446,7 +1446,7 @@ class ChoreoEngine:
         return commands
 
     def _start_current_step(self, now: float, force_immediate: bool = False) -> List:
-        """发出当前步切换指令（执行器收到后调 EDTalk，结果回填 on_switch_result）。
+        """发出当前步切换指令（执行器收到后调 RealFace，结果回填 on_switch_result）。
 
         force_immediate（2026-11-05 用户实测「触发后画面不切换」根修）：
         序列启动的第一步（DEFAULT/打断→enter）强制 at='immediate'——
@@ -1502,14 +1502,14 @@ class ChoreoEngine:
             self.degrade_total += 1
             self.degrade_breakdown["switch_failed"] += 1  # A3 分机制遥测
             logger.error(
-                f"[编排] 步骤 {step_id} 切段失败已跳过：problem=EDTalk 切段未接受；"
-                f"cause=服务不可达或段名无效；fix=检查 EDTalk 服务状态（累计降级 {self.degrade_total}）"
+                f"[编排] 步骤 {step_id} 切段失败已跳过：problem=RealFace 切段未接受；"
+                f"cause=服务不可达或段名无效；fix=检查 RealFace 服务状态（累计降级 {self.degrade_total}）"
             )
             # 报警重构（2026-10-26）：切段失败→动作编排报警（webhook，60s 冷却合并同类降级）
             alarm_notifier.alarm_error(
                 alarm_notifier.MODULE_ORCHESTRATION,
                 f"编排步骤 {step_id} 切段失败已跳过（累计降级 {self.degrade_total}）",
-                fix_hint="检查 EDTalk 服务状态（切段未接受：服务不可达或段名无效）")
+                fix_hint="检查 RealFace 服务状态（切段未接受：服务不可达或段名无效）")
             return self._complete_step(now, timeout_degrade=False)
         self.seq["step_accepted"] = True
         self.seq["accepted_at"] = now
@@ -1602,7 +1602,7 @@ class ChoreoEngine:
 
     def on_switch_executed(self, step_id: str, now: float) -> List:
         """边界执行回填（2026-11-27 离场跳过 bug 修复）：segment_end 排队切换
-        实际显示（EDTalk current_segment 达成）时刻回填——离场步计时从真实
+        实际显示（RealFace current_segment 达成）时刻回填——离场步计时从真实
         显示起点起算（边界等待分支的精确路径，替换临时上限）。
 
         步不匹配（序列已推进/被打断/已收尾）=过期事件忽略；boundary_wait
@@ -1995,14 +1995,14 @@ class ChoreoEngine:
         step = self.seq["steps"][self.seq["idx"]]
         if self.seq.get("boundary_wait"):
             # 边界等待超时（2026-11-27 离场跳过 bug 修复的兜底路径）：临时上限
-            # 内 segment_end 排队切换未实际执行——EDTalk 异常（失联/素材边界
+            # 内 segment_end 排队切换未实际执行——RealFace 异常（失联/素材边界
             # 迟迟不到）。降级收尾推进（离场可能未显示，恢复默认兜底，不悬挂）。
             self.metrics["boundary_wait_expired"] += 1  # A3 遥测
             logger.warning(
                 f"[编排] 步骤 {step['step_id']} 边界等待超时，降级推进："
                 "problem=segment_end 排队切换未在窗口内实际显示；"
-                "cause=EDTalk 服务异常或当前素材边界迟迟未到；"
-                "fix=检查 EDTalk 服务状态")
+                "cause=RealFace 服务异常或当前素材边界迟迟未到；"
+                "fix=检查 RealFace 服务状态")
             return self._complete_step(now, timeout_degrade=False)
         # A3 遥测（2026-11-27）：song hold 主线保险丝触发（非歌毕、纯保险丝走完）
         # =「锚自校正没跟上」的直接信号——持续增长说明 on_song_started 通道异常
@@ -2043,7 +2043,7 @@ class ChoreoEngine:
             alarm_notifier.alarm_error(
                 alarm_notifier.MODULE_ORCHESTRATION,
                 f"编排步骤 {step['step_id']} 音频环节降级推进（累计降级 {self.degrade_total}）",
-                fix_hint="音频完成回调超时或生成失败；频繁出现请检查 TTS 与 EDTalk 服务")
+                fix_hint="音频完成回调超时或生成失败；频繁出现请检查 TTS 与 RealFace 服务")
         if step["name"] == "main":
             # Gap A 抢占执行点（2026-11-24 批次）：主线播完且有延迟抢占请求 →
             # 直接 [旧 exit + 新规则 steps] 替换（用户语义：主线完整播完→切离场→
@@ -2244,7 +2244,7 @@ class ChoreoEngine:
         else:
             commands.append(LogCmd("warning",
                                    "[编排] 默认段池为空，无法恢复轮播；problem=default_segments 校验后为空；"
-                                   "cause=段名不在 EDTalk available_segments；fix=修正 default_segments"))
+                                   "cause=段名不在 RealFace available_segments；fix=修正 default_segments"))
         self.seq = None
         # queue 模式出队（2026-10-27 批次；2026-10-28 O1 权重序化）：当前序列播完
         # → 取队首（最高权重，O1 降序插入保证）待播触发重放（余下保留，下一
@@ -2269,7 +2269,7 @@ class ChoreoEngine:
 
         F1 竞态守卫：仅 DEFAULT 态（无活动序列）才重试——序列已启动则放弃本次
         重试（计数归零，新序列 exit 完成后 _complete_step 自然再走恢复），
-        消除 EDTalk 抖动期"重试 schedule 覆盖已接受 enter 段"的画面打架。
+        消除 RealFace 抖动期"重试 schedule 覆盖已接受 enter 段"的画面打架。
         """
         if ok:
             self._restore_attempts = 0
@@ -2286,13 +2286,13 @@ class ChoreoEngine:
                 return [RestoreDefault(pool, loop=loop)]
         logger.error(
             "[编排] 恢复默认轮播重试耗尽：problem=画面停留在序列末段；"
-            "cause=EDTalk /segment/schedule 连续失败；fix=检查 EDTalk 服务后手动切回或重启编排"
+            "cause=RealFace /segment/schedule 连续失败；fix=检查 RealFace 服务后手动切回或重启编排"
         )
         # 报警重构（2026-10-26）：重试耗尽（一次性事件）→动作编排报警
         alarm_notifier.alarm_error(
             alarm_notifier.MODULE_ORCHESTRATION,
             "编排恢复默认轮播重试耗尽，画面停留在序列末段",
-            fix_hint="检查 EDTalk 服务后手动切回或重启编排")
+            fix_hint="检查 RealFace 服务后手动切回或重启编排")
         self._restore_attempts = 0
         return []
 
@@ -2328,7 +2328,7 @@ class ChoreoEngine:
         不做口型，音频链推送应延迟（playback_manager 守卫消费本判定）。
 
         含步间隙延续：当前步 none 播完、下一步（同为 none）切换命令已发出
-        尚未被 EDTalk 接受的瞬间窗口不关闭——否则音频会在间隙插入，待跳舞
+        尚未被 RealFace 接受的瞬间窗口不关闭——否则音频会在间隙插入，待跳舞
         段切过来时口型叠加在画面上（步进推进同步进行，间隙通常毫秒级）。
 
         False 情形：默认轮播（口型正常）/ 当前步带语音（tts/file——该音频
@@ -2364,8 +2364,8 @@ class ChoreoEngine:
             return None
         return max(0.0, round(deadline - self.clock(), 1))
 
-    def on_edtalk_ready(self, available_segments: set) -> dict:
-        """EDTalk 就绪：第二段校验（段名存在性+资产缺口报告 F2）+ DEFAULT 初始化（CP-5）。"""
+    def on_realface_ready(self, available_segments: set) -> dict:
+        """RealFace 就绪：第二段校验（段名存在性+资产缺口报告 F2）+ DEFAULT 初始化（CP-5）。"""
         self.ready = True
         result = validate_rule_segments(self.enabled_rules, available_segments)
         enabled_ids = set(result["enabled_rules"])
@@ -2446,7 +2446,7 @@ ChoreoEngine._verify_transition_table()
 class ActionChoreographer:
     """编排器门面：同步判定 API（handler 线程调用）+ 单工作线程执行。"""
 
-    def __init__(self, config, edtalk_client, audio_enqueue: Callable,
+    def __init__(self, config, realface_client, audio_enqueue: Callable,
                  thanks_generate: Callable, clock: Callable[[], float] = time.monotonic,
                  audio_cancel: Optional[Callable] = None):
         self.cfg: ChoreographyConfig = load_choreography_config(config)
@@ -2455,10 +2455,10 @@ class ActionChoreographer:
         # 二段（apply_config→_resolve_new_rule_material_props）是唯一回填点——
         # **启动装载路径（本 __init__）从未回填**：重启系统后规则以裸 None 进引
         #擎，触发即 60s 兜底卡序列（sidecar 里时长明明都在——「测试二」实测）。
-        # 启动装载与热应用双链同源回填（sidecar 读取不依赖 EDTalk 就绪）。
+        # 启动装载与热应用双链同源回填（sidecar 读取不依赖 RealFace 就绪）。
         self._resolve_new_rule_material_props(self.cfg)
         self._config = config                    # 原始配置引用（avatar 联动读初值用）
-        self.edtalk_client = edtalk_client
+        self.realface_client = realface_client
         self._audio_enqueue = audio_enqueue      # my_handle.audio_synthesis_handle
         self._thanks_generate = thanks_generate  # event_handler._thanks_generate
         # O8：打断撤旧音轨（QueueMixin.cancel_choreo_audio）；缺省 no-op（测试/
@@ -2481,7 +2481,7 @@ class ActionChoreographer:
         self._repair_mode_cache = None  # 2026-10-27 批次：面部修复/眼神修正联动去抖
         self._gaze_mode_cache = None
         self._muted_audio_pending: list = []  # R-eng10：静默窗口内被延迟推送的音频摘要（观测）
-        # enable=false 或 EDTalk 客户端缺失：不启动 worker（订阅点短路直通，
+        # enable=false 或 RealFace 客户端缺失：不启动 worker（订阅点短路直通，
         # 关闭=全链零行为变化——义务"总开关"）。_ensure_worker 幂等（GAP-1：
         # __init__ 与 apply_config 共用单一启动路径，is_alive 判定不二次 start）。
         with self._lock:
@@ -2498,7 +2498,7 @@ class ActionChoreographer:
         if self._worker is not None and self._worker.is_alive():
             return True
         eff_enable = self.cfg.enable if enable is None else enable
-        if not (eff_enable and self.edtalk_client is not None):
+        if not (eff_enable and self.realface_client is not None):
             return False
         try:
             self._worker = threading.Thread(target=self._worker_main, daemon=True,
@@ -2512,13 +2512,13 @@ class ActionChoreographer:
             self._worker = None
             logger.error(
                 f"[编排] worker 启动失败：problem=编排执行线程未运行；"
-                f"cause={type(e).__name__}: {e}；fix=检查配置与 EDTalk 启用状态后重新应用（fix and retry）"
+                f"cause={type(e).__name__}: {e}；fix=检查配置与 RealFace 启用状态后重新应用（fix and retry）"
             )
             # 报警重构（2026-10-26）：worker 启动失败→动作编排报警
             alarm_notifier.alarm_error(
                 alarm_notifier.MODULE_ORCHESTRATION,
                 f"编排 worker 启动失败：{type(e).__name__}: {e}",
-                fix_hint="检查配置与 EDTalk 启用状态后重新应用")
+                fix_hint="检查配置与 RealFace 启用状态后重新应用")
             return False
 
     def worker_alive(self) -> bool:
@@ -2661,7 +2661,7 @@ class ActionChoreographer:
                           step_id: Optional[str] = None,
                           group_pending: int = 0,
                           copy_groups_pending: int = 0) -> None:
-        """播放完成回调（playback_manager EDTalk push 路径每条目完成处，asyncio 线程）。
+        """播放完成回调（playback_manager RealFace push 路径每条目完成处，asyncio 线程）。
 
         O6（2026-10-28 消费批次）：回调携带 choreo_step_id（非空）时按实例序号
         精确匹配，同内容重复入队不再误配。group_pending（2026-11-25 画面同步
@@ -2816,7 +2816,7 @@ class ActionChoreographer:
     def _resolve_new_rule_material_props(cfg) -> None:
         """new 规则素材属性解析（T5/R-ceo4/R-eng2）：时长+口型标志物化。
 
-        sidecar 读取（data/edtalk_materials_meta.json，main 单写者）；missing
+        sidecar 读取（data/realface_materials_meta.json，main 单写者）；missing
         字段留 None（时长）/缺省 on（口型标志）——运行期兜底路径见 on_switch_result。
         hold_for_song：song 规则主线段（R-eng1 保持至歌曲结束）。
         覆盖段（缺口修复 2026-11-25）：情绪档 segment_overrides 换段后
@@ -2825,7 +2825,7 @@ class ActionChoreographer:
         物化点经 _step_material_props 消费。
         """
         try:
-            from utils.edtalk_realtime.materials import get_material_meta
+            from utils.realface_realtime.materials import get_material_meta
         except Exception as e:
             logger.warning(f"[编排] sidecar 模块不可用（new 规则时长/口型未解析）：{e}")
             return
@@ -2887,7 +2887,7 @@ class ActionChoreographer:
     def apply_config(self, cfg_node: dict) -> dict:
         """运行时热换装（P2 管理页「应用」按钮；写者=orchestration.api 持久化）。
 
-        流程：结构校验（fail-fast 逐规则）→ EDTalk 可达时段名第二段校验 →
+        流程：结构校验（fail-fast 逐规则）→ RealFace 可达时段名第二段校验 →
         安全换装（序列执行中拒绝 409；DEFAULT 态换 cfg+enabled_rules，计数保留
         同名键、剔除失效键）→ 重新下发 DEFAULT 轮播。
 
@@ -2911,10 +2911,10 @@ class ActionChoreographer:
                         "staged": True,
                         "message": "编排序列执行中：换装已暂存，当前序列结束"
                                    "回默认后自动应用"}
-            # 段名第二段校验（EDTalk 可达时；不可达=保存但不生效，C5-1 语义）
+            # 段名第二段校验（RealFace 可达时；不可达=保存但不生效，C5-1 语义）
             status = {}
             try:
-                status = self.edtalk_client.get_status() or {}
+                status = self.realface_client.get_status() or {}
             except Exception:
                 status = {}
             segments = set(status.get("available_segments") or [])
@@ -2926,8 +2926,8 @@ class ActionChoreographer:
                 # 「不该持久化」两种未应用态。
                 return {"applied": False, "status": 503, "enabled_rules": [],
                         "rejected": rejected, "missing_all": [],
-                        "reason": "edtalk_unreachable",
-                        "message": "EDTalk 未连接（/status 无可用段）：已保存、暂未生效，"
+                        "reason": "realface_unreachable",
+                        "message": "RealFace 未连接（/status 无可用段）：已保存、暂未生效，"
                                    "服务就绪后重试应用即校验生效"}
             result = validate_rule_segments(new_cfg.rules, segments)
             enabled_ids = set(result["enabled_rules"])
@@ -2935,7 +2935,7 @@ class ActionChoreographer:
             # sidecar 物化进 RuleCfg——运行期零 I/O；FB-2 替代守卫的第二段位置。
             # 时长未知不拒绝（F-M1 两分法：允许保存+「生效待就绪」）——运行期
             # 由 on_switch_result 的 step_timeout_s 兜底+timeout_degrade 报警。
-            # EDTalk 不可达时本段已在上方 503 返回（C5-1），此处必有 sidecar 可读。
+            # RealFace 不可达时本段已在上方 503 返回（C5-1），此处必有 sidecar 可读。
             self._resolve_new_rule_material_props(new_cfg)
             # 换装：cfg/enabled_rules 替换；计数保留同名键（规则语义可能已变）
             new_engine = ChoreoEngine(new_cfg, clock=self._clock,
@@ -2960,17 +2960,17 @@ class ActionChoreographer:
             # GAP-1：换装前补启动 worker（初始 enable=false → 管理页热启用场景）。
             # 启动失败=整体回滚换装（side effects 仅 complete/none 二值无 partial，
             # DX CAP6:apply:recovery）。
-            need_worker = bool(new_cfg.enable and self.edtalk_client is not None)
+            need_worker = bool(new_cfg.enable and self.realface_client is not None)
             if need_worker and not self._ensure_worker(enable=new_cfg.enable):
                 logger.error(
                     "[编排] 热启用失败已整体回滚：problem=worker 启动失败配置未生效；"
                     "cause=线程启动异常（见上方三段式日志）；"
-                    "fix=检查配置与 EDTalk 启用状态后重新应用（fix and retry）"
+                    "fix=检查配置与 RealFace 启用状态后重新应用（fix and retry）"
                 )
                 return {"applied": False, "status": 503, "enabled_rules": [],
                         "rejected": rejected, "missing_all": [],
                         "worker_started": False, "ready": self.engine.ready,
-                        "message": "worker 启动失败，配置未应用（已回滚；检查 EDTalk 启用状态后重试）"}
+                        "message": "worker 启动失败，配置未应用（已回滚；检查 RealFace 启用状态后重试）"}
             self.engine = new_engine
             self.cfg = new_cfg
             # 重新下发 DEFAULT 轮播（default_segments 可能已变；权属线 CP-5）
@@ -3000,11 +3000,11 @@ class ActionChoreographer:
         # 就绪探测：首次 GET /status 成功（available_segments 非空）即就绪
         while not self._stop.is_set():
             try:
-                status = self.edtalk_client.get_status() or {}
+                status = self.realface_client.get_status() or {}
                 segments = set(status.get("available_segments") or [])
                 if segments:
                     with self._lock:
-                        result = self.engine.on_edtalk_ready(segments)
+                        result = self.engine.on_realface_ready(segments)
                         if result["disabled_rules"]:
                             logger.warning(
                                 f"[编排] 就绪校验：{len(result['enabled_rules'])} 条规则生效，"
@@ -3016,7 +3016,7 @@ class ActionChoreographer:
             except Exception as e:
                 logger.warning(f"[编排] 就绪探测异常（重试）：{type(e).__name__}: {e}")
             self._stop.wait(READY_PROBE_INTERVAL_S)
-        logger.info("[编排] EDTalk 就绪，编排器进入主循环")
+        logger.info("[编排] RealFace 就绪，编排器进入主循环")
         # 主循环：队列事件驱动 + deadline 轮询（F1 看门狗无额外线程）。
         # 队列混装两类载荷：判定线程投递的命令对象（SwitchSegment/TtsThanks/
         # EnqueueFile/RestoreDefault/LogCmd——IO 动作在本线程串行执行）与
@@ -3092,7 +3092,7 @@ class ActionChoreographer:
         """C5 暂存换装冲刷（2026-11-27）：暂存配置在序列收尾回默认后自动应用
         （worker 单线程事件处理后调用；DEFAULT 态才冲刷——挂起恢复/新序列
         接续不打断）。冲刷即消费（清除暂存后重走 apply_config 完整校验链，
-        EDTalk 失联走既有 503 保存不生效语义，不回滚暂存）。"""
+        RealFace 失联走既有 503 保存不生效语义，不回滚暂存）。"""
         # 读-清原子化（2026-11-27 审查修复 #4）：暂存读取与清除必须与写入方
         # （API 线程 apply_config 持锁暂存）同锁——锁外读清存在「旧值覆写新值」
         # 竞态（worker 读到旧暂存后 API 线程写入新配置，worker 清除丢新配置）。
@@ -3125,7 +3125,7 @@ class ActionChoreographer:
         want = "on" if need_on else "off"
         if getattr(self, "_lip_mode_cache", None) == want:
             return  # R-eng5 MED-4 去抖：值不变不下发
-        result = self.edtalk_client.set_lip_params(want)
+        result = self.realface_client.set_lip_params(want)
         if not result.get("ok"):
             self._lip_linkage_fail(want, step_id, result, retried=False)
             return
@@ -3143,11 +3143,11 @@ class ActionChoreographer:
         if want == "on":
             st = {}
             try:
-                st = self.edtalk_client.get_status() or {}
+                st = self.realface_client.get_status() or {}
             except Exception:
                 pass
             if st.get("lip_mode") != "on":
-                retry = self.edtalk_client.set_lip_params("on")
+                retry = self.realface_client.set_lip_params("on")
                 if retry.get("ok"):
                     self._lip_mode_cache = "on"
                     logger.info(f"[编排] lip 联动读回不符已重试成功（step={step_id}）")
@@ -3159,14 +3159,14 @@ class ActionChoreographer:
     # ---------- 面部修复/眼神修正常开关联动（2026-10-27 动作编排完善批次） ----------
 
     def _avatar_config_mode(self, key: str) -> str:
-        """webui 数字人配置初值（edtalk_realtime.face_repair/gaze_correction，
+        """webui 数字人配置初值（realface_realtime.face_repair/gaze_correction，
         值域 on|adaptive|off；异常降级 off=不主动开启）。"""
         try:
             get = getattr(self._config, "get", None)
             if get is None and isinstance(self._config, dict):
-                node = self._config.get("edtalk_realtime") or {}
+                node = self._config.get("realface_realtime") or {}
                 return str(node.get(key, "off") or "off")
-            v = get("edtalk_realtime", key)
+            v = get("realface_realtime", key)
             return str(v or "off")
         except Exception:
             return "off"
@@ -3185,7 +3185,7 @@ class ActionChoreographer:
             want = self._avatar_config_mode(
                 "face_repair" if kind == "repair" else "gaze_correction") \
                 if need_on else "off"
-            fn = getattr(self.edtalk_client, client_fn, None)
+            fn = getattr(self.realface_client, client_fn, None)
             if fn is None:
                 continue
             if getattr(self, cache_attr, None) == want:
@@ -3212,7 +3212,7 @@ class ActionChoreographer:
             alarm_notifier.alarm_error(
                 alarm_notifier.MODULE_ORCHESTRATION,
                 f"编排 lip 联动置 on 失败（step={step_id}）——数字人可能静止不张嘴",
-                fix_hint="检查 EDTalk 服务与 /lip/params 端点；切回 on 素材会自动重试")
+                fix_hint="检查 RealFace 服务与 /lip/params 端点；切回 on 素材会自动重试")
 
     def _lip_linkage_at_boundary(self, segment: str, need_on: bool,
                                  step_id: str) -> None:
@@ -3221,7 +3221,7 @@ class ActionChoreographer:
         deadline = time.time() + 60.0
         while time.time() < deadline:
             try:
-                st = self.edtalk_client.get_status() or {}
+                st = self.realface_client.get_status() or {}
                 if st.get("current_segment") == segment:
                     self._apply_lip_linkage(need_on, step_id)
                     return
@@ -3234,7 +3234,7 @@ class ActionChoreographer:
     def _wait_boundary_executed(self, step_id: str, segment: str) -> None:
         """segment_end 排队切换的边界执行轮询（2026-11-27 离场跳过 bug 修复）。
 
-        轮询 EDTalk current_segment 达成目标段=切换真实显示，回填
+        轮询 RealFace current_segment 达成目标段=切换真实显示，回填
         switch_executed 事件（引擎侧离场步计时从实际显示起点起算）。步失活
         （序列推进/打断/收尾）即退出——不投递过期事件。上限窗口远大于引擎
         侧临时 deadline（超时=引擎看门狗先到，本线程随步失活退出）。
@@ -3249,7 +3249,7 @@ class ActionChoreographer:
             if not active:
                 return
             try:
-                st = self.edtalk_client.get_status() or {}
+                st = self.realface_client.get_status() or {}
                 # 同素材复用误命中边角（2026-11-27 审查修复 #5 ②声明）：若步失活
                 # 后另一序列恰好切到同段（复用素材），轮询在「失活检查先于状态
                 # 查询」的窗口内可能误投过期 switch_executed——引擎侧
@@ -3268,7 +3268,7 @@ class ActionChoreographer:
                 if isinstance(cmd, LogCmd):
                     getattr(logger, cmd.level, logger.info)(cmd.msg)
                 elif isinstance(cmd, SwitchSegment):
-                    result = self.edtalk_client.switch_segment(
+                    result = self.realface_client.switch_segment(
                         cmd.segment, at=cmd.at, loop_mode=cmd.loop_mode)
                     ok = bool(result.get("ok", True)) if isinstance(result, dict) else False
                     self._events.put(("switch_result", cmd.step_id, ok))
@@ -3349,7 +3349,7 @@ class ActionChoreographer:
                     except Exception as e:
                         logger.debug(f"[编排] 撤销旧音轨异常（忽略）：{type(e).__name__}: {e}")
                 elif isinstance(cmd, RestoreDefault):
-                    result = self.edtalk_client.schedule(cmd.sequence, align=True,
+                    result = self.realface_client.schedule(cmd.sequence, align=True,
                                                          loop=cmd.loop)
                     ok = bool(result.get("ok", True)) if isinstance(result, dict) else False
                     self._events.put(("restore_result", ok))
@@ -3366,7 +3366,7 @@ class ActionChoreographer:
         self._stop.set()
 
 
-# 模块级 holder（沿 captions_manager / edtalk_client 注册模式）
+# 模块级 holder（沿 captions_manager / realface_client 注册模式）
 _choreographer_holder = {"instance": None}
 
 

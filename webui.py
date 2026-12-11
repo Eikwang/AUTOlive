@@ -55,7 +55,7 @@ def _ensure_junctions(base: Path) -> None:
     """首启幂等重建目录 junction（发行改造阶段 E 配套，2026-11-22）。
 
     zip 无法携带 junction——发行包不含链接，此处首启重建：
-    - edtalk/ckpts → models/edtalk（EDTalk 脚本相对路径约定）
+    - realface/ckpts → models/realface（RealFace 脚本相对路径约定）
     - apps/gpt-sovits/GPT_SoVITS/pretrained_models → models/gpt_sovits
     - apps/gpt-sovits/runtime → runtime312（GSV 解释器，runtime312 已补齐
       GSV 全部依赖；注册中心另有 runtime312 终级回退，双保险）
@@ -63,7 +63,7 @@ def _ensure_junctions(base: Path) -> None:
     import _winapi
 
     links = [
-        (base / "edtalk" / "ckpts", base / "models" / "edtalk"),
+        (base / "realface" / "ckpts", base / "models" / "realface"),
         (base / "apps" / "gpt-sovits" / "GPT_SoVITS" / "pretrained_models",
          base / "models" / "gpt_sovits"),
         (base / "apps" / "gpt-sovits" / "runtime", base / "runtime312"),

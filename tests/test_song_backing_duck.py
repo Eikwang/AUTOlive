@@ -284,17 +284,17 @@ def test_play_backing_local_duck_box_scales(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# T3：消费循环挂点（only_play_audio）与前奏借位挂点（_consume_edtalk_entry）
+# T3：消费循环挂点（only_play_audio）与前奏借位挂点（_consume_realface_entry）
 # ---------------------------------------------------------------------------
 
 class _Cfg:
-    """only_play_audio 依赖的最小配置桩（EDTalk 激活态）。"""
+    """only_play_audio 依赖的最小配置桩（RealFace 激活态）。"""
 
     def __init__(self):
         self._d = {
             ("filter", "priority_mapping"): {},
-            ("edtalk_realtime", "enable"): True,
-            "visual_body": "edtalk_realtime",
+            ("realface_realtime", "enable"): True,
+            "visual_body": "realface_realtime",
         }
 
     def get(self, *keys):
@@ -323,7 +323,7 @@ class _LoopHost(QueueMixin, PlaybackMixin):
         self.voice_tmp_path_queue_not_empty = threading.Condition(
             lock=self.voice_tmp_path_queue_lock)
         self.config = _Cfg()
-        self.edtalk_client = _ClientStub()
+        self.realface_client = _ClientStub()
         self._backing_duck = {"v": 1.0}
 
     def enqueue(self, entry):
@@ -373,7 +373,7 @@ def test_borrowed_pop_ducks_then_restores(monkeypatch):
         duck_during_consume.append(self.duck())
         await asyncio.sleep(0.05)
 
-    monkeypatch.setattr(PlaybackMixin, "_consume_edtalk_entry", fake_consume)
+    monkeypatch.setattr(PlaybackMixin, "_consume_realface_entry", fake_consume)
     monkeypatch.setattr(PlaybackMixin, "_entry_duration_s",
                         lambda self, e: 0.15)
     host._song_anchor = {"t0": time.monotonic() - 5.0, "last_end": 0.0}
@@ -401,7 +401,7 @@ def test_borrowed_flight_wait_does_not_duck_singing_vocal(monkeypatch):
         duck_during_consume.append(self.duck())
         await asyncio.sleep(0.05)
 
-    monkeypatch.setattr(PlaybackMixin, "_consume_edtalk_entry", fake_consume)
+    monkeypatch.setattr(PlaybackMixin, "_consume_realface_entry", fake_consume)
     monkeypatch.setattr(PlaybackMixin, "_entry_duration_s",
                         lambda self, e: 0.15)
     now = time.monotonic()
@@ -436,7 +436,7 @@ def test_consecutive_borrowed_keep_ducked(monkeypatch):
     async def fake_consume(self, data_json, path):
         await asyncio.sleep(0.02)
 
-    monkeypatch.setattr(PlaybackMixin, "_consume_edtalk_entry", fake_consume)
+    monkeypatch.setattr(PlaybackMixin, "_consume_realface_entry", fake_consume)
     monkeypatch.setattr(PlaybackMixin, "_entry_duration_s",
                         lambda self, e: 0.15)
     host._song_anchor = {"t0": time.monotonic() - 5.0, "last_end": 0.0}
@@ -467,7 +467,7 @@ def test_song_segment_does_not_duck(monkeypatch):
     async def fake_consume(self, data_json, path):
         consumed.append(data_json.get("type"))
 
-    monkeypatch.setattr(PlaybackMixin, "_consume_edtalk_entry", fake_consume)
+    monkeypatch.setattr(PlaybackMixin, "_consume_realface_entry", fake_consume)
     host._song_anchor = {"t0": time.monotonic() - 10.0, "last_end": 0.0}
     host.enqueue(_seg(seq=1, start_s=5.0))  # due=now−5.3 已到期 → ②a 直推
     driver = _LoopDriver(host)
@@ -477,7 +477,7 @@ def test_song_segment_does_not_duck(monkeypatch):
 
 
 def test_consume_exception_restores_duck(monkeypatch):
-    """AC-006（内层 finally 面）：EDTalk 分支异常逃逸 → 不压低且状态清洁
+    """AC-006（内层 finally 面）：RealFace 分支异常逃逸 → 不压低且状态清洁
     （受理点语义：异常=播报未出声，本就不应压低；兜底恢复防线保持）。"""
     host = _LoopHost()
     writes = []
@@ -492,7 +492,7 @@ def test_consume_exception_restores_duck(monkeypatch):
     async def boom(self, data_json, path):
         raise RuntimeError("injected")
 
-    monkeypatch.setattr(PlaybackMixin, "_consume_edtalk_entry", boom)
+    monkeypatch.setattr(PlaybackMixin, "_consume_realface_entry", boom)
     monkeypatch.setattr(PlaybackMixin, "_entry_duration_s",
                         lambda self, e: 0.15)
     host._song_anchor = {"t0": time.monotonic() - 5.0, "last_end": 0.0}
@@ -550,7 +550,7 @@ def test_prelude_borrow_ducks(monkeypatch, tmp_path):
     (tmp_path / "inst.wav").write_bytes(b"fake")
     duck_at_push = []
     writes = []
-    orig_push = host.edtalk_client.push_full
+    orig_push = host.realface_client.push_full
     orig_set = PlaybackMixin._set_backing_duck
 
     async def rec_push(path, content="", wait_flight=True):
@@ -561,7 +561,7 @@ def test_prelude_borrow_ducks(monkeypatch, tmp_path):
         writes.append((time.monotonic(), float(factor)))
         orig_set(self, factor)
 
-    host.edtalk_client.push_full = rec_push
+    host.realface_client.push_full = rec_push
     monkeypatch.setattr(PlaybackMixin, "_set_backing_duck", rec_set)
     host.enqueue({"type": "comment", "voice_path": "b.wav", "content": "前奏插播"})
     entry = {"type": "song", "voice_path": "seg.wav", "content": "s",
@@ -569,7 +569,7 @@ def test_prelude_borrow_ducks(monkeypatch, tmp_path):
              "backing_volume": 0.8,
              "song_segment": {"seq": 0, "total": 2, "seg_dir": "",
                               "start_s": 0.6}}
-    asyncio.run(host._consume_edtalk_entry(entry, "seg.wav"))
+    asyncio.run(host._consume_realface_entry(entry, "seg.wav"))
     assert backing_calls, "伴奏编排未被调用（前奏场景前提丢失）"
     assert duck_at_push and duck_at_push[0][1] == 1.0, \
         f"借位播报受理前（递归消费中）伴奏即被压低：{duck_at_push}"

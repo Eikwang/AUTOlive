@@ -2,12 +2,12 @@
 """
 GPU 使用优先级策略（P2-3/P3-3 共用，E-2：单一模块，消费方只调用不实现）
 
-探测条件 = 直播运行中（含 EDTalk 推理）OR EDTalk 训练占用中 OR 显存余量 < 阈值。
+探测条件 = 直播运行中（含 RealFace 推理）OR RealFace 训练占用中 OR 显存余量 < 阈值。
 命中 → 训练拒绝启动错峰 / 翻唱排队等待（两种处置为消费方有意设计）。
 
 信号源：
 - 直播运行中：main.py 的运行状态经 set_live_flag() 注入（避免拉起全依赖链）
-- EDTalk 占用：探测 8000 端口（EDTalk 服务端口，复用既有探测约定）
+- RealFace 占用：探测 8000 端口（RealFace 服务端口，复用既有探测约定）
 - 显存余量：nvidia-smi 查询（torch.cuda 在消费方进程内未必可用）
 """
 import socket
@@ -15,7 +15,7 @@ from typing import Tuple
 
 from utils.my_log import logger
 
-_edtalk_port = 8000
+_realface_port = 8000
 _live_flag_fn = None  # main.py 注入的可调用
 
 
@@ -32,10 +32,10 @@ def _live_running() -> bool:
         return False
 
 
-def _edtalk_busy() -> bool:
-    """EDTalk 服务端口探活（推理/训练共用 8000）。"""
+def _realface_busy() -> bool:
+    """RealFace 服务端口探活（推理/训练共用 8000）。"""
     try:
-        with socket.create_connection(("127.0.0.1", _edtalk_port), timeout=1):
+        with socket.create_connection(("127.0.0.1", _realface_port), timeout=1):
             return True
     except OSError:
         return False
@@ -90,7 +90,7 @@ def gpu_snapshot() -> dict:
 # 稳定等待码（T3/Eng F2，2026-11-02 批次）：reason 为展示文本，code 为稳定
 # 枚举——webui/观测面按 code 分流，不耦合文案（上游改文案不静默错类）。
 WAIT_LIVE_RUNNING = "live_running"
-WAIT_EDTALK_BUSY = "edtalk_busy"
+WAIT_REALFACE_BUSY = "realface_busy"
 WAIT_VRAM_QUERY_FAILED = "vram_query_failed"
 WAIT_VRAM_INSUFFICIENT = "vram_insufficient"
 WAIT_NONE = ""  # 准入通过
@@ -101,8 +101,8 @@ def _gate(vram_reserve_gb: float, inproc_tts_reserve_gb: float) -> Tuple[bool, s
     薄封装保既有二元组调用方零改动；background_task_gate 供等待可见面消费。"""
     if _live_running():
         return False, "直播运行中", WAIT_LIVE_RUNNING
-    if _edtalk_busy():
-        return False, "EDTalk 占用中（完成后可重试）", WAIT_EDTALK_BUSY
+    if _realface_busy():
+        return False, "RealFace 占用中（完成后可重试）", WAIT_REALFACE_BUSY
     free = _vram_free_gb()
     if free < 0:
         # S-2 fail-closed：查询失败拒绝训练入场（原返回 999.0 兜底放行→OOM 连带推理）

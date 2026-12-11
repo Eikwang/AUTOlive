@@ -13,13 +13,13 @@ import time
 import traceback
 from copy import deepcopy
 from ..my_log import logger
-from ..edtalk_realtime import is_edtalk_active
+from ..realface_realtime import is_realface_active
 from .vocal_silences import silences_path_for as _silences_path_for
 from .queue_manager import QueueMixin
 from .vocal_silences import load_silences as _load_silences
 from .vocal_silences import compute_silences as _vs_compute
 from .vocal_silences import write_silences_file as _vs_write
-from ..edtalk_realtime import is_edtalk_active
+from ..realface_realtime import is_realface_active
 from ..audio_handle.tts_params import clamp_speed_factor
 from .. import alarm_notifier
 from ..config import Config
@@ -180,15 +180,15 @@ class SynthesisMixin:
                 # 此处的message数据，是等待合成音频的数据，此数据经过了优先级排队在此线程中被取出，即将进行音频合成。
                 # 由于有些对接的项目自带音频播放功能，所以为保留相关机制的情况下做对接，此类型的对接源码应写于此处
                 #
-                # 音频分流（EDTalk功能集成计划 §4.3.2，与启动条件对齐杜绝静音组合；
+                # 音频分流（RealFace功能集成计划 §4.3.2，与启动条件对齐杜绝静音组合；
                 # 2026-10-22 批次：metahuman_stream 驱动退役（G2）——本地 TTS 单路径）：
-                # - edtalk_realtime 且 enable：走本地 TTS 合成 → 播放环节跳过本地播放、
-                #   推送 /audio/push_full 给 EDTalk 帧锁定播放（playback_manager 分流）
-                # - edtalk_realtime 但 enable=false：走本地 TTS + 本地正常播放
+                # - realface_realtime 且 enable：走本地 TTS 合成 → 播放环节跳过本地播放、
+                #   推送 /audio/push_full 给 RealFace 帧锁定播放（playback_manager 分流）
+                # - realface_realtime 但 enable=false：走本地 TTS + 本地正常播放
                 #   （有声音、无数字人画面）——UI 侧常驻警告提示服务未启用
-                if self.config.get("visual_body") == "edtalk_realtime" and not is_edtalk_active(self.config):
+                if self.config.get("visual_body") == "realface_realtime" and not is_realface_active(self.config):
                     logger.warning(
-                        "数字人服务未启用（edtalk_realtime.enable=false）："
+                        "数字人服务未启用（realface_realtime.enable=false）："
                         "本次音频将走本地声音播放，无数字人画面与口型"
                     )
 
@@ -748,7 +748,7 @@ class SynthesisMixin:
             return None
 
     def _semantic_or_fixed_slices(self, voice_path: str, message: dict):
-        """T5/d1/d15/d20（2026-11-05 批次）：EDTalk 路径切片策略——
+        """T5/d1/d15/d20（2026-11-05 批次）：RealFace 路径切片策略——
 
         - silences 数据文件存在（d15 旁挂）→ 语义切片（人声段=条目，间奏=
           插入窗口）；空 silences=合法「无间奏」→ 整曲单段（人工边界不引入）。
@@ -938,20 +938,20 @@ class SynthesisMixin:
                                 if message.get(k) is not None}
                 # ② 点歌切片插播（2026-10-27 基础上 T5/d1/d15/d20 升级，2026-11-05）：
                 # 切片策略三态——
-                # a) EDTalk 激活（人声推数字人）：语义切片优先（silences 数据文件
+                # a) RealFace 激活（人声推数字人）：语义切片优先（silences 数据文件
                 #    人声段=条目，间奏=插入窗口，d1/d15）；无数据文件/损坏→45s
                 #    固定切片回退（d1）+F-C 惰性解析调度（后台，本播不等待）
                 # b) 双轨（uc4b 终门裁决：伴奏继续+人声失步）：语义切片/固定切片
                 #    逐片入队，伴奏轨仅首片承载（起播门=首片 push_full 受理放行
                 #    ——2026-11-04 两阶段门保留），后继片无 backing_path=伴奏线程
                 #    不重启（「逐段重启伴奏语义错误」约束在 uc4b 语义下解除：
-                #    伴奏连续播放，人声逐片推 EDTalk，失步=插播时长+累积 e13 声明）
-                # c) EDTalk 未激活（builtin 本地 full_path 整轨）：维持 45s 固定
+                #    伴奏连续播放，人声逐片推 RealFace，失步=插播时长+累积 e13 声明）
+                # c) RealFace 未激活（builtin 本地 full_path 整轨）：维持 45s 固定
                 #    切片现行为（F-D：vocal 静音窗对整曲混音无意义；builtin 插播
                 #    机制重整=让位泛化，归 T6/e3）
-                _edtalk = is_edtalk_active(self.config)
+                _realface = is_realface_active(self.config)
                 segments = None
-                if _edtalk:
+                if _realface:
                     segments, _silences = self._semantic_or_fixed_slices(voice_path, message)
                 else:
                     _seg_seconds = self._song_segment_seconds()
@@ -991,8 +991,8 @@ class SynthesisMixin:
                             self.data_priority_insert("等待合成消息", data_json)
                     return
                 # 拼接json数据，存入队列（R6 双轨：backing_path 伴奏轨+音量透传，
-                # /autoplan 2026-10-23 批次——EDTalk 分支伴奏外放；full_path 完整
-                # 混音成品透传（2026-11-04 本地整轨）：EDTalk 未激活时本地分支播
+                # /autoplan 2026-10-23 批次——RealFace 分支伴奏外放；full_path 完整
+                # 混音成品透传（2026-11-04 本地整轨）：RealFace 未激活时本地分支播
                 # 完整歌曲（前端预览同源），不再丢伴奏轨只出清唱）
                 data_json = {
                     "type": message['type'],
@@ -1047,7 +1047,7 @@ class SynthesisMixin:
                 if message.get('content_type') == "local_audio":
                     # A11（2026-10-22 审查批次，义务 R2-A11/E4）：本地音频类维持 enable
                     # 门控（原分支漏检直接入队，关闭态仍会播出——审查发现 R1(7)）；
-                    # 本地音频不走 EDTalk 豁免（F-7：闲时音效不应推给数字人端）。
+                    # 本地音频不走 RealFace 豁免（F-7：闲时音效不应推给数字人端）。
                     if not self.config.get("play_audio", "enable"):
                         return
                     # 拼接json数据，存入队列
@@ -1242,7 +1242,7 @@ class SynthesisMixin:
                     _collector.append(seg_path)
                     _entry = self._build_play_entry(_m, seg_path, synth_speed=_speed)
                     if (self.config.get("play_audio", "enable")
-                            or is_edtalk_active(self.config)):
+                            or is_realface_active(self.config)):
                         self.data_priority_insert("待播放音频列表", _entry)
 
                 data = {
@@ -1359,9 +1359,9 @@ class SynthesisMixin:
                 # TTS 合成（插播消息触发）抢占 CPU/GIL 时 2s+，人声受理晚于
                 # 歌曲时间轴（log11 实测 seq0 受理迟 2.0s）。
                 if (message.get("type") == "song"
-                        and getattr(self, "edtalk_client", None) is not None):
+                        and getattr(self, "realface_client", None) is not None):
                     try:
-                        self.edtalk_client.prepare(message.get("voice_path") or "")
+                        self.realface_client.prepare(message.get("voice_path") or "")
                     except Exception:
                         pass  # 预编码失败不阻塞入队（push_full 内联回退）
                 self.data_priority_insert("待播放音频列表", message)
@@ -1391,11 +1391,11 @@ class SynthesisMixin:
             # 拼接json数据，存入队列（键面构造提取 _build_play_entry，流式分段共用）
             data_json = self._build_play_entry(message, voice_tmp_path, synth_speed)
 
-            # A11（2026-10-22 审查批次，义务 R2-A11/E4）：EDTalk 推送链豁免 enable——
+            # A11（2026-10-22 审查批次，义务 R2-A11/E4）：RealFace 推送链豁免 enable——
             # 数字人服务的音频不受 play_audio.enable 影响（设计开关行为条款）；
             # 豁免仅限经 TTS→push_full 的类型（本函数即 TTS 链收口）。
             _playback_gate = (self.config.get("play_audio", "enable")
-                              or is_edtalk_active(self.config))
+                              or is_realface_active(self.config))
             # 是否开启了音频播放，如果没开，则不会传文件路径给播放队列
             if _playback_gate:
                 self.data_priority_insert("待播放音频列表", data_json)

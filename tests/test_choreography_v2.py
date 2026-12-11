@@ -73,7 +73,7 @@ class Harness:
         self.now = 1000.0
         self.engine = ChoreoEngine(self.cfg, clock=lambda: self.now,
                                    priority_mapping=priority_mapping)
-        self.engine.on_edtalk_ready(AVAILABLE)
+        self.engine.on_realface_ready(AVAILABLE)
 
     def advance(self, dt):
         self.now += dt
@@ -237,11 +237,11 @@ class _ChoreoStub:
     def __init__(self, rules=None):
         self.cfg = load_choreography_config(make_cfg(rules=rules or [make_rule()]))
         self.engine = ChoreoEngine(self.cfg, clock=lambda: 1000.0)
-        self.engine.on_edtalk_ready(AVAILABLE)
+        self.engine.on_realface_ready(AVAILABLE)
         self.engine._priority_mapping = {}
         self._lock = __import__("threading").RLock()
         self._events = __import__("queue").Queue()
-        self.edtalk_client = MagicMock()
+        self.realface_client = MagicMock()
         self._config = DottedConfig({})
 
     def _dispatch(self, commands):
@@ -316,6 +316,6 @@ class TestLegacyRegression:
         """enable=false=全链零行为（浸泡清单第 5 项守护）。"""
         cfg = load_choreography_config(make_cfg(enable=False))
         eng = ChoreoEngine(cfg, clock=lambda: 1000.0)
-        eng.on_edtalk_ready(AVAILABLE)
+        eng.on_realface_ready(AVAILABLE)
         d = eng.decide_trigger("entrance", "", entrance_data())
         assert d["accepted"] is False and d["reason"] == "disabled"

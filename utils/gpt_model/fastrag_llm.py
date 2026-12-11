@@ -3,7 +3,7 @@
 fastrag：fastrag 知识库 HTTP 通道（基础功能版块 2026-10-22 批次）
 
 契约锚定（native CEO F7）：POST {base}/query {"question": ...} → {"answer": ...}
-与 edtalk/fastrag/api_client.py 当前版本形态一致（2026-10-22 快照；该文件为
+与 realface/fastrag/api_client.py 当前版本形态一致（2026-10-22 快照；该文件为
 上游副本区源码，本模块不 import 之——契约漂移时人工核对此处注释）。
 
 失败语义（spec R2-2 方案 a）：连接拒绝/超时/非 200/解析失败均为失败→上层托底；
@@ -154,7 +154,7 @@ class Fastrag_LLM:
                             logger.error(
                                 f"LLM_FALLBACK fastrag /query 失败(解析失败: 无 answer 字段, "
                                 f"{host_port})；请核对 fastrag 服务版本与契约"
-                                f"（edtalk/fastrag/api_client.py）")
+                                f"（realface/fastrag/api_client.py）")
                             return None
                         # 弹幕链路成功后记录本轮（2026-11-20 整合对齐批次）：
                         # question=发送原文；references 供下一轮 history「来源」携带
@@ -166,7 +166,7 @@ class Fastrag_LLM:
                         logger.error(
                             f"LLM_FALLBACK fastrag /query 失败(解析失败: {type(e).__name__}, "
                             f"{host_port})；请核对 fastrag 服务版本与契约"
-                            f"（edtalk/fastrag/api_client.py）")
+                            f"（realface/fastrag/api_client.py）")
                         return None
         except asyncio.TimeoutError:
             logger.error(

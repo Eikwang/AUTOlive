@@ -97,7 +97,7 @@ class EngineHarness:
         self.engine = ChoreoEngine(self.cfg, clock=lambda: self.now,
                                    priority_mapping=priority_mapping)
         if ready:
-            self.engine.on_edtalk_ready(AVAILABLE)
+            self.engine.on_realface_ready(AVAILABLE)
 
     def trigger_gift(self, name="小心心", price=1, **data_over):
         d = gift_data(name, price, **data_over)
@@ -397,7 +397,7 @@ def self_now(h):
 
 class TestCompletionPredicate:
     def test_none_step_deadline_from_switch_accepted(self):
-        # CL-1：计时起点 = 切换被 EDTalk 接受时刻
+        # CL-1：计时起点 = 切换被 RealFace 接受时刻
         h = EngineHarness()
         d = h.trigger_gift()
         cmds = h.engine.on_switch_result(switch_cmd(d["commands"]).step_id, True, h.now)
@@ -638,26 +638,26 @@ class TestReadiness:
                                      "main": {"segment": "不存在_跳舞", "duration_s": 5},
                                      "exit": {"segment": "不存在_离场", "duration_s": 4}})]
         h = EngineHarness(rules=rules, ready=False)
-        result = h.engine.on_edtalk_ready(AVAILABLE)
+        result = h.engine.on_realface_ready(AVAILABLE)
         assert result["enabled_rules"] == ["girl_A"]
         assert ("missing_rule", ["不存在_入场", "不存在_离场", "不存在_跳舞"]) in result["disabled_rules"]
         assert [r.rule_id for r in h.engine.enabled_rules] == ["girl_A"]  # 缺失规则 disabled
 
     def test_default_init_commands(self):
         h = EngineHarness()
-        h.engine.on_edtalk_ready(AVAILABLE)
+        h.engine.on_realface_ready(AVAILABLE)
         cmds = h.engine.default_init_commands()
         assert any(isinstance(c, RestoreDefault) and c.sequence == ["1", "55"] for c in cmds)
 
     def test_default_init_zero_when_disabled(self):
         cfg = load_choreography_config(make_cfg(enable=False))
         eng = ChoreoEngine(cfg)
-        eng.on_edtalk_ready(AVAILABLE)
+        eng.on_realface_ready(AVAILABLE)
         assert eng.default_init_commands() == []  # enable=false 零动作（权属线 CP-5）
 
     def test_default_pool_prunes_missing(self):
         h = EngineHarness(default_segments=["1", "幽灵段"])
-        h.engine.on_edtalk_ready(AVAILABLE)
+        h.engine.on_realface_ready(AVAILABLE)
         assert h.engine.cfg.default_segments == ["1"]
 
     def test_validate_rule_segments_direct(self):
@@ -684,7 +684,7 @@ class TestChoreographerFacade:
                                  audio_enqueue=MagicMock(),
                                  thanks_generate=MagicMock(return_value=None),
                                  clock=lambda: self.clock[0])
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         return ch, client
 
     def tick_to(self, ch, dt):
@@ -729,7 +729,7 @@ class TestChoreographerFacade:
         client.set_repair_params.return_value = {"ok": True}
         client.set_gaze_params.return_value = {"ok": True}
         client.get_status.return_value = {"lip_mode": "on"}
-        ch._config = _DottedNode({"edtalk_realtime": {"face_repair": "adaptive",
+        ch._config = _DottedNode({"realface_realtime": {"face_repair": "adaptive",
                                                       "gaze_correction": "on"}})
         ch._apply_lip_linkage(True, "t2")
         client.set_lip_params.assert_called_with("on")
@@ -826,8 +826,8 @@ class TestChoreographerFacade:
 
 class TestClientSchedule:
     def test_schedule_method_posts(self):
-        from utils.edtalk_realtime.edtalk_client import EDTalkClient
-        client = EDTalkClient({"api_ip_port": "http://127.0.0.1:8000"})
+        from utils.realface_realtime.realface_client import RealFaceClient
+        client = RealFaceClient({"api_ip_port": "http://127.0.0.1:8000"})
         with patch("requests.post") as post:
             resp = MagicMock()
             resp.status_code = 200
@@ -840,8 +840,8 @@ class TestClientSchedule:
 
     def test_schedule_pingpong_loop(self):
         """单段默认画面（2026-10-27 动作编排完善批次）：loop=pingpong 透传 /segment/schedule。"""
-        from utils.edtalk_realtime.edtalk_client import EDTalkClient
-        client = EDTalkClient({"api_ip_port": "http://127.0.0.1:8000"})
+        from utils.realface_realtime.realface_client import RealFaceClient
+        client = RealFaceClient({"api_ip_port": "http://127.0.0.1:8000"})
         with patch("requests.post") as post:
             resp = MagicMock()
             resp.status_code = 200
@@ -853,8 +853,8 @@ class TestClientSchedule:
                                       "loop": "pingpong"}
 
     def test_schedule_degrades_on_error(self):
-        from utils.edtalk_realtime.edtalk_client import EDTalkClient
-        client = EDTalkClient({"api_ip_port": "http://127.0.0.1:8000"})
+        from utils.realface_realtime.realface_client import RealFaceClient
+        client = RealFaceClient({"api_ip_port": "http://127.0.0.1:8000"})
         with patch("requests.post", side_effect=ConnectionError("down")):
             assert client.schedule(["1"], align=True).get("ok") is False  # 降级不抛
 
@@ -1055,7 +1055,7 @@ class TestCompletionStepIdMatching:
         ch = ActionChoreographer(make_cfg(), client, audio_enqueue=MagicMock(),
                                  thanks_generate=MagicMock(return_value=None),
                                  audio_cancel=cancel, clock=lambda: 1000.0)
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         d = ch.engine.decide_trigger("gift", "小心心", gift_data())
         active_id = switch_cmd(d["commands"]).step_id
         # 活动步骤回执：正常注册 inflight，不撤

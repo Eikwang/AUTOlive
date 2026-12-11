@@ -215,30 +215,30 @@ class MainApplication:
             if self.danmaku_svc is not None:
                 threading.Thread(target=self.danmaku_svc.start, name="svc-start-danmaku", daemon=True).start()
                 logger.info("DanmakuListener 托管服务拉起已后台启动")
-            # EDTalk 数字人就绪探测（2026-11-19 启动就绪门控批次）：启用时后台轮询
-            # realtime_serve /status，首次成功 → mark_ready("edtalk")（快模块线程/
+            # RealFace 数字人就绪探测（2026-11-19 启动就绪门控批次）：启用时后台轮询
+            # realtime_serve /status，首次成功 → mark_ready("realface")（快模块线程/
             # 弹幕延迟连接的门控等待点）。realtime_serve 由前端 start_programs 拉起、
-            # EDTalk 客户端为 HTTP 通道（无长连）——"连接成功"=首次探测成功。
+            # RealFace 客户端为 HTTP 通道（无长连）——"连接成功"=首次探测成功。
             try:
-                from utils.edtalk_realtime.helpers import is_edtalk_active
-                if is_edtalk_active(self.config):
-                    _edtalk_client = getattr(self.my_handle.audio, "edtalk_client", None)
-                    if _edtalk_client is not None:
-                        def _probe_edtalk_ready(client):
+                from utils.realface_realtime.helpers import is_realface_active
+                if is_realface_active(self.config):
+                    _realface_client = getattr(self.my_handle.audio, "realface_client", None)
+                    if _realface_client is not None:
+                        def _probe_realface_ready(client):
                             from utils.readiness import mark_ready
                             while True:
                                 try:
                                     if client.get_status():
-                                        mark_ready("edtalk")
+                                        mark_ready("realface")
                                         return
                                 except Exception:
                                     pass
                                 time.sleep(2.0)
-                        threading.Thread(target=_probe_edtalk_ready, args=(_edtalk_client,),
-                                         name="edtalk-ready-probe", daemon=True).start()
-                        logger.info("EDTalk 就绪探测已后台启动（就绪前弹幕连接/快模块任务被门控延后）")
+                        threading.Thread(target=_probe_realface_ready, args=(_realface_client,),
+                                         name="realface-ready-probe", daemon=True).start()
+                        logger.info("RealFace 就绪探测已后台启动（就绪前弹幕连接/快模块任务被门控延后）")
             except Exception:
-                logger.error(f"EDTalk 就绪探测装配失败（不阻断主程序）: {traceback.format_exc()}")
+                logger.error(f"RealFace 就绪探测装配失败（不阻断主程序）: {traceback.format_exc()}")
         except Exception:
             logger.error(f"托管服务初始化失败（不阻断主程序）: {traceback.format_exc()}")
     

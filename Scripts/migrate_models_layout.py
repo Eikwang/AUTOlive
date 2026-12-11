@@ -6,8 +6,8 @@
    models/iic     → models/asr    （SenseVoice + VAD）
    models/mdxnet  → models/uvr5   （MDXNet 人声分离）
    tuber/         → models/tuber  （数字人角色包）
-   edtalk/ckpts   → models/edtalk （EDTalk 底模权重；原位留 junction 回指，
-                                    EDTalk 训练脚本 "ckpts/xxx.pt" 相对路径不受影响）
+   realface/ckpts   → models/realface （RealFace 底模权重；原位留 junction 回指，
+                                    RealFace 训练脚本 "ckpts/xxx.pt" 相对路径不受影响）
 2. GPT-SoVITS 底模：外部源 D:\\AI\\GPT-SoVITS\\GPT_SoVITS\\pretrained_models
    （apps 副本内 junction 当前指向）复制到 models/gpt_sovits/（3.07GB，robocopy），
    然后将 junction 重指 models/gpt_sovits。
@@ -37,7 +37,7 @@ MOVES = [
     ("models/iic", "models/asr"),
     ("models/mdxnet", "models/uvr5"),
     ("tuber", "models/tuber"),
-    ("edtalk/ckpts", "models/edtalk"),
+    ("realface/ckpts", "models/realface"),
 ]
 
 # GPT-SoVITS 底模：外部当前源（apps 副本 junction 现指向）→ 项目内物理副本
@@ -49,7 +49,7 @@ VERIFY_FILES = {
     "models/asr": ["SenseVoiceSmall"],
     "models/uvr5": ["UVR-MDX-NET-Voc_FT.onnx", "model_data.json"],
     "models/rvc": ["wy.pth"],
-    "models/edtalk": ["Audio2Lip.pt", "EDTalk.pt", "s3fd"],
+    "models/realface": ["Audio2Lip.pt", "RealFace.pt", "s3fd"],
     "models/tuber": ["wy"],
     "models/gpt_sovits": ["s1v3.ckpt", "chinese-hubert-base"],
 }
@@ -57,7 +57,7 @@ VERIFY_FILES = {
 # config paths 节新增覆盖键（空值=使用默认布局）
 NEW_PATH_KEYS = [
     "models_root", "asr_models", "uvr5_models", "rvc_models",
-    "gpt_sovits_models", "edtalk_ckpts", "tuber_root", "song_root",
+    "gpt_sovits_models", "realface_ckpts", "tuber_root", "song_root",
 ]
 
 
@@ -262,14 +262,14 @@ def validate() -> list:
             if not (d / c).exists():
                 problems.append(f"关键文件缺失: {rel}/{c}")
     # junction 校验
-    ckpts = REPO / "edtalk" / "ckpts"
+    ckpts = REPO / "realface" / "ckpts"
     if not ckpts.exists():
-        problems.append(f"edtalk/ckpts 缺失（junction 未创建）")
+        problems.append(f"realface/ckpts 缺失（junction 未创建）")
     elif not is_junction(ckpts):
-        problems.append(f"edtalk/ckpts 应为 junction: reparse_tag="
+        problems.append(f"realface/ckpts 应为 junction: reparse_tag="
                         f"{hex(getattr(os.lstat(ckpts), 'st_reparse_tag', 0))}")
     elif not (ckpts / "Audio2Lip.pt").exists():
-        problems.append("edtalk/ckpts junction 不通（Audio2Lip.pt 不可见）")
+        problems.append("realface/ckpts junction 不通（Audio2Lip.pt 不可见）")
     if not is_junction(GSV_JUNCTION):
         problems.append("pretrained_models 应为 junction")
     elif not (GSV_JUNCTION / "s1v3.ckpt").exists():
@@ -298,11 +298,11 @@ def main():
     for src, dst in MOVES:
         report["moves"][src] = move_dir(REPO / src, REPO / dst)
 
-    print("== 4/5 junction 回指（edtalk/ckpts -> models/edtalk）==")
+    print("== 4/5 junction 回指（realface/ckpts -> models/realface）==")
     # 幂等：只要实体已就位且链接缺失就补建（首跑中断场景）
-    if (REPO / "models" / "edtalk").exists() and not is_junction(REPO / "edtalk" / "ckpts"):
-        if not make_junction(REPO / "edtalk" / "ckpts", REPO / "models" / "edtalk"):
-            report["validation_problems"].append("edtalk/ckpts junction 创建失败")
+    if (REPO / "models" / "realface").exists() and not is_junction(REPO / "realface" / "ckpts"):
+        if not make_junction(REPO / "realface" / "ckpts", REPO / "models" / "realface"):
+            report["validation_problems"].append("realface/ckpts junction 创建失败")
 
     print("== 5/5 config 同步 ==")
     report["configs_changed"] = update_configs()

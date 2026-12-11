@@ -4,7 +4,7 @@ P2 管理页后端回归（/choreography/* 路由 + 热换装 apply_config + 写
 
 覆盖：
 - apply_config：DEFAULT 态换装（计数保留同名键/剔失效键）、序列执行中拒绝 409、
-  EDTalk 不可达 503、结构拒绝清单、段名缺口禁用、DEFAULT 重下发
+  RealFace 不可达 503、结构拒绝清单、段名缺口禁用、DEFAULT 重下发
 - _write_choreography_section：原子写+读回一致（tmp 隔离，不污染真实 config）
 - 路由：GET /choreography/status（装配/未装配）、POST /choreography/rules
   （applied+persisted / 409 / 503 / 422）
@@ -56,7 +56,7 @@ def _facade(node=None, worker=False):
 class TestApplyConfig:
     def test_default_state_swap_keeps_same_id_counters(self):
         ch, client = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())          # 计数 girl_A=1，序列执行中
         # 推完序列回 DEFAULT（直接置态模拟）
         ch.engine.state = "default"
@@ -77,7 +77,7 @@ class TestApplyConfig:
 
     def test_swap_drops_stale_counters(self):
         ch, _ = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.engine.counters["ghost_rule"] = 5  # 失效键
         ch.engine.state = "default"
         ch.engine.seq = None
@@ -88,7 +88,7 @@ class TestApplyConfig:
         """C5 暂存换装（2026-11-27）：序列执行中不再 409 拒绝——接受写入暂存
         （staged=True），下个回默认点自动应用。"""
         ch, _ = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())  # state=sequence
         result = ch.apply_config(_cfg_node())
         assert result["applied"] is False and result["status"] == 202
@@ -96,12 +96,12 @@ class TestApplyConfig:
         assert "暂存" in result["message"]
         assert ch._pending_cfg_node is not None  # 暂存位已装载
 
-    def test_edtalk_unreachable_503(self):
+    def test_realface_unreachable_503(self):
         ch, client = _facade()
         client.get_status.return_value = {}  # 无可用段
         result = ch.apply_config(_cfg_node())
         assert result["applied"] is False and result["status"] == 503
-        assert "EDTalk 未连接" in result["message"]
+        assert "RealFace 未连接" in result["message"]
 
     def test_structural_rejections_reported(self):
         ch, _ = _facade()
@@ -126,7 +126,7 @@ class TestApplyConfig:
         tiers = [{"min_count": 1, "mood": "angry"}]  # 从第 1 次起=首次触发即进档
         node = _cfg_node(rules=[make_rule(emotion_tiers=tiers)])
         ch, _ = _facade(node=node)
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())
         st = ch.get_state()
         assert st["mood"] == "angry"
@@ -163,7 +163,7 @@ class TestRoutes:
 
     def test_status_assembled(self):
         ch, _ = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         client = self._app(ch, _cfg_node())
         with patch("utils.orchestration.api._choreographer", return_value=ch):
             r = client.get("/choreography/status")
@@ -199,7 +199,7 @@ class TestRoutes:
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(choreo_api, "_config_path", lambda: str(cfg_file))
         ch, _ = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())  # sequence
         client = self._app(ch, _cfg_node())
         with patch("utils.orchestration.api._choreographer", return_value=ch):
@@ -210,22 +210,22 @@ class TestRoutes:
         assert body.get("staged") is True
         assert body["persisted"] is True  # C5：暂存=配置必然生效，照常落盘
 
-    def test_rules_persist_on_edtalk_unreachable(self, tmp_path, monkeypatch):
-        """C5-1 语义落盘（2026-11-04 erro 批次根修）：EDTalk 不可达=已保存、
+    def test_rules_persist_on_realface_unreachable(self, tmp_path, monkeypatch):
+        """C5-1 语义落盘（2026-11-04 erro 批次根修）：RealFace 不可达=已保存、
         暂未生效——曾实现为 503 不写盘+前端照报「已保存」假成功，配置期改动
         （默认画面片段池/单段模式循环段）全部静默丢失（刷新页面回旧值）。"""
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(choreo_api, "_config_path", lambda: str(cfg_file))
         ch, client_mock = _facade()
-        client_mock.get_status.return_value = {}  # EDTalk 不可达（无可用段）
+        client_mock.get_status.return_value = {}  # RealFace 不可达（无可用段）
         node = _cfg_node(default_segments=["s1"], default_single_segment="s1")
         client = self._app(ch, node)
         with patch("utils.orchestration.api._choreographer", return_value=ch):
             r = client.post("/choreography/rules", json=node)
         body = r.json()
         assert body["applied"] is False and body["status"] == 503
-        assert body.get("reason") == "edtalk_unreachable"
+        assert body.get("reason") == "realface_unreachable"
         assert body["persisted"] is True  # 已保存（暂不生效）
         saved = json.loads(cfg_file.read_text(encoding="utf-8"))
         assert saved["choreography"]["default_segments"] == ["s1"]
@@ -238,7 +238,7 @@ class TestRoutes:
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(choreo_api, "_config_path", lambda: str(cfg_file))
         ch, _ = _facade()
-        ch.engine.on_edtalk_ready(AVAILABLE)
+        ch.engine.on_realface_ready(AVAILABLE)
         ch.on_gift(gift_data())  # sequence
         client = self._app(ch, _cfg_node())
         with patch("utils.orchestration.api._choreographer", return_value=ch):

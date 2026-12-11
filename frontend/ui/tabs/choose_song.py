@@ -317,7 +317,7 @@ def create_choose_song_tab(
                     wr = cur.get("wait_reason") or ""
                     wc = cur.get("wait_code") or ""
                     if wr:
-                        # 等待中（GPU 准入未过：直播运行/EDTalk 占用/显存不足/fail-closed）
+                        # 等待中（GPU 准入未过：直播运行/RealFace 占用/显存不足/fail-closed）
                         status_lab.set_text(f"⏳ 等待中《{cur['song']}》：{wr}"
                                             f" · 排队 {len(q)} 个 · 空闲后自动开始")
                     else:

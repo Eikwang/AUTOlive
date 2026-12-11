@@ -65,7 +65,7 @@ def test_song_segment_carries_start_s(tmp_path, fake_pydub, monkeypatch):
     sp = tmp_path / "c__p1.silences.json"
     vs.write_silences_file(str(sp), [{"start_s": 1.0, "end_s": 2.0}])
     fx = _SynFixture(seg=45)
-    monkeypatch.setattr(sm, "is_edtalk_active", lambda cfg: True)
+    monkeypatch.setattr(sm, "is_realface_active", lambda cfg: True)
     fx.audio_synthesis({"type": "song", "username": "u", "content": str(vocal),
                         "voice_path": str(vocal), "backing_path": "",
                         "full_path": str(tmp_path / "c__p1.wav")})
@@ -158,7 +158,7 @@ def _consume_pb(tmp_path, duration=2.0):
 
     pb = _Impl()
     pb.config = _FakeConfig(seg=45)
-    pb.edtalk_client = _PushRecorder(duration)
+    pb.realface_client = _PushRecorder(duration)
     wav = tmp_path / "seg00.mp3"
     wav.write_bytes(b"fake")
     return pb, str(wav)
@@ -192,9 +192,9 @@ def test_consume_seq0_prelude_backing_gate_first(monkeypatch, tmp_path):
              "song_segment": {"seq": 0, "total": 2, "seg_dir": "",
                               "start_s": 0.2}}
     (tmp_path / "inst.wav").write_bytes(b"fake")
-    asyncio.run(pb._consume_edtalk_entry(entry, wav))
+    asyncio.run(pb._consume_realface_entry(entry, wav))
     assert len(backing_calls) == 1  # 编排层被调用（音量/路径透传）
-    assert pb.edtalk_client.calls[0]["wait_flight"] is False  # d3 语义保持
+    assert pb.realface_client.calls[0]["wait_flight"] is False  # d3 语义保持
     # 锚：t0=起播回执（前奏对齐零点）；push 后 last_end=受理+时长×margin
     #（seq0 非末段，锚存活）
     assert pb._song_anchor is not None
@@ -208,7 +208,7 @@ def test_consume_seq0_no_prelude_t0_backfilled_after_push(tmp_path):
     entry = {"type": "song", "voice_path": wav, "content": "s",
              "song_segment": {"seq": 0, "total": 3, "seg_dir": "",
                               "start_s": 0.0}}
-    asyncio.run(pb._consume_edtalk_entry(entry, wav))
+    asyncio.run(pb._consume_realface_entry(entry, wav))
     anchor = pb._song_anchor
     assert anchor is not None
     assert anchor["t0"] is not None  # push 后回填
@@ -224,7 +224,7 @@ def test_consume_last_segment_clears_anchor(tmp_path):
              "song_segment": {"seq": 2, "total": 3, "seg_dir": "",
                               "start_s": 90.0}}
     pb._song_anchor = {"t0": time.monotonic() - 100.0, "last_end": 0.0}
-    asyncio.run(pb._consume_edtalk_entry(entry, wav))
+    asyncio.run(pb._consume_realface_entry(entry, wav))
     # R4 垃圾时间：末段受理置 wrapping（人声播完伴奏未完=自由消费），不再清锚
     anchor = getattr(pb, "_song_anchor", None)
     assert anchor is not None and anchor.get("wrapping") is True
@@ -238,7 +238,7 @@ def test_consume_mid_segment_updates_playthrough_floor(tmp_path):
                               "start_s": 30.0}}
     t0 = time.monotonic() - 10.0
     pb._song_anchor = {"t0": t0, "last_end": 0.0}
-    asyncio.run(pb._consume_edtalk_entry(entry, wav))
+    asyncio.run(pb._consume_realface_entry(entry, wav))
     from utils.audio.playback_manager import _SONG_PREROLL_S
     assert pb._song_anchor["last_end"] == pytest.approx(
         time.monotonic() + _SONG_PREROLL_S + 4.0, abs=1.0)  # R4f 加法化
@@ -265,13 +265,13 @@ def test_behavior_interlude_wait_before_push(tmp_path):
              "song_segment": {"seq": 1, "total": 3, "seg_dir": "",
                               "start_s": 1.0}}  # 间奏 1s
     pushed_at = []
-    _orig = pb.edtalk_client.push_full
+    _orig = pb.realface_client.push_full
 
     async def rec(path, **kw):
         pushed_at.append(time.monotonic())
         return await _orig(path, **kw)
 
-    pb.edtalk_client.push_full = rec
+    pb.realface_client.push_full = rec
 
     async def driver():
         # 复刻 only_play_audio 出队门行为（等待→到期→消费）
@@ -280,7 +280,7 @@ def test_behavior_interlude_wait_before_push(tmp_path):
             if w <= 0:
                 break
             await asyncio.sleep(min(w, 0.05))
-        await pb.edtalk_client.push_full(entry["voice_path"], wait_flight=False)
+        await pb.realface_client.push_full(entry["voice_path"], wait_flight=False)
 
     t_start = time.monotonic()
     asyncio.run(driver())
@@ -670,7 +670,7 @@ def test_anchor_backfill_defense_missing_seq0(tmp_path):
              "song_segment": {"seq": 1, "total": 5, "seg_dir": "",
                               "start_s": 76.2}}
     t_before = time.monotonic()
-    asyncio.run(pb._consume_edtalk_entry(entry, wav))
+    asyncio.run(pb._consume_realface_entry(entry, wav))
     anchor = getattr(pb, "_song_anchor", None)
     assert anchor is not None and anchor["t0"] is not None
     # t0=受理−start_s≈受理前 76.2s（歌从 0 开始的时间轴语义保住）
@@ -694,7 +694,7 @@ def test_borrowed_flag_propagates():
     with pb.voice_tmp_path_queue_lock:
         data, gw, borrowed = pb._pop_next_entry_locked()
     assert borrowed is True  # 借位条目（本地外放路由）
-    # 到期歌段：borrowed=False（EDTalk 路由）
+    # 到期歌段：borrowed=False（RealFace 路由）
     pb.voice_tmp_path_queue.insert(0, {"type": "song", "voice_path": "s2",
                                        "content": "s",
                                        "song_segment": {"seq": 2, "total": 3,
@@ -747,12 +747,12 @@ def test_song_slice_no_queue_jump_answer_plays_first():
     assert [e["song_segment"]["seq"] for e in pb.message_queue[1:]] == [0, 1, 2, 3, 4]
 
 
-def test_borrowed_entries_route_via_edtalk_rollback():
+def test_borrowed_entries_route_via_realface_rollback():
     """R5b 回滚验证：本地外放方法已退役（ AttributeError 证明），借位条目
-    走正常 routes_to_edtalk=推数字人口型（用户纠错：插播需要口型推理）。"""
+    走正常 routes_to_realface=推数字人口型（用户纠错：插播需要口型推理）。"""
     from utils.audio.playback_manager import PlaybackMixin
     assert not hasattr(PlaybackMixin, "_play_interlude_local"), \
-        "本地外放方法应已退役（插播走 EDTalk 口型推理）"
+        "本地外放方法应已退役（插播走 RealFace 口型推理）"
 
 
 # ------------------------------------------------- R4h 容量分账
@@ -882,7 +882,7 @@ def test_prelude_borrow_pops_scanned_index_not_head():
     ] + [{"type": "comment", "voice_path": "nonexistent.wav", "content": "thanks"}]
     pb._song_anchor = {"t0": _t.monotonic(), "last_end": 0.0}
 
-    # 模拟前奏借位扫描（与 _consume_edtalk_entry 前奏循环同逻辑）
+    # 模拟前奏借位扫描（与 _consume_realface_entry 前奏循环同逻辑）
     with pb.voice_tmp_path_queue_lock:
         picked = None
         for _i, _e in enumerate(pb.voice_tmp_path_queue):

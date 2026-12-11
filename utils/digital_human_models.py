@@ -5,10 +5,10 @@
 用户设计（三轮演进终态）：
 - **tuber 角色库**（仓库根 `tuber/`）：**每角色一个子目录**——checkpoint
   权重部署副本（new.pt+audio2lip.pt）+ 推理帧 junction（orifra/count/
-  metadata/facemark/gaze_data → data/edtalk_train/{role}）+ **动作编排
+  metadata/facemark/gaze_data → data/realface_train/{role}）+ **动作编排
   片段**（orifra/{段} 等同套结构）。**数字人服务/动作编排/模型管理全链
   按此目录消费**。
-- **config.edtalk_realtime.character_dir 语义升级**：从"固定目录名"升级为
+- **config.realface_realtime.character_dir 语义升级**：从"固定目录名"升级为
   "**当前启用角色**"——画面设置选角色=写此键，编排片段落位/服务启动/
   管理清单全链跟随（训练 A/B/C 三个角色 = tuber 下三个子目录，选 A 则
   编排片段进 tuber/A、服务加载 tuber/A）。
@@ -203,8 +203,8 @@ def tuber_root(tuber_root: str = None) -> str:
 
 
 def _character_dir_name(config) -> str:
-    """当前启用角色（config.edtalk_realtime.character_dir，默认 wy）。"""
-    ed = (config or {}).get("edtalk_realtime", {}) or {}
+    """当前启用角色（config.realface_realtime.character_dir，默认 wy）。"""
+    ed = (config or {}).get("realface_realtime", {}) or {}
     return str(ed.get("character_dir") or "wy")
 
 
@@ -213,18 +213,18 @@ def resolve_active_character_dir(config, tuber_root_arg: str = None) -> str:
     return os.path.join(tuber_root(tuber_root_arg), _character_dir_name(config))
 
 
-def _edtalk_root() -> str:
-    """edtalk 副本根（ckpt_models/logs/train_progress 训练产物侧仍在此）。"""
+def _realface_root() -> str:
+    """realface 副本根（ckpt_models/logs/train_progress 训练产物侧仍在此）。"""
     try:
         from frontend.config.paths import get_base_path
-        return os.path.join(str(get_base_path()), "edtalk")
+        return os.path.join(str(get_base_path()), "realface")
     except Exception:
-        return os.path.join(_repo_root(), "edtalk")
+        return os.path.join(_repo_root(), "realface")
 
 
-def _train_root(edtalk_dir: str = None) -> str:
-    """训练工作区根（data/edtalk_train——get_edtalk_dir 同源约定）。"""
-    return os.path.join(os.path.dirname(edtalk_dir or _edtalk_root()), "data", "edtalk_train")
+def _train_root(realface_dir: str = None) -> str:
+    """训练工作区根（data/realface_train——get_realface_dir 同源约定）。"""
+    return os.path.join(os.path.dirname(realface_dir or _realface_root()), "data", "realface_train")
 
 
 def _dir_size(root: str) -> int:
@@ -261,7 +261,7 @@ def _resolve_data_pkg(role: str, tuber_root_arg: str = None) -> str:
 # 清单（R1：双源口径）
 # ----------------------------------------------------------------------
 
-def list_digital_human_models(config, tuber_root_arg: str = None, edtalk_dir: str = None) -> Dict[str, List[dict]]:
+def list_digital_human_models(config, tuber_root_arg: str = None, realface_dir: str = None) -> Dict[str, List[dict]]:
     """角色清单（双源视角：权威库 ckpt_models ∪ 部署包 tuber ∪ 工作区，
     casefold 归并）。字段：
     - role/model_gb：角色名/模型实体大小（权威库优先，部署包 checkpoint 回退）
@@ -275,12 +275,12 @@ def list_digital_human_models(config, tuber_root_arg: str = None, edtalk_dir: st
     - deployed：tuber/{role}/checkpoint/new.pt 在（服务可加载）
     - cleanup_pending/intermediate_count：中间文件量化
     - workspace_exists：训练工作区在
-    - current：config.edtalk_realtime.character_dir 指向（画面设置消费）
+    - current：config.realface_realtime.character_dir 指向（画面设置消费）
     """
     tb_root = tuber_root(tuber_root_arg)
-    edtalk_dir = edtalk_dir or _edtalk_root()
-    ck_root = os.path.join(edtalk_dir, "ckpt_models")
-    train_root = _train_root(edtalk_dir)
+    realface_dir = realface_dir or _realface_root()
+    ck_root = os.path.join(realface_dir, "ckpt_models")
+    train_root = _train_root(realface_dir)
     current_name = _character_dir_name(config)
 
     roles: Dict[str, str] = {}  # casefold -> 显示名（tuber 库优先）
@@ -334,7 +334,7 @@ def list_digital_human_models(config, tuber_root_arg: str = None, edtalk_dir: st
                                   if f.startswith("step_") and f.endswith(".jpg")])
             intermediates += len(os.listdir(os.path.join(model_dir, "log"))
                                  ) if os.path.isdir(os.path.join(model_dir, "log")) else 0
-        if os.path.isdir(os.path.join(edtalk_dir, "logs", "Audio2Lip", name)):
+        if os.path.isdir(os.path.join(realface_dir, "logs", "Audio2Lip", name)):
             intermediates += 1
         out.append({
             "role": name,
@@ -364,7 +364,7 @@ def list_digital_human_models(config, tuber_root_arg: str = None, edtalk_dir: st
 # ----------------------------------------------------------------------
 
 def audit_role_sources(config=None, tuber_root_arg: str = None,
-                       edtalk_dir: str = None) -> Dict[str, object]:
+                       realface_dir: str = None) -> Dict[str, object]:
     """全角色双源审计矩阵 + 告警清单。
 
     state 判定：dual（双全）/ package_only（权威库缺失，仅包在——可回填
@@ -372,7 +372,7 @@ def audit_role_sources(config=None, tuber_root_arg: str = None,
     generation_diverged（E7）：双全但权威库早于部署包 new.pt——显示与
     在服内容可能不一致，同样告警。"""
     data = list_digital_human_models(config, tuber_root_arg=tuber_root_arg,
-                                     edtalk_dir=edtalk_dir)
+                                     realface_dir=realface_dir)
     rows: List[dict] = []
     for m in data["models"]:
         if m["authority_ok"] and m["pkg_ok"]:
@@ -403,12 +403,12 @@ def audit_role_sources(config=None, tuber_root_arg: str = None,
 # ----------------------------------------------------------------------
 
 def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
-                                    edtalk_dir: str = None,
+                                    realface_dir: str = None,
                                     iter_name: str = FULL_CKPT_BACKFILL_NAME) -> dict:
     """部署包 → 权威库回填（幂等；已存在且字节一致=校验跳过）。
 
     源：tuber/{role}/checkpoint/new.pt + audio2lip.pt
-    目标：edtalk/ckpt_models/{role}/checkpoint/{iter_name} + audio2lip.pt
+    目标：realface/ckpt_models/{role}/checkpoint/{iter_name} + audio2lip.pt
     回填件=部署包 new.pt 副本（2026-12-11 uc2a 起为全量 ckpt）——作显示与
     重部署源；E8：全状态源评估分支见 Scripts/recover_digital_human_model.py。
     E3：目标 checkpoint/ 下存在其它 .pt 且目标件不在 → 拒绝执行
@@ -418,7 +418,7 @@ def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
     if err:
         return {"ok": False, "error": err, "copied": [], "skipped": []}
     role = str(role)
-    edtalk_dir = edtalk_dir or _edtalk_root()
+    realface_dir = realface_dir or _realface_root()
     pkg = _resolve_data_pkg(role, tuber_root_arg)
     if not pkg:
         return {"ok": False, "error": f"部署包不存在：tuber/{role}",
@@ -429,8 +429,8 @@ def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
                 "error": f"部署包缺 new.pt（缺权重文件，无可回填）：{src_new}",
                 "copied": [], "skipped": []}
 
-    model_dir = _find_casefold(os.path.join(edtalk_dir, "ckpt_models"), role) \
-        or os.path.join(edtalk_dir, "ckpt_models", role)
+    model_dir = _find_casefold(os.path.join(realface_dir, "ckpt_models"), role) \
+        or os.path.join(realface_dir, "ckpt_models", role)
     dst_ckpt = os.path.join(model_dir, "checkpoint")
 
     # E3 单 .pt 不变式
@@ -471,7 +471,7 @@ def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
 
 
 def evaluate_external_source(src_path: str) -> dict:
-    """R2①/E8：评估外部候选源（如 EDTalk 旧树 wy_runC checkpoint）。
+    """R2①/E8：评估外部候选源（如 RealFace 旧树 wy_runC checkpoint）。
 
     torch.load(map_location="cpu", weights_only=False)——cpu 加载不与在服
     GPU 争显存；weights_only=False 因自产工件 dict 含非张量对象（训练
@@ -537,7 +537,7 @@ def validate_switch(config, role: str, tuber_root_arg: str = None) -> str:
     return ""
 
 
-def cleanup_training_intermediates(role: str, edtalk_dir: str = None) -> dict:
+def cleanup_training_intermediates(role: str, realface_dir: str = None) -> dict:
     """训练收尾中间文件清理（统一保存语义：角色目录只留最终模型）。
 
     ① ckpt_models/{role}/checkpoint/：保留 iter 最大的 .pt（最终底模），
@@ -546,12 +546,12 @@ def cleanup_training_intermediates(role: str, edtalk_dir: str = None) -> dict:
        最终 a2l 已由部署链落位 ckpt_models/{role}/audio2lip.pt）
 
     现状核实（R2③/E1）：本函数只清 ckpt_models/logs 侧，**不遍历训练
-    工作区**（data/edtalk_train）——工作区反向 junction（R2②）不会经此
+    工作区**（data/realface_train）——工作区反向 junction（R2②）不会经此
     函数穿透部署包。仅在部署成功后调用（失败保留现场供手动兜底）。
     返回 freed_mb/summary，不抛异常。casefold 兜底（数据包 wy ↔ 训练目录 WY）。
     """
-    if edtalk_dir is None:
-        edtalk_dir = _edtalk_root()
+    if realface_dir is None:
+        realface_dir = _realface_root()
     freed = {"mb": 0.0}
     removed: List[str] = []
 
@@ -575,7 +575,7 @@ def cleanup_training_intermediates(role: str, edtalk_dir: str = None) -> dict:
         except OSError as e:
             logger.warning(f"[digital-human-models] 清理 {label} 失败: {e}")
 
-    model_dir = _find_casefold(os.path.join(edtalk_dir, "ckpt_models"), role)
+    model_dir = _find_casefold(os.path.join(realface_dir, "ckpt_models"), role)
     ck_dir = os.path.join(model_dir, "checkpoint") if model_dir else ""
     if os.path.isdir(ck_dir):
         pts = sorted(f for f in os.listdir(ck_dir) if f.endswith(".pt"))
@@ -585,7 +585,7 @@ def cleanup_training_intermediates(role: str, edtalk_dir: str = None) -> dict:
             if fn.startswith("step_") and fn.endswith(".jpg"):
                 _rm_file(os.path.join(ck_dir, fn))
         _rm_tree(os.path.join(model_dir, "log"), "tfevents")
-    _rm_tree(_find_casefold(os.path.join(edtalk_dir, "logs", "Audio2Lip"), role),
+    _rm_tree(_find_casefold(os.path.join(realface_dir, "logs", "Audio2Lip"), role),
              "口型微调产物")
 
     summary = f"{len(removed)} 项"
@@ -600,7 +600,7 @@ def cleanup_training_intermediates(role: str, edtalk_dir: str = None) -> dict:
 # ----------------------------------------------------------------------
 
 def delete_digital_human_model(config, role: str, tuber_root_arg: str = None,
-                               edtalk_dir: str = None) -> dict:
+                               realface_dir: str = None) -> dict:
     """删除一个角色（全链：tuber 角色包+模型权威库+训练工作区+训练日志残余+进度）。
 
     **fail-closed（R3）**：任一目标删除失败即中止后续全部删除并完整返回
@@ -613,7 +613,7 @@ def delete_digital_human_model(config, role: str, tuber_root_arg: str = None,
     *.pt 逐文件独占打开试探——任一占用即阻断（零删除），提示先停服务。
     保护：current 启用中拒绝。返回结构化结果，不抛异常。"""
     role = str(role)
-    edtalk_dir = edtalk_dir or _edtalk_root()
+    realface_dir = realface_dir or _realface_root()
     result = {"ok": False, "deleted": [], "unlinked": [], "errors": [],
               "freed_gb": 0.0, "aborted_at": ""}
 
@@ -651,7 +651,7 @@ def delete_digital_human_model(config, role: str, tuber_root_arg: str = None,
                       "请先切换到其它角色后再删除")
     tb_root = tuber_root(tuber_root_arg)
     pkg_pre = _resolve_data_pkg(role, tuber_root_arg)
-    model_dir_pre = _find_casefold(os.path.join(edtalk_dir, "ckpt_models"), role)
+    model_dir_pre = _find_casefold(os.path.join(realface_dir, "ckpt_models"), role)
     weight_files = _collect_weight_files([
         os.path.join(model_dir_pre, "checkpoint") if model_dir_pre else "",
         os.path.join(pkg_pre, "checkpoint") if pkg_pre else "",
@@ -665,7 +665,7 @@ def delete_digital_human_model(config, role: str, tuber_root_arg: str = None,
                       f"或停止程序）后再删除")
 
     # ---- ② 摘工作区链（R3 固定顺序第一步；os.rmdir 只删链接） ----
-    ws_dir = _find_casefold(_train_root(edtalk_dir), role)
+    ws_dir = _find_casefold(_train_root(realface_dir), role)
     try:
         result["unlinked"] += _unlink_junctions(ws_dir)
     except OSError as e:
@@ -687,19 +687,19 @@ def delete_digital_human_model(config, role: str, tuber_root_arg: str = None,
                       "fix=关闭占用后重试")
 
     # ---- ⑤ 口型微调日志残余 ----
-    e = _rmtree_strict(_find_casefold(os.path.join(edtalk_dir, "logs", "Audio2Lip"), role),
+    e = _rmtree_strict(_find_casefold(os.path.join(realface_dir, "logs", "Audio2Lip"), role),
                        "口型微调产物")
     if e:
         return _abort("口型微调产物", f"problem=口型日志删除失败（部署包与权威库已保全）；cause={e}；"
                       "fix=手动清理")
 
     # ---- ⑥ 训练进度 ----
-    e = _rmtree_strict(_find_casefold(os.path.join(edtalk_dir, "train_progress"), role),
+    e = _rmtree_strict(_find_casefold(os.path.join(realface_dir, "train_progress"), role),
                        "训练进度")
     if e:
         return _abort("训练进度", f"problem=训练进度目录删除失败（部署包与权威库已保全）；cause={e}；"
                       "fix=手动清理")
-    p = os.path.join(edtalk_dir, "train_progress", f"{role}.json")
+    p = os.path.join(realface_dir, "train_progress", f"{role}.json")
     if os.path.isfile(p):
         try:
             os.remove(p)

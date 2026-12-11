@@ -97,7 +97,7 @@ class TestGpuFailClosed(unittest.TestCase):
     def test_admission_rejected_on_query_failure(self):
         from utils.gpu_policy import is_background_task_allowed
         with mock.patch("utils.gpu_policy._live_running", return_value=False), \
-             mock.patch("utils.gpu_policy._edtalk_busy", return_value=False), \
+             mock.patch("utils.gpu_policy._realface_busy", return_value=False), \
              mock.patch("utils.gpu_policy._vram_free_gb", return_value=-1.0):
             allowed, reason = is_background_task_allowed()
             self.assertFalse(allowed)
@@ -107,7 +107,7 @@ class TestGpuFailClosed(unittest.TestCase):
         """正值路径不受影响（正常放行语义保留）。"""
         from utils.gpu_policy import is_background_task_allowed
         with mock.patch("utils.gpu_policy._live_running", return_value=False), \
-             mock.patch("utils.gpu_policy._edtalk_busy", return_value=False), \
+             mock.patch("utils.gpu_policy._realface_busy", return_value=False), \
              mock.patch("utils.gpu_policy._vram_free_gb", return_value=8.0), \
              mock.patch("utils.gpu_policy._inproc_engine_ready", return_value=False):
             allowed, reason = is_background_task_allowed()

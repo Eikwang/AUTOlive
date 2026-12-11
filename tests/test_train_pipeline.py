@@ -24,7 +24,7 @@ def _make_pipeline(tmp_path, role="testrole"):
     video_dir = tmp_path / "videos"
     (video_dir / "original_videos").mkdir(parents=True, exist_ok=True)
     return TrainPipeline(
-        config_data={"edtalk_realtime": {"interpreter_path": str(tmp_path / "python.exe")},
+        config_data={"realface_realtime": {"interpreter_path": str(tmp_path / "python.exe")},
                      "train_streamer": {"fine_tune_iter": 30000}},
         video_dir=str(video_dir),
         role_name=role,
@@ -39,7 +39,7 @@ def _make_pipeline(tmp_path, role="testrole"):
 def test_preflight_missing_dir(tmp_path):
     """目录不存在 → 报错。"""
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=str(tmp_path / "nope"),
+        config_data={"realface_realtime": {}}, video_dir=str(tmp_path / "nope"),
         role_name="x",
     )
     assert "不存在" in p.preflight()
@@ -50,7 +50,7 @@ def test_preflight_missing_original_videos(tmp_path):
     d = tmp_path / "empty"
     d.mkdir()
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=str(d), role_name="x",
+        config_data={"realface_realtime": {}}, video_dir=str(d), role_name="x",
     )
     msg = p.preflight()
     assert "original_videos" in msg and "problem=" in msg
@@ -65,7 +65,7 @@ def test_preflight_missing_interpreter(tmp_path, monkeypatch):
     video_dir = tmp_path / "videos"
     (video_dir / "original_videos").mkdir(parents=True)
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {"interpreter_path": str(tmp_path / "nope.exe")}},
+        config_data={"realface_realtime": {"interpreter_path": str(tmp_path / "nope.exe")}},
         video_dir=str(video_dir), role_name="x",
     )
     monkeypatch.setattr("utils.train_streamer.pipeline.get_interpreter",
@@ -79,18 +79,18 @@ def test_preflight_missing_interpreter(tmp_path, monkeypatch):
 
 def test_get_interpreter_delegates_candidate_chain(tmp_path, monkeypatch):
     """2026-11-09 用户实报根修：interpreter_path 退役清空后，训练链不得再
-    硬编码外部 D:\\AI\\EDTalk\\runtime312 兜底——委托 runtime.resolve_interpreter
+    硬编码外部 D:\\AI\\RealFace\\runtime312 兜底——委托 runtime.resolve_interpreter
     同源候选链（迁移批只改了服务拉起链的双代码路径陷阱）。"""
-    import utils.edtalk_realtime.runtime as rt
+    import utils.realface_realtime.runtime as rt
     from utils.train_streamer.pipeline import get_interpreter
 
     # ① 委托关系：resolve_interpreter 的返回值原样透传
     monkeypatch.setattr(rt, "resolve_interpreter",
                         lambda cfg=None: "SENTINEL")
-    assert get_interpreter({"edtalk_realtime": {}}) == "SENTINEL"
+    assert get_interpreter({"realface_realtime": {}}) == "SENTINEL"
     monkeypatch.undo()
     # ② 真实链：legacy 指向不存在文件→忽略→记忆→仓库根（真机在位）兜底
-    r = get_interpreter({"edtalk_realtime": {"interpreter_path": str(tmp_path / "nope.exe")}})
+    r = get_interpreter({"realface_realtime": {"interpreter_path": str(tmp_path / "nope.exe")}})
     assert r and os.path.isfile(r), f"legacy 失效应回退仓库根: {r}"
 
 
@@ -117,7 +117,7 @@ def test_run_step_consumes_carriage_return_progress(tmp_path):
     (video_dir / "original_videos").mkdir(parents=True, exist_ok=True)
     lines = []
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}},
+        config_data={"realface_realtime": {}},
         video_dir=str(video_dir), role_name="x",
         on_log=lambda line, stage=None: lines.append(line),
     )
@@ -165,9 +165,9 @@ def test_run_step_user_stop(tmp_path, monkeypatch):
 def test_progress_roundtrip(tmp_path, monkeypatch):
     """进度文件写入后可读回。"""
     import utils.train_streamer.pipeline as mod
-    monkeypatch.setattr(mod, "get_edtalk_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(mod, "get_realface_dir", lambda: str(tmp_path))
     p = _make_pipeline(tmp_path)
-    p.edtalk_dir = str(tmp_path)
+    p.realface_dir = str(tmp_path)
     p._write_progress(2, "running")
     prog = TrainPipeline.read_progress("testrole")
     assert prog is not None
@@ -178,9 +178,9 @@ def test_progress_roundtrip(tmp_path, monkeypatch):
 def test_progress_corrupt_returns_none(tmp_path, monkeypatch):
     """进度文件损坏 → 返回 None（native F9：按无进度处理）。"""
     import utils.train_streamer.pipeline as mod
-    monkeypatch.setattr(mod, "get_edtalk_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(mod, "get_realface_dir", lambda: str(tmp_path))
     p = _make_pipeline(tmp_path)
-    p.edtalk_dir = str(tmp_path)
+    p.realface_dir = str(tmp_path)
     prog_dir = tmp_path / "train_progress"
     prog_dir.mkdir(exist_ok=True)
     (prog_dir / "testrole.json").write_text("{broken json!!", encoding="utf-8")
@@ -251,7 +251,7 @@ def test_cleanup_pids_verdict_not_total_baseline(tmp_path):
 def test_judge_eval_pass():
     """实测字段（jsonl metrics 嵌套）全过门槛 → None（通过）。"""
     pipeline = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=".", role_name="x",
+        config_data={"realface_realtime": {}}, video_dir=".", role_name="x",
     )
     parsed = {
         "base": {"bg_ssim": 0.9489},
@@ -264,7 +264,7 @@ def test_judge_eval_pass():
 def test_judge_eval_fail_reasons():
     """超门槛原因聚合（姿势MAE 超限 + SSIM 降幅超限）。"""
     pipeline = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=".", role_name="x",
+        config_data={"realface_realtime": {}}, video_dir=".", role_name="x",
     )
     parsed = {
         "base": {"bg_ssim": 0.99},
@@ -279,7 +279,7 @@ def test_judge_eval_fail_reasons():
 def test_judge_eval_unparseable_defers_to_human():
     """无指标 → 交人工判断（返回提示字符串而非 None）。"""
     pipeline = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=".", role_name="x",
+        config_data={"realface_realtime": {}}, video_dir=".", role_name="x",
     )
     assert pipeline._judge_eval({"base": {}, "candidate": {}}) is not None
 
@@ -288,7 +288,7 @@ def test_judge_eval_unparseable_defers_to_human():
 
 
 def test_audio2mouth_args_match_official_recipe():
-    """口型微调默认配方参数与 EDTalk 记忆一致（防回归；终门 uc2b：epoch 默认 2）。"""
+    """口型微调默认配方参数与 RealFace 记忆一致（防回归；终门 uc2b：epoch 默认 2）。"""
     args = " ".join(build_audio2mouth_args({}))
     assert "--lip_dim_weight 5.0" in args
     assert "--mouth_vgg_weight 0.2" in args
@@ -370,15 +370,15 @@ def test_preflight_blocks_when_running_flag_true(tmp_path, monkeypatch):
 
 
 def test_gpu_conflict_ignores_config_intent(tmp_path, monkeypatch):
-    """配置激活（EDTalk 驱动+enable=True）但端口空闲 → 不拦截。
+    """配置激活（RealFace 驱动+enable=True）但端口空闲 → 不拦截。
 
-    回归锁：_check_gpu_conflict 原误用 is_edtalk_active（配置意图判定），
+    回归锁：_check_gpu_conflict 原误用 is_realface_active（配置意图判定），
     用户未启动系统也被拦"实时推理服务正在运行"（8000 无监听、GPU 空闲）。
     判据必须是运行状态——配置开关≠进程在跑。"""
     import requests as _rq
     p = _make_pipeline(tmp_path)
-    p.config_data["visual_body"] = "edtalk_realtime"
-    p.config_data["edtalk_realtime"] = {"enable": True, "port": 8000}
+    p.config_data["visual_body"] = "realface_realtime"
+    p.config_data["realface_realtime"] = {"enable": True, "port": 8000}
 
     def _refuse(*a, **k):
         raise ConnectionError("refused")
@@ -390,7 +390,7 @@ def test_gpu_conflict_detects_running_service(tmp_path, monkeypatch):
     """端口 /status 返回 200（真实运行）→ 拦截。"""
     import requests as _rq
     p = _make_pipeline(tmp_path)
-    p.config_data["edtalk_realtime"] = {"enable": False, "port": 8000}
+    p.config_data["realface_realtime"] = {"enable": False, "port": 8000}
 
     class _R:
         status_code = 200
@@ -407,7 +407,7 @@ def _pipeline_for_lock(tmp_path, role="lockrole"):
     video_dir = tmp_path / "videos"
     (video_dir / "original_videos").mkdir(parents=True, exist_ok=True)
     return TrainPipeline(
-        config_data={"edtalk_realtime": {"interpreter_path": sys.executable}},
+        config_data={"realface_realtime": {"interpreter_path": sys.executable}},
         video_dir=str(video_dir), role_name=role,
         on_log=lambda line, stage=None: None,
         on_complete=lambda ok, msg: None,
@@ -457,7 +457,7 @@ def test_stages_explicit_subset():
     import os as _os
     _os.makedirs(_os.path.join(td, "original_videos"), exist_ok=True)
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=td, role_name="s",
+        config_data={"realface_realtime": {}}, video_dir=td, role_name="s",
         stages={3, 4},
     )
     assert p.stages == {3, 4}
@@ -470,7 +470,7 @@ def test_stages_default_from_start_stage():
     import os as _os
     _os.makedirs(_os.path.join(td, "original_videos"), exist_ok=True)
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=td, role_name="s",
+        config_data={"realface_realtime": {}}, video_dir=td, role_name="s",
         start_stage=2,
     )
     assert p.stages == {2, 3, 4}
@@ -483,7 +483,7 @@ def test_stages_out_of_range_filtered():
     import os as _os
     _os.makedirs(_os.path.join(td, "original_videos"), exist_ok=True)
     p = TrainPipeline(
-        config_data={"edtalk_realtime": {}}, video_dir=td, role_name="s",
+        config_data={"realface_realtime": {}}, video_dir=td, role_name="s",
         stages={0, 2, 5},
     )
     assert p.stages == {2}
@@ -496,8 +496,8 @@ def test_latest_ckpt_discovery(tmp_path):
     """动态发现最大编号产物（终点保存编号= iter_count-1，实测 020000 iter
     产物为 019999.pt）；目录缺失时回退 iter_count 假设路径。"""
     p = _make_pipeline(tmp_path)
-    p.edtalk_dir = str(tmp_path)  # 隔离真实 edtalk 目录
-    ck = os.path.join(p.edtalk_dir, "ckpt_models", "testrole", "checkpoint")
+    p.realface_dir = str(tmp_path)  # 隔离真实 realface 目录
+    ck = os.path.join(p.realface_dir, "ckpt_models", "testrole", "checkpoint")
     os.makedirs(ck)
     for n in ("000000.pt", "005000.pt", "019999.pt"):
         open(os.path.join(ck, n), "wb").close()
@@ -537,22 +537,22 @@ def test_find_latest_a2l_ckpt_missing():
 
 
 def _make_train_data(tmp_path, names=("orifra", "count", "metadata", "facemark", "gaze_data")):
-    """构造训练产物数据根 data/edtalk_train/WY/ 与角色包骨架。"""
+    """构造训练产物数据根 data/realface_train/WY/ 与角色包骨架。"""
     import utils.train_streamer.pipeline as pl
-    data_root = tmp_path / "data" / "edtalk_train" / "WY"
+    data_root = tmp_path / "data" / "realface_train" / "WY"
     for n in names:
         (data_root / n).mkdir(parents=True, exist_ok=True)
     char_root = tmp_path / "char" / "wy"
     (char_root / "checkpoint").mkdir(parents=True, exist_ok=True)
-    edtalk_dir = tmp_path / "edtalk"
-    edtalk_dir.mkdir(exist_ok=True)
+    realface_dir = tmp_path / "realface"
+    realface_dir.mkdir(exist_ok=True)
     return char_root, data_root, pl
 
 
 def test_ensure_serve_data_creates_junctions(tmp_path, monkeypatch):
     """训练产物齐全 → 角色包缺的子目录建 junction（真 mklink /J）。"""
     char_root, _, pl = _make_train_data(tmp_path)
-    monkeypatch.setattr(pl, "get_edtalk_dir", lambda: str(tmp_path / "edtalk"))
+    monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     msg = TrainPipeline._ensure_serve_data(str(char_root), "WY")
     for n in ("orifra", "count", "metadata", "facemark", "gaze_data"):
         assert (char_root / n).is_dir(), n
@@ -563,7 +563,7 @@ def test_ensure_serve_data_missing_required(tmp_path, monkeypatch):
     """缺必需子目录（metadata）→ FileNotFoundError 三段式。"""
     char_root, _, pl = _make_train_data(
         tmp_path, names=("orifra", "count", "facemark"))
-    monkeypatch.setattr(pl, "get_edtalk_dir", lambda: str(tmp_path / "edtalk"))
+    monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     with pytest.raises(FileNotFoundError, match="metadata"):
         TrainPipeline._ensure_serve_data(str(char_root), "WY")
 
@@ -572,7 +572,7 @@ def test_ensure_serve_data_missing_gaze_optional(tmp_path, monkeypatch):
     """缺可选 gaze_data → 跳过不报错，其余正常联接。"""
     char_root, _, pl = _make_train_data(
         tmp_path, names=("orifra", "count", "metadata", "facemark"))
-    monkeypatch.setattr(pl, "get_edtalk_dir", lambda: str(tmp_path / "edtalk"))
+    monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     msg = TrainPipeline._ensure_serve_data(str(char_root), "WY")
     assert not (char_root / "gaze_data").exists()
     assert (char_root / "orifra").is_dir()
@@ -581,7 +581,7 @@ def test_ensure_serve_data_missing_gaze_optional(tmp_path, monkeypatch):
 def test_ensure_serve_data_existing_skipped(tmp_path, monkeypatch):
     """角色包已有同名子目录 → 全部跳过（消息'已齐全'）。"""
     char_root, _, pl = _make_train_data(tmp_path)
-    monkeypatch.setattr(pl, "get_edtalk_dir", lambda: str(tmp_path / "edtalk"))
+    monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     for n in ("orifra", "count", "metadata", "facemark", "gaze_data"):
         (char_root / n).mkdir()
     msg = TrainPipeline._ensure_serve_data(str(char_root), "WY")
@@ -591,6 +591,6 @@ def test_ensure_serve_data_existing_skipped(tmp_path, monkeypatch):
 def test_ensure_serve_data_root_missing(tmp_path, monkeypatch):
     """训练产物数据根不存在 → FileNotFoundError 三段式（指向阶段 1）。"""
     char_root, _, pl = _make_train_data(tmp_path, names=())
-    monkeypatch.setattr(pl, "get_edtalk_dir", lambda: str(tmp_path / "edtalk"))
+    monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     with pytest.raises(FileNotFoundError, match="数据根"):
         TrainPipeline._ensure_serve_data(str(char_root), "WY")

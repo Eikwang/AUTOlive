@@ -1103,7 +1103,7 @@
     ],
     "username_max_le": 10
   },
-  "visual_body": "edtalk_realtime",
+  "visual_body": "realface_realtime",
   "luoxi_project": {
     "Live_Comment_Assistant": {
       "enable": false,

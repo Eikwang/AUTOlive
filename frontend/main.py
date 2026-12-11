@@ -151,23 +151,23 @@ _RETIRED_CONFIG_KEYS: list = [
     # 数字人配置面清理（2026-10-26）：reaction_segment 弹幕触发切段已被
     # choreography 编排规则全面取代（触发类型 gift/keyword/song + 序列编排），
     # 逻辑消费方为零——UI 控件与默认值已删，存量键一次性告知后可手动删除。
-    (("edtalk_realtime", "reaction_segment"), "edtalk_realtime.reaction_segment 已退役（弹幕触发切段由『动作编排』页的编排规则驱动），可删除"),
+    (("realface_realtime", "reaction_segment"), "realface_realtime.reaction_segment 已退役（弹幕触发切段由『动作编排』页的编排规则驱动），可删除"),
     # 控制面收敛为纯本机回环（2026-10-26）：全系统消费方硬编码 127.0.0.1，
     # host 唯一作用=暴露局域网（无场景）；Token 防跨机访问（本机无意义）。
     # 启动映射固定 --host 127.0.0.1，省略 --api-token（服务端默认无鉴权）。
-    (("edtalk_realtime", "host"), "edtalk_realtime.host 已退役（控制面固定本机回环），可删除"),
-    (("edtalk_realtime", "api_token"), "edtalk_realtime.api_token 已退役（纯本机回环无鉴权面），可删除"),
+    (("realface_realtime", "host"), "realface_realtime.host 已退役（控制面固定本机回环），可删除"),
+    (("realface_realtime", "api_token"), "realface_realtime.api_token 已退役（纯本机回环无鉴权面），可删除"),
     # 运行时量收敛（2026-10-26 第二批）：端口自动择址（占用自动切换，实际端口写
-    # data/edtalk_runtime.json）、解释器自动探测+记忆、段调度并入动作编排页
+    # data/realface_runtime.json）、解释器自动探测+记忆、段调度并入动作编排页
     # （启动固定 --segments auto）。消费方经 runtime.resolve_api_base 统一解析。
-    (("edtalk_realtime", "port"), "edtalk_realtime.port 已退役（端口自动择址：被占自动切换，实际端口记录于 data/edtalk_runtime.json），可删除"),
-    (("edtalk_realtime", "api_ip_port"), "edtalk_realtime.api_ip_port 已退役（控制面基址由运行时文件自动解析），可删除"),
-    (("edtalk_realtime", "interpreter_path"), "edtalk_realtime.interpreter_path 已退役（解释器自动探测并记忆上次使用的环境），可删除"),
-    (("edtalk_realtime", "segments"), "edtalk_realtime.segments 已退役（默认全部素材轮播，画面接管走『动作编排』页），可删除"),
+    (("realface_realtime", "port"), "realface_realtime.port 已退役（端口自动择址：被占自动切换，实际端口记录于 data/realface_runtime.json），可删除"),
+    (("realface_realtime", "api_ip_port"), "realface_realtime.api_ip_port 已退役（控制面基址由运行时文件自动解析），可删除"),
+    (("realface_realtime", "interpreter_path"), "realface_realtime.interpreter_path 已退役（解释器自动探测并记忆上次使用的环境），可删除"),
+    (("realface_realtime", "segments"), "realface_realtime.segments 已退役（默认全部素材轮播，画面接管走『动作编排』页），可删除"),
     # 角色素材目录退役（2026-10-31 画面设置批次）：素材增删/清单由『动作编排』页
     # 全面接管，目录本身为内部量（默认 wy，materials.resolve_character_dir 与
     # 启动参数同源兜底）——UI 配置项已删，存量键一次性告知后可手动删除
-    (("edtalk_realtime", "character_dir"), "edtalk_realtime.character_dir 已退役（素材管理由『动作编排』页接管，目录为内部量默认 wy；删除后未配置时自动用 wy），可删除"),
+    (("realface_realtime", "character_dir"), "realface_realtime.character_dir 已退役（素材管理由『动作编排』页接管，目录为内部量默认 wy；删除后未配置时自动用 wy），可删除"),
     # 训练起始阶段键退役（2026-10-31 训练主播审查批次）：流程选择改由训练页
     # 阶段按钮多选承担，该键现版本不被读取（TrainPipeline.start_stage 仅构造
     # 参数默认值，不从 config 读取）
@@ -367,7 +367,7 @@ class AutoliveApp:
 
     # webui 单例注册（2026-11-09 数字人模型管理批）：tab 与本模块同进程，
     # 函数内延迟 `from frontend.main import APP_HOLDER` 取实例——画面设置
-    # 切换角色后自动重启 edtalk 服务等进程操作走此句柄（模块级定义避免循环
+    # 切换角色后自动重启 realface 服务等进程操作走此句柄（模块级定义避免循环
     # import：frontend.main → layout → tabs 的 import 链在本模块加载期闭合）。
     APP_HOLDER = {"app": None}
 
@@ -426,7 +426,7 @@ class AutoliveApp:
         """异常入环形缓冲（D1）：脱敏后追加，供状态条展示。
 
         Args:
-            module: 模块名（main / edtalk_realtime / fastrag …）
+            module: 模块名（main / realface_realtime / fastrag …）
             message: 异常消息（入缓冲前经 redact_exception 脱敏）
             fix_hint: 修复指引（D-14 三类：重登录/改端口/查路径）
 
@@ -623,15 +623,15 @@ class AutoliveApp:
     # 外围模块显示名（D-14 部分启动 notify 文案用）
     _MODULE_LABELS = {
         "main": "主系统",
-        "edtalk_realtime": "EDTalk 推理",
+        "realface_realtime": "RealFace 推理",
         "fastrag": "知识库服务",
     }
 
     def start_programs(self) -> list:
-        """启动外围服务（EDTalk 实时推理 + fastrag 知识库），返回启动失败列表。
+        """启动外围服务（RealFace 实时推理 + fastrag 知识库），返回启动失败列表。
 
         coordination_program 配置驱动拉起已随模块退役移除（/autoplan 批准批次
-        删除批，任务书"联动程序此功能已弃用，直接移除"）；EDTalk/fastrag 的
+        删除批，任务书"联动程序此功能已弃用，直接移除"）；RealFace/fastrag 的
         拉起均显式 shell=False + list 传参（native H1）。
 
         Returns:
@@ -641,10 +641,10 @@ class AutoliveApp:
         config_data = self.config._config
         failures = []
 
-        # EDTalk 实时推理服务器（计划 §4.2：开关双检 + 端口幂等 + 身份验证）
-        ok, reason, fix_hint = self._start_edtalk_realtime(config_data)
+        # RealFace 实时推理服务器（计划 §4.2：开关双检 + 端口幂等 + 身份验证）
+        ok, reason, fix_hint = self._start_realface_realtime(config_data)
         if not ok:
-            failures.append(("edtalk_realtime", reason, fix_hint))
+            failures.append(("realface_realtime", reason, fix_hint))
 
         # fastrag 知识库服务（计划 §6.2）
         ok, reason, fix_hint = self._start_fastrag(config_data)
@@ -656,7 +656,7 @@ class AutoliveApp:
     def _start_main_system(self):
         """拉起主系统 main.py 子进程（编排层，启动链假启动修复 2026-10-12）。
 
-        start_programs 只负责配置驱动的外围程序（coordination/edtalk/fastrag，
+        start_programs 只负责配置驱动的外围程序（coordination/realface/fastrag，
         tests/test_startup_wiring.py 锁定其行为）；main.py 主系统的拉起属启动
         编排。shell=False + list 传参（native H1 规范）。
 
@@ -679,7 +679,7 @@ class AutoliveApp:
                              "fix=检查发行包 runtime312/ 完整性）")
                 return False, "runtime312 解释器缺失", "请检查安装完整性（runtime312/ 缺失）"
             # 窗口标志纪律（Eng E-5）：无控制台 exe 下 CREATE_NO_WINDOW 防子进程黑窗；
-            # stdout/stderr 落盘对齐 edtalk/fastrag 模式（禁控制台后 print 即丢失，无从取证）。
+            # stdout/stderr 落盘对齐 realface/fastrag 模式（禁控制台后 print 即丢失，无从取证）。
             log_dir = str(get_log_dir())
             os.makedirs(log_dir, exist_ok=True)
             main_log_path = os.path.join(log_dir, "main.log")
@@ -690,17 +690,17 @@ class AutoliveApp:
                 cwd=str(os.path.dirname(main_py)), shell=False,
                 stdout=main_log_f, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self._main_log_f = main_log_f  # 保引用防 GC 关闭句柄（对齐 edtalk 模式）
+            self._main_log_f = main_log_f  # 保引用防 GC 关闭句柄（对齐 realface 模式）
             self.my_subprocesses["main"] = process
             return True, "", ""
         except Exception as e:
             logger.error(f"启动主系统 main 失败: {e}")
             return False, f"启动主系统进程失败: {e}", "请查看完整日志；若提示端口占用请修改端口配置"
 
-    def _start_edtalk_realtime(self, config_data: dict):
-        """拉起 EDTalk realtime_serve 服务（计划 §4.2 + Eng 义务⑨⑬）。
+    def _start_realface_realtime(self, config_data: dict):
+        """拉起 RealFace realtime_serve 服务（计划 §4.2 + Eng 义务⑨⑬）。
 
-        - 开关双检：visual_body == "edtalk_realtime" 且 edtalk_realtime.enable
+        - 开关双检：visual_body == "realface_realtime" 且 realface_realtime.enable
         - 解释器存在性校验（缺失报错附修复动作）
         - 端口幂等探测 + GET /status 身份验证（占用者未必是 realtime_serve）
         - 训练进行中检测（双向显存防护）
@@ -712,29 +712,29 @@ class AutoliveApp:
             已在运行等"主动跳过"不算失败。
         """
         try:
-            ed_cfg = config_data.get("edtalk_realtime", {})
+            ed_cfg = config_data.get("realface_realtime", {})
         except Exception:
             ed_cfg = {}
-        if config_data.get("visual_body") != "edtalk_realtime" or not ed_cfg.get("enable"):
+        if config_data.get("visual_body") != "realface_realtime" or not ed_cfg.get("enable"):
             return True, "", ""
 
         # 解释器自动探测+记忆（2026-10-26 配置面收敛：不再来自用户配置）
-        from utils.edtalk_realtime.runtime import (
+        from utils.realface_realtime.runtime import (
             find_free_port, probe_identity, resolve_interpreter, write_runtime)
-        interpreter = resolve_interpreter(config_data)  # 外层 config（内部自取 edtalk_realtime 节）
+        interpreter = resolve_interpreter(config_data)  # 外层 config（内部自取 realface_realtime 节）
         if not interpreter or not os.path.exists(interpreter):
             logger.error(
-                "EDTalk 解释器未找到。problem=runtime312 缺失；"
-                "cause=项目根 runtime312 与 EDTalk 安装目录均无 python.exe；"
-                "fix=检查迁移（python Scripts/migrate_runtime_check.py --dry-run），或安装 EDTalk 到 D:\\AI\\EDTalk"
+                "RealFace 解释器未找到。problem=runtime312 缺失；"
+                "cause=项目根 runtime312 与 RealFace 安装目录均无 python.exe；"
+                "fix=检查迁移（python Scripts/migrate_runtime_check.py --dry-run），或安装 RealFace 到 D:\\AI\\RealFace"
             )
-            return False, "EDTalk 解释器未找到（runtime312 缺失）", "检查迁移：python Scripts/migrate_runtime_check.py --dry-run"
+            return False, "RealFace 解释器未找到（runtime312 缺失）", "检查迁移：python Scripts/migrate_runtime_check.py --dry-run"
 
         # 虚拟摄像头启动检测（2026-10-31 画面设置批次，任务书：进入系统后检测
         # 是否安装摄像头——画面输出的基本支持，若没有安装则执行安装）。
         # 未安装→编程化安装（UAC 弹窗用户确认，与『画面设置』页同一共享函数）；
         # 失败不阻断拉起（服务可运行，仅画面输出不可用），告警给出去处。
-        from utils.edtalk_realtime.helpers import install_unity_capture, query_unity_capture
+        from utils.realface_realtime.helpers import install_unity_capture, query_unity_capture
         cam_ok, cam_name = query_unity_capture()
         if not cam_ok:
             ui.notify(position="top", type="warning",
@@ -768,13 +768,13 @@ class AutoliveApp:
         except ImportError:
             pass
 
-        edtalk_dir = os.path.join(str(get_base_path()), "edtalk")
-        if not os.path.isdir(edtalk_dir):
+        realface_dir = os.path.join(str(get_base_path()), "realface")
+        if not os.path.isdir(realface_dir):
             logger.error(
-                f"EDTalk 运行副本目录不存在：{edtalk_dir}。problem=副本缺失；"
-                f"cause=尚未执行复制；fix=运行 scripts/copy_edtalk.py 一键复制脚本"
+                f"RealFace 运行副本目录不存在：{realface_dir}。problem=副本缺失；"
+                f"cause=尚未执行复制；fix=运行 scripts/copy_realface.py 一键复制脚本"
             )
-            return False, f"EDTalk 运行副本目录不存在：{edtalk_dir}", "请运行 scripts/copy_edtalk.py 一键复制脚本"
+            return False, f"RealFace 运行副本目录不存在：{realface_dir}", "请运行 scripts/copy_realface.py 一键复制脚本"
 
         # 角色包权重预检（2026-11-10 用户实报：数据包 checkpoint 被删后服务
         # exit=1 模糊报错）——拉起前确认 checkpoint/new.pt（Generator 权重）
@@ -806,9 +806,9 @@ class AutoliveApp:
         identity = probe_identity(port)
         if identity == "realtime_serve":
             write_runtime(port, interpreter)
-            logger.warning(f"EDTalk realtime_serve 已在运行（端口 {port}），跳过拉起")
+            logger.warning(f"RealFace realtime_serve 已在运行（端口 {port}），跳过拉起")
             ui.notify(position="top", type="warning",
-                      message=f"EDTalk 服务已在运行（端口 {port}），跳过重复拉起")
+                      message=f"RealFace 服务已在运行（端口 {port}），跳过重复拉起")
             return True, "", ""
         if identity == "other":
             switched = find_free_port(port + 1)
@@ -823,7 +823,7 @@ class AutoliveApp:
             port = switched
         # identity == "free"（连接失败 = 端口空闲）→ 直接用 preferred
 
-        # 参数映射（config.edtalk_realtime → RUNBOOK 启动参数表）
+        # 参数映射（config.realface_realtime → RUNBOOK 启动参数表）
         # 帧参数预检（2026-10-31 画面设置批次 F3）：服务端 config.py 对越界值
         # 直接 ValueError（拉起即崩）——启动链先 clamp 到合法域并告知
         # （buffer∈[1,300]，preroll∈[0,buffer]；任务书"预填充帧数需小于缓冲帧数"）。
@@ -866,7 +866,7 @@ class AutoliveApp:
         # 画面接管统一走『动作编排』页（默认画面池/规则序列经 /segment/schedule 下发）
         cmd += ["--segments", "auto"]
         # 统一画布合成层（2026-10-27 画面输出批次，R-ceo9/F-M3）：几何单一来源=
-        # AUTOlive 配置键（edtalk_realtime.canvas_w/h 等），会话启动下发服务端
+        # AUTOlive 配置键（realface_realtime.canvas_w/h 等），会话启动下发服务端
         cmd += ["--canvas-w", str(ed_cfg.get("canvas_w", 1280))]
         cmd += ["--canvas-h", str(ed_cfg.get("canvas_h", 720))]
         if ed_cfg.get("composite_enabled", True) is False:
@@ -875,16 +875,16 @@ class AutoliveApp:
         if _default_bg:
             cmd += ["--composite-default-bg", _default_bg]
         # 长直播劣化检测器参数注入（2026-12-09 批次 T1/c3：degrade_* 四键 →
-        # EDTALK_DEGRADE_* 环境变量，服务进程 os.environ 读取；进程级注入对齐
-        # EDTALK_SEAMLESS 先例，子进程自然继承）
+        # REALFACE_DEGRADE_* 环境变量，服务进程 os.environ 读取；进程级注入对齐
+        # REALFACE_SEAMLESS 先例，子进程自然继承）
         try:
-            os.environ["EDTALK_DEGRADE_WINDOW_S"] = str(_float_cfg(
+            os.environ["REALFACE_DEGRADE_WINDOW_S"] = str(_float_cfg(
                 "degrade_window_s", 600.0))
-            os.environ["EDTALK_DEGRADE_GEN_RATIO"] = str(_float_cfg(
+            os.environ["REALFACE_DEGRADE_GEN_RATIO"] = str(_float_cfg(
                 "degrade_gen_ratio", 1.5))
-            os.environ["EDTALK_DEGRADE_UNDERRUN_RATIO"] = str(_float_cfg(
+            os.environ["REALFACE_DEGRADE_UNDERRUN_RATIO"] = str(_float_cfg(
                 "degrade_underrun_ratio", 0.3))
-            os.environ["EDTALK_DEGRADE_COOLDOWN_S"] = str(_float_cfg(
+            os.environ["REALFACE_DEGRADE_COOLDOWN_S"] = str(_float_cfg(
                 "degrade_cooldown_s", 1800.0))
         except Exception as e:
             logger.warning(f"劣化检测参数注入失败（服务端用默认值）: {e}")
@@ -896,13 +896,13 @@ class AutoliveApp:
         try:
             os.environ["PYTORCH_CUDA_ALLOC_CONF"] = (
                 "expandable_segments:True,garbage_collection_threshold:0.8")
-            logger.info(f"[edtalk] allocator 配置注入（override）: "
+            logger.info(f"[realface] allocator 配置注入（override）: "
                         f"PYTORCH_CUDA_ALLOC_CONF={os.environ['PYTORCH_CUDA_ALLOC_CONF']}")
         except Exception as e:
             logger.warning(f"allocator 配置注入失败（服务端用默认分配器）: {e}")
-        # B 层维护间隔键注入（C3：EDTALK_MAINTAIN_INTERVAL_S，仅启动期生效）
+        # B 层维护间隔键注入（C3：REALFACE_MAINTAIN_INTERVAL_S，仅启动期生效）
         try:
-            os.environ["EDTALK_MAINTAIN_INTERVAL_S"] = str(_float_cfg(
+            os.environ["REALFACE_MAINTAIN_INTERVAL_S"] = str(_float_cfg(
                 "maintain_interval_s", 1200.0))
         except Exception as e:
             logger.warning(f"维护间隔注入失败（服务端用默认值）: {e}")
@@ -915,26 +915,26 @@ class AutoliveApp:
             # 随 webui 控制台丢失，出画失败无从取证）
             log_dir = str(get_log_dir())
             os.makedirs(log_dir, exist_ok=True)
-            log_path = os.path.join(log_dir, "edtalk_realtime.log")
+            log_path = os.path.join(log_dir, "realface_realtime.log")
             log_f = open(log_path, "ab", buffering=0)
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             log_f.write(f"\n===== 启动 {stamp} 端口 {port} =====\n".encode("utf-8"))
-            process = subprocess.Popen(cmd, cwd=edtalk_dir, shell=False,
+            process = subprocess.Popen(cmd, cwd=realface_dir, shell=False,
                                        stdout=log_f, stderr=subprocess.STDOUT,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            self.my_subprocesses["edtalk_realtime"] = process
-            self._edtalk_log_f = log_f  # 保引用防 GC 关闭句柄
+            self.my_subprocesses["realface_realtime"] = process
+            self._realface_log_f = log_f  # 保引用防 GC 关闭句柄
             write_runtime(port, interpreter)  # 实际端口/解释器入运行时文件（消费方统一解析）
-            logger.info(f"运行程序: edtalk_realtime（PID {process.pid}，端口 {port}，日志 {log_path}）")
+            logger.info(f"运行程序: realface_realtime（PID {process.pid}，端口 {port}，日志 {log_path}）")
             return True, "", ""
         except Exception as e:
-            logger.error(f"启动 EDTalk realtime_serve 失败: {e}")
-            return False, f"启动 EDTalk realtime_serve 失败: {e}", "请查看完整日志（log/edtalk_realtime.log）定位原因"
+            logger.error(f"启动 RealFace realtime_serve 失败: {e}")
+            return False, f"启动 RealFace realtime_serve 失败: {e}", "请查看完整日志（log/realface_realtime.log）定位原因"
 
     # -------------------- 长直播空闲自愈重启（2026-12-09 批次 T3/E4） --------------------
 
     @staticmethod
-    def _edtalk_restart_decision(*, interval_s: float, service_alive: bool,
+    def _realface_restart_decision(*, interval_s: float, service_alive: bool,
                                  runtime_s: float, seg_chunk_total,
                                  last_push_age_s, idle_min_s: float = 60.0):
         """空闲自愈重启判定（纯函数，T4 单测面）。
@@ -960,7 +960,7 @@ class AutoliveApp:
         except (TypeError, ValueError):
             return None
 
-    def _edtalk_probe_service(self):
+    def _realface_probe_service(self):
         """HTTP 判活 + 空闲面探测（/status seg_chunk_total；3s 超时）。
 
         Returns:
@@ -968,7 +968,7 @@ class AutoliveApp:
             (False, None, None)；runtime_s 取自运行时文件 mtime
             （write_runtime 在拉起时写=mtime 即服务起点，重启自动归零）。
         """
-        from utils.edtalk_realtime.runtime import _runtime_file, read_runtime
+        from utils.realface_realtime.runtime import _runtime_file, read_runtime
         rt = {}
         try:
             rt = read_runtime() or {}
@@ -995,8 +995,8 @@ class AutoliveApp:
             pass  # fail-safe：探测失败视为不可判
         return alive, seg_chunk_total, runtime_s
 
-    def _edtalk_last_push_age(self):
-        """主系统 /edtalk_status → last_push_time 距今秒数（E2 在途保护窗）。
+    def _realface_last_push_age(self):
+        """主系统 /realface_status → last_push_time 距今秒数（E2 在途保护窗）。
 
         Returns:
             秒数；不可达/未知返回 None（fail-safe 不重启）。
@@ -1004,7 +1004,7 @@ class AutoliveApp:
         try:
             import requests as _rq
             api_port = int(self.config.get('api_port') or 8000)
-            r = _rq.get(f'http://127.0.0.1:{api_port}/edtalk_status', timeout=3)
+            r = _rq.get(f'http://127.0.0.1:{api_port}/realface_status', timeout=3)
             if r.status_code != 200:
                 return None
             data = (r.json() or {}).get('data') or {}
@@ -1015,15 +1015,15 @@ class AutoliveApp:
         except Exception:
             return None
 
-    def _edtalk_idle_restart(self) -> bool:
-        """空闲窗口重启执行（句柄树杀→_start_edtalk_realtime 幂等重拉）。
+    def _realface_idle_restart(self) -> bool:
+        """空闲窗口重启执行（句柄树杀→_start_realface_realtime 幂等重拉）。
 
         Returns:
             True=重拉成功；句柄缺失（服务非本 webui 拉起）保守放弃返回 False。
         """
-        proc = self.my_subprocesses.get('edtalk_realtime')
+        proc = self.my_subprocesses.get('realface_realtime')
         if proc is None or proc.poll() is not None:
-            logger.warning("[edtalk-restart] 无存活服务句柄（服务可能非本 webui "
+            logger.warning("[realface-restart] 无存活服务句柄（服务可能非本 webui "
                            "拉起）——保守放弃自愈重启，等待用户处理")
             return False
         try:
@@ -1034,16 +1034,16 @@ class AutoliveApp:
                 subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)],
                                capture_output=True, timeout=10)
         except Exception as e:
-            logger.error(f"[edtalk-restart] 旧进程终止异常（继续尝试重拉）: {e}")
+            logger.error(f"[realface-restart] 旧进程终止异常（继续尝试重拉）: {e}")
         try:
-            self.my_subprocesses.pop('edtalk_realtime', None)
+            self.my_subprocesses.pop('realface_realtime', None)
         except Exception:
             pass
-        ok, reason, fix = self._start_edtalk_realtime(self.config._config)
+        ok, reason, fix = self._start_realface_realtime(self.config._config)
         # runtime 文件 mtime 已被 write_runtime 刷新=计时归零（C1/E4 定案）
         return bool(ok)
 
-    def _edtalk_restart_scheduler_loop(self):
+    def _realface_restart_scheduler_loop(self):
         """调度线程目标：60s tick 判定+执行（T3；完成/失败均 alarm_notifier）。"""
         import requests as _rq  # noqa: F401（探测函数内部各自导入）
         while True:
@@ -1051,7 +1051,7 @@ class AutoliveApp:
             try:
                 cfg = {}
                 try:
-                    cfg = self.config._config.get('edtalk_realtime', {}) or {}
+                    cfg = self.config._config.get('realface_realtime', {}) or {}
                 except Exception:
                     pass
                 try:
@@ -1060,41 +1060,41 @@ class AutoliveApp:
                     interval = 0.0  # C1：值损坏按禁用处理（fail-safe 与 0=禁用一致）
                 if interval <= 0:
                     continue  # 禁用路径（0=禁用；2026-12-10 四层方案 d1a 翻转：F2 忙直播无空闲窗口自愈永不触发+F1 设备独占，T3 退役为手动兜底）
-                alive, seg_total, runtime_s = self._edtalk_probe_service()
+                alive, seg_total, runtime_s = self._realface_probe_service()
                 if not alive:
                     continue  # 服务不在跑：无自愈对象
-                decision = self._edtalk_restart_decision(
+                decision = self._realface_restart_decision(
                     interval_s=interval, service_alive=alive,
                     runtime_s=runtime_s, seg_chunk_total=seg_total,
-                    last_push_age_s=self._edtalk_last_push_age())
+                    last_push_age_s=self._realface_last_push_age())
                 if decision != 'restart':
                     continue
                 logger.warning(
-                    f"[edtalk-restart] 服务连续运行 {(runtime_s or 0)/3600:.1f}h "
+                    f"[realface-restart] 服务连续运行 {(runtime_s or 0)/3600:.1f}h "
                     f"超阈值（{interval/3600:.1f}h）且空闲（无活跃语音段+60s 无推送）"
                     "——执行空闲自愈重启")
                 from utils import alarm_notifier
-                ok = self._edtalk_idle_restart()
+                ok = self._realface_idle_restart()
                 if ok:
-                    logger.info("[edtalk-restart] 空闲自愈重启完成（计时归零）")
+                    logger.info("[realface-restart] 空闲自愈重启完成（计时归零）")
                     try:
                         alarm_notifier.alarm_notice(
                             alarm_notifier.MODULE_DIGITAL_HUMAN,
-                            "EDTalk 服务空闲自愈重启完成（长直播劣化止血）")
+                            "RealFace 服务空闲自愈重启完成（长直播劣化止血）")
                     except Exception:
                         pass
                 else:
-                    logger.error("[edtalk-restart] 空闲自愈重启失败")
+                    logger.error("[realface-restart] 空闲自愈重启失败")
                     try:
                         alarm_notifier.alarm_error(
                             alarm_notifier.MODULE_DIGITAL_HUMAN,
-                            "EDTalk 空闲自愈重启失败",
-                            fix_hint="查看 log/edtalk_realtime.log 与 webui 日志；"
+                            "RealFace 空闲自愈重启失败",
+                            fix_hint="查看 log/realface_realtime.log 与 webui 日志；"
                                      "可画面设置页手动重启服务")
                     except Exception:
                         pass
             except Exception as e:
-                logger.error(f"[edtalk-restart] 调度 tick 异常（fail-safe 跳过）: {e}")
+                logger.error(f"[realface-restart] 调度 tick 异常（fail-safe 跳过）: {e}")
 
     def _start_fastrag(self, config_data: dict):
         """拉起 fastrag server（python 路线，autoplan main-20261029-102545 终门 rec）。
@@ -1117,7 +1117,7 @@ class AutoliveApp:
             return True, "", ""
 
         base = str(get_base_path())
-        fastrag_dir = os.path.join(base, "edtalk", "fastrag")
+        fastrag_dir = os.path.join(base, "realface", "fastrag")
         py_dir = os.path.join(fastrag_dir, "fastrag-python")
         server_py = os.path.join(py_dir, "server.py")
 
@@ -1138,18 +1138,18 @@ class AutoliveApp:
             logger.error(
                 f"fastrag server.py 不存在：{server_py}。problem=fastrag-python 副本缺失；"
                 f"cause=fastrag 未复制；fix=在 AUTOlive 根目录运行 "
-                f"python scripts/copy_edtalk.py 一键复制（含 fastrag-python/）")
-            return False, f"fastrag server.py 不存在：{server_py}", "运行 scripts/copy_edtalk.py 一键复制脚本"
-        # 预检③：解释器（Eng A1：resolve_interpreter 四级链，与 _start_edtalk_realtime 同源；
+                f"python scripts/copy_realface.py 一键复制（含 fastrag-python/）")
+            return False, f"fastrag server.py 不存在：{server_py}", "运行 scripts/copy_realface.py 一键复制脚本"
+        # 预检③：解释器（Eng A1：resolve_interpreter 四级链，与 _start_realface_realtime 同源；
         # 构建按钮 llm.py 亦已统一切换，消除硬编码默认分叉）
-        from utils.edtalk_realtime.runtime import resolve_interpreter
+        from utils.realface_realtime.runtime import resolve_interpreter
         interpreter = resolve_interpreter(config_data)
         if not interpreter or not os.path.exists(interpreter):
             logger.error(
                 "fastrag 解释器未找到。problem=runtime312 缺失；"
-                "cause=仓库副本与 EDTalk 安装目录均无 python.exe；"
-                "fix=系统设置页配置 edtalk_realtime 解释器路径，或运行 scripts/copy_edtalk.py")
-            return False, "fastrag 解释器未找到（runtime312 缺失）", "系统设置页配置 edtalk_realtime 解释器路径"
+                "cause=仓库副本与 RealFace 安装目录均无 python.exe；"
+                "fix=系统设置页配置 realface_realtime 解释器路径，或运行 scripts/copy_realface.py")
+            return False, "fastrag 解释器未找到（runtime312 缺失）", "系统设置页配置 realface_realtime 解释器路径"
 
         # 端口解析（Eng E3：int() 收编 try——非法端口 fail-soft ok=False，
         # 与服务端 config.py P4 fail-fast 呼应）
@@ -1209,7 +1209,7 @@ class AutoliveApp:
             env[env_key] = str(_val)
 
         try:
-            # stdout/stderr 落盘（对齐 _start_edtalk_realtime：服务全 print 输出
+            # stdout/stderr 落盘（对齐 _start_realface_realtime：服务全 print 输出
             # 随 webui 控制台丢失则故障无从取证）
             log_dir = str(get_log_dir())
             os.makedirs(log_dir, exist_ok=True)
@@ -1229,7 +1229,7 @@ class AutoliveApp:
             logger.error(f"启动 fastrag 失败: {e}")
             return False, f"启动 fastrag 失败: {e}", "请查看完整日志（log/fastrag_server.log）定位原因"
 
-        # 注意（2026-10-15 EDTalk 整合义务修复）：此处曾残留 webui-bak 移植的
+        # 注意（2026-10-15 RealFace 整合义务修复）：此处曾残留 webui-bak 移植的
         # main.py 拉起代码——fastrag.enable=true 时 main.py 双拉起、首个进程成孤儿
         # （my_subprocesses["main"] 被覆盖，stop_programs 只杀得到第二个）。
         # main.py 的拉起由 run_external_program → _start_main_system 唯一负责，此处不再拉起。
@@ -1351,7 +1351,7 @@ class AutoliveApp:
         前端「停止」=零残留）。四层顺序：
         ①托管服务（ServiceRegistry 全实例 stop——rvc-vc 等 ManagedProcess，
           stop 内含 Windows 树杀，harvest 池/渲染子进程连带）；
-        ②外围程序（my_subprocesses 的 edtalk_realtime/fastrag——原实现只停
+        ②外围程序（my_subprocesses 的 realface_realtime/fastrag——原实现只停
           main，此二者有 pid 记录却从不停止=残留直接根源）；
         ③主系统树（taskkill /F /T——main 进程内的 inproc GSV/DanmakuListener
           及 main 拉起的 ManagedProcess 子进程按树连带终止）；
@@ -1372,8 +1372,8 @@ class AutoliveApp:
                     logger.error(f"[stop] 托管服务 {svc.name} 停止失败（继续）: {e}")
         except Exception as e:
             logger.warning(f"[stop] ServiceRegistry 不可用（跳过①）: {e}")
-        # ②外围程序（edtalk/fastrag——原实现漏停的直接根源）
-        for name in ("edtalk_realtime", "fastrag"):
+        # ②外围程序（realface/fastrag——原实现漏停的直接根源）
+        for name in ("realface_realtime", "fastrag"):
             self.stop_program(name)
         # ③主系统树
         self.stop_program("main")
@@ -1457,7 +1457,7 @@ class AutoliveApp:
             return
 
         # 训练中启动主系统拦截（义务块"双向显存互斥拦截"升级：阻止整个启动而非
-        # 仅跳过 EDTalk 拉起——design D2/D20：弹窗展示训练阶段+ETA+"前往训练页"跳转）
+        # 仅跳过 RealFace 拉起——design D2/D20：弹窗展示训练阶段+ETA+"前往训练页"跳转）
         try:
             from utils.train_streamer import pipeline as _train_pipeline
             if getattr(_train_pipeline, "training_running", False):
@@ -1636,7 +1636,7 @@ class AutoliveApp:
 
     def _shutdown_collect_children(self) -> None:
         """native 关窗收尸（义务 55；Eng F3 条件化挂点）：窗口关闭=stop_and_exit
-        退出前，stop_programs 同面语义终止 main/EDTalk/fastrag 子进程防孤儿。
+        退出前，stop_programs 同面语义终止 main/RealFace/fastrag 子进程防孤儿。
         仅 frozen+native 决策为真时注册（源码模式 Ctrl+C 行为不变——验收 2），
         守卫测试断言条件注册而非无条件注册。"""
         try:
@@ -1900,13 +1900,13 @@ class AutoliveApp:
         """子进程存活监控：main 死亡→running_flag 复位+告警（auto_run 时自动重拉）。
 
         仅在 running_flag=True（运行中）时动作——主动停止流程已复位则静默跳过。
-        main 重拉仅拉主系统（coordination/edtalk/fastrag 为独立进程各自存活，
+        main 重拉仅拉主系统（coordination/realface/fastrag 为独立进程各自存活，
         不经 run_external_program 重拉以免双实例）；重拉前查训练显存互斥
         （与 run_external_program 同判据），训练中跳过并保持告警等人工处理。
 
         D1（2026-10-19）：退出事件写入异常环形缓冲（状态条呈现）。
         报警重构（2026-10-26）：notify_enable 通道开关退役（弹窗告警常开）；
-        edtalk_realtime/fastrag 退出并入报警模块（数字人服务/LLM服务）经
+        realface_realtime/fastrag 退出并入报警模块（数字人服务/LLM服务）经
         WEBHOOK 推送；main 退出不在六模块清单内，维持弹窗+状态条。
         """
         if not self.running_flag:
@@ -1950,11 +1950,11 @@ class AutoliveApp:
                 self.push_exception(name, f"外围程序退出（exit={code}）")
                 ui.notify(position="top", type="warning",
                           message=f"外围程序 {name} 已退出（exit={code}）——请查看日志")
-                if name == "edtalk_realtime":
+                if name == "realface_realtime":
                     alarm_notifier.alarm_error(
                         alarm_notifier.MODULE_DIGITAL_HUMAN,
-                        f"EDTalk 实时推理进程退出（exit={code}）",
-                        fix_hint="检查 EDTalk 服务日志与显卡占用后重新启动")
+                        f"RealFace 实时推理进程退出（exit={code}）",
+                        fix_hint="检查 RealFace 服务日志与显卡占用后重新启动")
                 elif name == "fastrag":
                     alarm_notifier.alarm_error(
                         alarm_notifier.MODULE_LLM,
@@ -2149,9 +2149,9 @@ class AutoliveApp:
         # 系统；config 传原始 dict（materials 侧按 dict.get 消费）。
         # 原 main 进程挂载已退役，写者矩阵=本进程单写者，防双写任务状态分裂）
         try:
-            from utils.edtalk_realtime.materials import register_material_routes
+            from utils.realface_realtime.materials import register_material_routes
             register_material_routes(app, self.config._config)
-            logger.info("素材管理路由已挂载至 webui（/edtalk_materials/*）")
+            logger.info("素材管理路由已挂载至 webui（/realface_materials/*）")
         except Exception:
             logger.error("素材管理路由挂载失败（动作编排页素材区不可用）", exc_info=True)
 
@@ -2297,8 +2297,8 @@ class AutoliveApp:
         # 长直播空闲自愈重启调度器（2026-12-09 批次 T3/E4，autoplan rec 批准；
         # restart_interval_s 默认 6h=终门 d1a，0=禁用）。daemon 线程 60s tick，
         # 判定链 fail-safe：任何异常/信息缺失宁可不重启（不误伤直播）。
-        threading.Thread(target=self._edtalk_restart_scheduler_loop, daemon=True,
-                         name="edtalk-restart-scheduler").start()
+        threading.Thread(target=self._realface_restart_scheduler_loop, daemon=True,
+                         name="realface-restart-scheduler").start()
 
         # C4-①（2026-11-03 治理批次，ENG-2 挂点修正）：Windows proactor 连接
         # 重置噪音过滤——挂点=on_startup（loop 就绪后恰执行一次；ui.run 之前

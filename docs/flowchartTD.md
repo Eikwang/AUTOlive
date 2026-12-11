@@ -162,7 +162,7 @@ flowchart TD
         Sync --> Frame
     end    
 
-    %% 消费完成（v2.9：消费回传三路全覆盖互斥不双报——EDTalk push 完成点/builtin
+    %% 消费完成（v2.9：消费回传三路全覆盖互斥不双报——RealFace push 完成点/builtin
     %% 完成回调由 audio_core 转发/pygame get_busy 结束点/外部播放器移交点；
     %% 回传同时落 QueueMixin.report_consumed 消费回执+编排实例匹配）
     subgraph 已消费信息回传 

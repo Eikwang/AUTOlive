@@ -177,7 +177,7 @@ def _frontend_text() -> str:
 
 
 def test_popen_window_flags_discipline():
-    """Eng E-5：三处 Popen（main/edtalk/fastrag）统一 CREATE_NO_WINDOW——禁控制台
+    """Eng E-5：三处 Popen（main/realface/fastrag）统一 CREATE_NO_WINDOW——禁控制台
     后缺标志=每次启动系统弹 2-3 个黑控制台窗。"""
     text = _frontend_text()
     assert text.count('creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)') >= 3

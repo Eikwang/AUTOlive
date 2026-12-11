@@ -59,9 +59,9 @@ def config_get(config, *keys):
 # ----------------------------------------------------------------------
 # 解释器副本优先候选链（T5，/autoplan main-20261106-173018）
 # 顺序：config 覆盖键（按序、存在才采纳）→ 上次记忆 → 仓库副本 → 外部树兜底。
-# 样板对齐 utils/edtalk_realtime/runtime.py resolve_interpreter（116-144）；
-# 记忆文件独立（data/interpreter_memory.json，同款容错语义），edtalk 的
-# data/edtalk_runtime.json 不动——Shape B（全量统一）登记 TODOS 二步收敛。
+# 样板对齐 utils/realface_realtime/runtime.py resolve_interpreter（116-144）；
+# 记忆文件独立（data/interpreter_memory.json，同款容错语义），realface 的
+# data/realface_runtime.json 不动——Shape B（全量统一）登记 TODOS 二步收敛。
 # ----------------------------------------------------------------------
 
 _REPO_ROOT_FALLBACK = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -195,7 +195,7 @@ class AutolivePaths:
             KEY_AUTOLIVE_HOME,
             os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
         )
-        # GPT-SoVITS 运行副本与专用 runtime（S-1：默认 apps/ 唯一副本，EDTalk/apps 范式；
+        # GPT-SoVITS 运行副本与专用 runtime（S-1：默认 apps/ 唯一副本，RealFace/apps 范式；
         # config 可覆盖回外部树，junction 资产由 copy 脚本建立）
         self.gpt_sovits_root: str = self._resolve(
             KEY_GPT_SOVITS_ROOT,
@@ -207,7 +207,7 @@ class AutolivePaths:
         self.gpt_sovits_python: str = _rp.gpt_sovits_python(config)
         # RVC 运行副本与训练/变声 runtime（S-1/S-2：默认 apps/rvc 副本+
         # runtime312 基准；T5+迁移批次（2026-11-06）：config paths 覆盖 → 记忆 →
-        # 仓库根 runtime312（物理迁移产物）→ EDTalk 兄弟安装兜底（过渡期安全网）
+        # 仓库根 runtime312（物理迁移产物）→ RealFace 兄弟安装兜底（过渡期安全网）
         self.rvc_root: str = self._resolve(
             KEY_RVC_ROOT, os.path.join(self.autolive_home, "apps", "rvc"),
         )

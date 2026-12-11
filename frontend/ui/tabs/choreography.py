@@ -5,7 +5,7 @@
 两卡片：
 1. 动作素材管理：character_dir 段清单（磁盘扫描+服务在线信息合并）；
    添加=本地视频 → 后台预处理（拆帧+人脸检测产四件套）→ 落盘 → 热上线
-   （POST /edtalk_materials/publish 单飞行任务 2s 轮询）；
+   （POST /realface_materials/publish 单飞行任务 2s 轮询）；
    删除=引用保护（编排规则/默认池/段调度表/服务当前段）拒绝时给修复动作。
 2. 编排规则管理：自画面设置页迁移（/autoplan 20261021 批次 P2 的
    「卡片 3.5：动作编排管理」整体搬迁），行为不变：
@@ -14,10 +14,10 @@
    总开关在二级菜单（enable_paths.py 注册 choreography → choreography.enable；
    关闭态顶部状态条由 layout.py DG-B1 统一渲染）。
 
-后端契约（2026-10-27 动作编排完善批次）：素材 /edtalk_materials* 挂 webui 进程
+后端契约（2026-10-27 动作编排完善批次）：素材 /realface_materials* 挂 webui 进程
 （素材管理&创建=独立线程，进 webui 即可管理、无需启动主系统）；
 编排 /choreography/*（main 进程 orchestration/api.py，编排器在主进程跑）；
-段下拉来源 EDTalk /status available_segments + segment_details。
+段下拉来源 RealFace /status available_segments + segment_details。
 """
 import asyncio
 import copy as _copy
@@ -104,12 +104,12 @@ def create_choreography_tab(
         webui_port = get_nested_value(config, "webui", "port", default=8086)
         return f"http://127.0.0.1:{webui_port}"
 
-    def _edtalk_api() -> str:
-        from utils.edtalk_realtime.runtime import resolve_api_base
+    def _realface_api() -> str:
+        from utils.realface_realtime.runtime import resolve_api_base
         return resolve_api_base(config)
 
     def _auth_headers() -> dict:
-        token = (get_nested_value(config, "edtalk_realtime", "api_token", default="") or "").strip()
+        token = (get_nested_value(config, "realface_realtime", "api_token", default="") or "").strip()
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     # ==================================================================
@@ -228,7 +228,7 @@ def create_choreography_tab(
                     mat_task_label.set_text(f"[{idx}/{total}] 提交：{seg}……")
                     try:
                         resp = await asyncio.to_thread(
-                            requests.post, f"{_webui_api_url()}/edtalk_materials/publish",
+                            requests.post, f"{_webui_api_url()}/realface_materials/publish",
                             json={"video_path": video, "segment": seg,
                                   "device": mat_device_select.value or "cuda",
                                   "material_type": mat_type_select.value or "main",
@@ -253,7 +253,7 @@ def create_choreography_tab(
                         await asyncio.sleep(1.0)
                         try:
                             tr = await asyncio.to_thread(
-                                requests.get, f"{_webui_api_url()}/edtalk_materials/task",
+                                requests.get, f"{_webui_api_url()}/realface_materials/task",
                                 timeout=2)
                             t = (tr.json() or {}) if tr.status_code == 200 else {}
                         except Exception:
@@ -295,7 +295,7 @@ def create_choreography_tab(
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.get, f"{_webui_api_url()}/edtalk_materials/task", timeout=2)
+                    requests.get, f"{_webui_api_url()}/realface_materials/task", timeout=2)
                 t = (resp.json() or {}) if resp.status_code == 200 else {}
             except Exception:
                 return
@@ -319,11 +319,11 @@ def create_choreography_tab(
                 await _refresh_materials()
 
         async def _refresh_materials():
-            """清单刷新：磁盘扫描+服务在线信息（webui /edtalk_materials——独立线程）。"""
+            """清单刷新：磁盘扫描+服务在线信息（webui /realface_materials——独立线程）。"""
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.get, f"{_webui_api_url()}/edtalk_materials", timeout=6)
+                    requests.get, f"{_webui_api_url()}/realface_materials", timeout=6)
                 data = (resp.json() or {}) if resp.status_code == 200 else {}
             except Exception as e:
                 # 连接拒绝=webui 自身服务未就绪（异常态而非主系统未启动）
@@ -457,7 +457,7 @@ def create_choreography_tab(
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.post, f"{_webui_api_url()}/edtalk_materials/set_meta",
+                    requests.post, f"{_webui_api_url()}/realface_materials/set_meta",
                     json={"segment": segment, "type": new_type}, timeout=6)
                 if resp.status_code == 200:
                     ui.notify(position="top", type="positive",
@@ -476,7 +476,7 @@ def create_choreography_tab(
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.post, f"{_webui_api_url()}/edtalk_materials/reprocess",
+                    requests.post, f"{_webui_api_url()}/realface_materials/reprocess",
                     json={"segment": segment, "lip_flag": target}, timeout=8)
                 if resp.status_code in (200, 202):
                     ui.notify(position="top", type="positive",
@@ -502,7 +502,7 @@ def create_choreography_tab(
             try:
                 import requests
                 resp = await asyncio.to_thread(
-                    requests.post, f"{_webui_api_url()}/edtalk_materials/delete",
+                    requests.post, f"{_webui_api_url()}/realface_materials/delete",
                     json={"segment": segment}, timeout=10,
                 )
             except Exception as e:
@@ -577,11 +577,11 @@ def create_choreography_tab(
     # 旧 config 读取兼容一代（config_model 退役告警），本页应用即清除）
 
     async def _fetch_avail_segments():
-        """从 EDTalk /status 拉可用段+人脸信息（步骤下拉；画外音标注数据源）。"""
+        """从 RealFace /status 拉可用段+人脸信息（步骤下拉；画外音标注数据源）。"""
         try:
             import requests
             resp = await asyncio.to_thread(
-                requests.get, f"{_edtalk_api()}/status",
+                requests.get, f"{_realface_api()}/status",
                 headers=_auth_headers(), timeout=3,
             )
             data = resp.json() or {}
@@ -594,7 +594,7 @@ def create_choreography_tab(
             if segs:
                 ui.notify(position="top", type="positive", message=f"可用段 {len(segs)} 个已刷新")
             else:
-                ui.notify(position="top", type="warning", message="EDTalk 未运行或无可用段")
+                ui.notify(position="top", type="warning", message="RealFace 未运行或无可用段")
         except Exception as e:
             ui.notify(position="top", type="negative", message=f"获取失败：{e}")
         _render_rules()
@@ -603,7 +603,7 @@ def create_choreography_tab(
         """步骤段下拉选项（R-dsg12③）：sidecar 素材清单主源。
 
         2026-11-04 用户裁决二批：指定 want_type 时**严格类型过滤**——仅列出该
-        类型素材（上场/主线/离场各归各类，避免片段多时选错类型）；EDTalk /status
+        类型素材（上场/主线/离场各归各类，避免片段多时选错类型）；RealFace /status
         全量段不再并入类型化候选（该来源无类型信息，曾把全部段混进每个步骤下拉）。
         want_type=None（默认画面片段池等不分类型场景）保持全量并入。
         current 恒保底——已选段不在候选时仍可显示（NiceGUI value 校验不炸）。
@@ -881,16 +881,16 @@ def create_choreography_tab(
                     _align_memory()
                 ui.notify(position="top", type="positive", message=msg)  # 已生效
             elif resp.status_code == 503:
-                # C5-1 两态提示（2026-11-04 实测校正）：后端对 EDTalk 不可达已
-                # 持久化（reason=edtalk_unreachable），文案与实际对齐——曾无差别
+                # C5-1 两态提示（2026-11-04 实测校正）：后端对 RealFace 不可达已
+                # 持久化（reason=realface_unreachable），文案与实际对齐——曾无差别
                 # 报「已保存」而实际未写盘（假成功）。persisted 分支同样对齐内存
                 # （三批：对齐缺失面——此路径曾漏对齐，叠加全量 save 无保护共同
                 # 造成「保存后又被旧快照覆盖」）
-                detail = data.get("message") or "EDTalk 不可达"
+                detail = data.get("message") or "RealFace 不可达"
                 if data.get("persisted"):
                     _align_memory()
                     ui.notify(position="top", type="warning", duration=8,
-                              message=f"已保存、暂未生效（EDTalk 不可达，就绪后重试应用即生效）：{detail}")
+                              message=f"已保存、暂未生效（RealFace 不可达，就绪后重试应用即生效）：{detail}")
                 else:
                     ui.notify(position="top", type="negative", duration=8,
                               message=f"未保存（持久化失败，配置未变更）：{detail}")
@@ -961,11 +961,11 @@ def create_choreography_tab(
             choreo_status_label.set_text(text).style("color: var(--color-positive)")
         if not st.get("ready"):
             choreo_status_label.set_text(
-                choreo_status_label.text + " · ⚠ EDTalk 未就绪（规则未校验生效）").style(
+                choreo_status_label.text + " · ⚠ RealFace 未就绪（规则未校验生效）").style(
                 "color: var(--color-warning)")
 
     # ==================================================================
-    # 卡片 3：默认画面（空闲轮播——EDTalk 段调度器承载）
+    # 卡片 3：默认画面（空闲轮播——RealFace 段调度器承载）
     # ==================================================================
     with ui.card().style(card_css):
         ui.label("默认画面（空闲轮播）").style("font-size: var(--font-size-title)")
@@ -981,7 +981,7 @@ def create_choreography_tab(
             options={'rotate': '轮播（顺序）', 'random': '随机', 'single': '单段'},
             value=str(choreo_node.get("default_mode", "rotate")),
             on_change=lambda e: choreo_node.__setitem__("default_mode", e.value),
-            tooltip="序列结束后恢复的默认轮播方式（承载=EDTalk 段调度器）："
+            tooltip="序列结束后恢复的默认轮播方式（承载=RealFace 段调度器）："
                     "轮播=片段池顺序循环 / 随机=片段池随机 / 单段=指定片段循环",
             style="width:60%;")
         # 连续触发周期（2026-11-05 编排优化批次 d14）：所有规则共用的连续触发
@@ -1014,7 +1014,7 @@ def create_choreography_tab(
             """片段池候选=「主线」类型素材（2026-11-05 用户裁决：片段多时全量
             候选易选错类型——默认轮播语义本就是主线段循环，只列 type=main）
             ∪ 已配置段（NiceGUI value 校验保底——历史已选非主线段仍显示，
-            可手动移除）。EDTalk /status 全量段不再并入（沿 _seg_options
+            可手动移除）。RealFace /status 全量段不再并入（沿 _seg_options
             类型过滤同款裁决：该来源无类型信息，并入会把上场/离场段混进
             主线候选）。typed 清单未到时先显已配置段（SWR 到达后刷新补全）。"""
             opts = [str(it.get("segment"))
@@ -1064,7 +1064,7 @@ def create_choreography_tab(
         _def_pool_select.on_value_change(lambda _e: _refresh_def_single_options())
         with ui.row().style("width:100%;align-items:center;gap:10px;margin-top:4px"):
             ui.button("应用（校验+热生效+写回）", on_click=_apply_choreography).props("outline")
-            ui.label("EDTalk 未运行也可保存（就绪后重试应用即生效）").style(
+            ui.label("RealFace 未运行也可保存（就绪后重试应用即生效）").style(
                 "color: var(--text-hint); font-size: var(--font-size-body)")
 
     # ==================================================================
@@ -1129,7 +1129,7 @@ def create_choreography_tab(
                 label="选择规则", value=None,
             ).style("min-width:280px")
             ui.button("模拟触发", on_click=_simulate_trigger).props("outline")
-        ui.label("改链提示：规则引用的段名必须存在于 EDTalk available_segments（素材管理页可添加），"
+        ui.label("改链提示：规则引用的段名必须存在于 RealFace available_segments（素材管理页可添加），"
                  "否则该规则被禁用并计入资产缺口报告（启动日志三段式）").style(
             "color: var(--text-hint); font-size: var(--font-size-body)")
 

@@ -389,7 +389,7 @@ class CoverQueue:
             logger.info(f"[cover] 完成: {song} → {cover}"
                         f"{'（主跑非零 rc，产物有效）' if rc != 0 else ''}")
             # R6 分轨保留（/autoplan 2026-10-23 批次）：人声轨+伴奏轨复制入 covers/
-            # 供 SongMode 双轨播放（人声驱动 EDTalk 对口型+伴奏外放）；缺失静默
+            # 供 SongMode 双轨播放（人声驱动 RealFace 对口型+伴奏外放）；缺失静默
             # （feature_handler._song_covers_hit 自动降级整轨）。
             self._retain_split_tracks(job, cover)
             # C-5 自动插播（/autoplan 2026-10-14 终门 uc1a=立即插播）：回调由
@@ -503,7 +503,7 @@ class CoverQueue:
         """分轨保留 v2（2026-11-03 补刀退役批次重写）：从 song_output 定位本次
         任务的 RVC 人声（参数链产物）与 *_Instrumental.wav（MDX 伴奏），复制为
         covers/<成品base>_vocal.wav / _inst.wav，供 SongMode 双轨播放（人声驱动
-        EDTalk 对口型+伴奏外放）；缺失告警不失败——播放侧自动降级整轨成品。
+        RealFace 对口型+伴奏外放）；缺失告警不失败——播放侧自动降级整轨成品。
 
         v2 变更（修复「分轨定位不全 inst=False」警告）：
         - 派发加 -k（主跑原生清理 main.py:311-318 会删 _Instrumental 等 5 件，

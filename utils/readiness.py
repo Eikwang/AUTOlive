@@ -3,7 +3,7 @@
 启动就绪门控注册表（2026-11-19 启动就绪门控批次）
 
 问题背景：启动快模块（定时任务/闲时任务/动态文案/弹幕监听）在慢模块
-（GPT-SoVITS / 数字人 EDTalk）未就绪时已开始执行，产生的任务无法正确处理，
+（GPT-SoVITS / 数字人 RealFace）未就绪时已开始执行，产生的任务无法正确处理，
 控制台报错。本模块提供轻量就绪注册表：慢模块就绪点 mark_ready()，快模块
 线程入口 wait_ready() 阻塞等待——就绪前不产生任务（门控阻断源头，无需
 额外报错降级处理）。
@@ -14,9 +14,9 @@
   进程内引擎在模型加载完成（ST_READY）处放行（gpt_sovits_inproc._load，
   warmup 完成处幂等二次置位）；backend=api 外部通道在健康检查首次探测成功处
   放行（main.py 探测线程）。
-- "edtalk"：数字人 EDTalk 启用（visual_body=edtalk_realtime 且
-  edtalk_realtime.enable——is_edtalk_active 同源双键判定）。realtime_serve
-  /status 首次探测成功处放行（main.py 探测线程；EDTalk 客户端为 HTTP 通道
+- "realface"：数字人 RealFace 启用（visual_body=realface_realtime 且
+  realface_realtime.enable——is_realface_active 同源双键判定）。realtime_serve
+  /status 首次探测成功处放行（main.py 探测线程；RealFace 客户端为 HTTP 通道
   无长连，"连接成功"=首次探测成功）。
 - RVC 变声不设键：变声为音频播放流后处理（rvc_vc.enabled 控制），无独立
   就绪判定（进程在线≠变声流在跑），且非快模块任务产出的依赖。
@@ -31,7 +31,7 @@ from typing import Dict, Iterable, Optional, Tuple
 
 from utils.my_log import logger
 
-# 超时兜底（秒）：GSV 模型冷加载分钟级 + EDTalk realtime_serve 拉起等待，
+# 超时兜底（秒）：GSV 模型冷加载分钟级 + RealFace realtime_serve 拉起等待，
 # 180s 覆盖正常启动窗口；超过即视为异常，强制放行（一次性告警）。
 STARTUP_READY_TIMEOUT_S = 180
 
@@ -71,7 +71,7 @@ def wait_ready(keys: Iterable[str], timeout_s: Optional[float] = None) -> bool:
     """阻塞等待全部键就绪（AND 语义）——快模块线程入口调用。
 
     快模块线程均为 daemon 工作线程，阻塞等待不卡主线程；mark_ready 在其它
-    线程（GSV 加载/探测、EDTalk 探测）完成置位，无循环等待。
+    线程（GSV 加载/探测、RealFace 探测）完成置位，无循环等待。
 
     日志契约（一次性三条）：等待开始 / 全部就绪放行 / 超时兜底。
 
@@ -130,12 +130,12 @@ def _resolve_config(config=None):
         return None
 
 
-def _edtalk_active(cfg) -> bool:
-    """EDTalk 启用判定（utils/edtalk_realtime/helpers.is_edtalk_active 同源
-    双键：visual_body=edtalk_realtime 且 edtalk_realtime.enable）。"""
-    if _cfg_get(cfg, "visual_body") != "edtalk_realtime":
+def _realface_active(cfg) -> bool:
+    """RealFace 启用判定（utils/realface_realtime/helpers.is_realface_active 同源
+    双键：visual_body=realface_realtime 且 realface_realtime.enable）。"""
+    if _cfg_get(cfg, "visual_body") != "realface_realtime":
         return False
-    return bool(_cfg_get(cfg, "edtalk_realtime", "enable"))
+    return bool(_cfg_get(cfg, "realface_realtime", "enable"))
 
 
 def required_keys(config=None) -> Tuple[str, ...]:
@@ -152,8 +152,8 @@ def required_keys(config=None) -> Tuple[str, ...]:
     # gsv：音频合成 TTS 通道含 gpt_sovits（inproc / 外部 api 均需引擎/服务就绪）
     if str(_cfg_get(cfg, "audio_synthesis_type") or "").strip() == "gpt_sovits":
         keys.append("gsv")
-    # edtalk：数字人 EDTalk 启用（双键同源判定）
-    if _edtalk_active(cfg):
-        keys.append("edtalk")
+    # realface：数字人 RealFace 启用（双键同源判定）
+    if _realface_active(cfg):
+        keys.append("realface")
     # RVC 变声不设键（模块头说明：音频流后处理，无独立就绪判定且非任务产出依赖）
     return tuple(keys)

@@ -16,7 +16,7 @@ import types
 
 from utils.cover_worker import CoverQueue  # noqa: E402
 from utils.gpu_policy import (  # noqa: E402
-    WAIT_EDTALK_BUSY,
+    WAIT_REALFACE_BUSY,
     WAIT_LIVE_RUNNING,
     WAIT_NONE,
     WAIT_VRAM_INSUFFICIENT,
@@ -92,14 +92,14 @@ def test_g3_gate_four_codes_and_binary_compat():
 
     cases = [
         ({"_live_running": lambda: True}, (False, gp.WAIT_LIVE_RUNNING)),
-        ({"_live_running": lambda: False, "_edtalk_busy": lambda: True},
-         (False, gp.WAIT_EDTALK_BUSY)),
-        ({"_live_running": lambda: False, "_edtalk_busy": lambda: False,
+        ({"_live_running": lambda: False, "_realface_busy": lambda: True},
+         (False, gp.WAIT_REALFACE_BUSY)),
+        ({"_live_running": lambda: False, "_realface_busy": lambda: False,
           "_vram_free_gb": lambda: -1.0}, (False, gp.WAIT_VRAM_QUERY_FAILED)),
-        ({"_live_running": lambda: False, "_edtalk_busy": lambda: False,
+        ({"_live_running": lambda: False, "_realface_busy": lambda: False,
           "_vram_free_gb": lambda: 0.5, "_inproc_engine_ready": lambda: False},
          (False, gp.WAIT_VRAM_INSUFFICIENT)),
-        ({"_live_running": lambda: False, "_edtalk_busy": lambda: False,
+        ({"_live_running": lambda: False, "_realface_busy": lambda: False,
           "_vram_free_gb": lambda: 16.0, "_inproc_engine_ready": lambda: False},
          (True, gp.WAIT_NONE)),
     ]

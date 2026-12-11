@@ -70,14 +70,14 @@ flowchart TD
     Queue --> Sort("静态优先级插入〔真实〕<br>queue_manager.py:139 priority_mapping<br>⚠非动态排序（F12 修正）")
 
     %% 动作编排（2026-10-21 批次填实 F13 占位）：分类分发层订阅点→编排器→切段/音轨
-    Sort --> Compile("动作编排〔真实〕<br>utils/orchestration/choreographer.py<br>ActionChoreographer 单工作线程+RLock<br>开关: choreography.enable=false<br>前置: is_edtalk_active（helpers 判定）<br>（2026-10-21 批次填实 F13 占位）")
+    Sort --> Compile("动作编排〔真实〕<br>utils/orchestration/choreographer.py<br>ActionChoreographer 单工作线程+RLock<br>开关: choreography.enable=false<br>前置: is_realface_active（helpers 判定）<br>（2026-10-21 批次填实 F13 占位）")
 
     subgraph CHOREO[编排器子图〔真实〕]
         direction TB
         C1["订阅点×3〔真实〕<br>event_handler.gift_handle 答谢门槛前 on_gift（接管短路 _thanks_generate）<br>comment_handler 格式检查后 on_keyword（独立词表 S-2 规范化）<br>feature_handler.choose_song_handle 命中点 on_song（音频走原路）"]
         C2["状态机〔真实〕<br>DEFAULT(single/rotate/random) ⇄ SEQUENCE(enter→main→exit)<br>条件1 exit完成→/segment/schedule 恢复轮播<br>条件2 同键：main未完忽略不计数/已完重排三步<br>条件3 他键：[旧exit?,新enter,新main,新exit]+旧键计数清零<br>hold=min_sequence_hold_s 防乒乓｜计数档位 emotion_tiers<br>F1 看门狗：audio 步 duration_s 上限超时强制推进+降级计数"]
-        C3["场景指令〔真实〕<br>edtalk_client.switch_segment:215（激活）/ schedule（批次新增）<br>→ EDTalk /segment/switch (immediate|segment_end)"]
-        C4["音轨指令〔真实〕<br>none=不动音频链｜tts=注入引用复用 _thanks_generate（E-2 限流共享）<br>file=type=song 直通（synthesis_manager.py:153 同构）<br>完成回调: playback_manager EDTalk push 路径 (type,content) 关联"]
+        C3["场景指令〔真实〕<br>realface_client.switch_segment:215（激活）/ schedule（批次新增）<br>→ RealFace /segment/switch (immediate|segment_end)"]
+        C4["音轨指令〔真实〕<br>none=不动音频链｜tts=注入引用复用 _thanks_generate（E-2 限流共享）<br>file=type=song 直通（synthesis_manager.py:153 同构）<br>完成回调: playback_manager RealFace push 路径 (type,content) 关联"]
         C1 --> C2
         C2 --> C3
         C2 --> C4
@@ -96,10 +96,10 @@ flowchart TD
     AsstTTS -.->|实现后| GenerateAudio
 
     %% 输出互斥两路（F18 修正：原三路分发不成立）
-    GenerateAudio --> AvatarQ{"EDTalk 激活?〔真实〕<br>判定 helpers.py:22"}
-    AvatarQ -->|是: 推送+字幕<br>本地播放跳过| AvatarAI["数字人推理推送〔真实〕<br>edtalk_client.py:144 push_full<br>16k PCM 单飞行句背压"]
+    GenerateAudio --> AvatarQ{"RealFace 激活?〔真实〕<br>判定 helpers.py:22"}
+    AvatarQ -->|是: 推送+字幕<br>本地播放跳过| AvatarAI["数字人推理推送〔真实〕<br>realface_client.py:144 push_full<br>16k PCM 单飞行句背压"]
     AvatarQ -->|否: 本地播放+字幕| AudioList["待播放音频列表〔真实〕<br>voice_tmp_path_queue<br>单消费循环 playback_manager.py:47"]
-    AvatarAI --> AvatarPlay("数字人独立出画〔真实〕<br>edtalk/realtime_serve → 虚拟摄像头<br>unity_capture.py:50<br>→ OBS 合成出画")
+    AvatarAI --> AvatarPlay("数字人独立出画〔真实〕<br>realface/realtime_serve → 虚拟摄像头<br>unity_capture.py:50<br>→ OBS 合成出画")
     AudioList --> SystemPlay("系统播放〔真实〕<br>builtin_play_center.py:75<br>mp3→wav 转码 :193")
 
     GenerateAudio --> Subtitle("字幕打印〔真实〕<br>captions_manager.py:164 出队时推送<br>keep_time=音频时长估算 :179<br>开关: web_captions_printer.enable=true<br>（captions 文件日志节已随日志功能退役移除，2026-10-22）")
@@ -115,13 +115,13 @@ flowchart TD
 ```
 
 <!-- autoplan-accepted:ceo -->
-- 图结构修正义务（T1，本批）：flowchartTD.md 修正七处结构性错误——①写库顺序（数据统计/写库先于关键词过滤，F9）；②"优先级动态排序"改标注"静态优先级映射"（F12）；③"是否翻译"移到入队之前（Queue 上游，Classify/Capture 路径，F14）；④助播分支改标注"未实现，仅配置残留"（F15）；⑤GenerateAudio 三路改互斥两路（EDTalk 激活：数字人推送+字幕；非激活：本地播放+字幕，F18）；⑥Sync 连线方向修正（字幕=出队时推送+音频时长估算，不驱动播放/数字人，F20）；⑦"Listening关闭→SystemTasks"连线语义标注（任务调度不依赖监听开关，F2）。验证：七处逐一修正 + 全图对照前提表 F1-F26 复核。
-- 图补全义务（T2，本批）：补遗漏环节——RVC 输出去向（虚拟音频设备→直播软件）、EDTalk→虚拟摄像头→OBS 出画链、双进程拓扑子图（frontend Popen 拉起 main + HTTP 互通）、监控自愈子图（webui _monitor_subprocesses/守护重建/异常报警重启）、弹幕前置管道（5 秒聚合/背压/R39 去重）、点歌音频直通路径（type=song 绕过 TTS）、积分回复出边（Points/Calc→播报进入播放链，F5）、语音对话骨架标注、写库先于过滤语义标注、断链图例（真实/断链/骨架/规划四态）、每节点 file:line 锚点注释、关键节点 config 开关默认值标注（integral.enable=false/choose_song.enable=false/key_mapping.enable=false 等当前实测默认）。验证：26 条前提表逐条在图上有对应 + Delight scan ①-⑤ 逐项核对 + 零孤儿边（每条断链/骨架状态的边必须绑定修复任务/裁决退役/显式延期登记三类处置之一）+ 前提表逐条回指代码（每条 F 至少一个非 .backup 的当前工作区 file:line 证据，锚点做存在性抽查 grep 命中即可）。
+- 图结构修正义务（T1，本批）：flowchartTD.md 修正七处结构性错误——①写库顺序（数据统计/写库先于关键词过滤，F9）；②"优先级动态排序"改标注"静态优先级映射"（F12）；③"是否翻译"移到入队之前（Queue 上游，Classify/Capture 路径，F14）；④助播分支改标注"未实现，仅配置残留"（F15）；⑤GenerateAudio 三路改互斥两路（RealFace 激活：数字人推送+字幕；非激活：本地播放+字幕，F18）；⑥Sync 连线方向修正（字幕=出队时推送+音频时长估算，不驱动播放/数字人，F20）；⑦"Listening关闭→SystemTasks"连线语义标注（任务调度不依赖监听开关，F2）。验证：七处逐一修正 + 全图对照前提表 F1-F26 复核。
+- 图补全义务（T2，本批）：补遗漏环节——RVC 输出去向（虚拟音频设备→直播软件）、RealFace→虚拟摄像头→OBS 出画链、双进程拓扑子图（frontend Popen 拉起 main + HTTP 互通）、监控自愈子图（webui _monitor_subprocesses/守护重建/异常报警重启）、弹幕前置管道（5 秒聚合/背压/R39 去重）、点歌音频直通路径（type=song 绕过 TTS）、积分回复出边（Points/Calc→播报进入播放链，F5）、语音对话骨架标注、写库先于过滤语义标注、断链图例（真实/断链/骨架/规划四态）、每节点 file:line 锚点注释、关键节点 config 开关默认值标注（integral.enable=false/choose_song.enable=false/key_mapping.enable=false 等当前实测默认）。验证：26 条前提表逐条在图上有对应 + Delight scan ①-⑤ 逐项核对 + 零孤儿边（每条断链/骨架状态的边必须绑定修复任务/裁决退役/显式延期登记三类处置之一）+ 前提表逐条回指代码（每条 F 至少一个非 .backup 的当前工作区 file:line 证据，锚点做存在性抽查 grep 命中即可）。
 - 文档同步义务（T3，本批，P2）：README/拓扑文档引用新图；只同步有代码证据的前提（发现 3）；Verify: grep 旧图引用无残留。
 - 断链修复义务（T5-T9，批准后独立批次）：批次框定（北极星）：本批修复的是观众可感知的互动闭环（答谢、点歌反馈、动态文案），是留存竞争力的直接构成。实施顺序按业务价值：T6 答谢（观众正反馈闭环）→ T9 动态文案（留存内容供给）→ T7 黑名单（直播安全）→ T8 闲时任务（空场填充）→ T5 按键映射（硬件互动，若无使用证据则退役评估）。按键映射从 my_handle.py.backup:2225/2307-2357 迁移完整实现——第一步差异对照（列出 backup 实现引用的配置项，逐一确认当前 config.json 存在，缺失项迁移时一并适配）+ 实施按符号定位（行号仅参考，发现 5）+ mock 串口测试；裁决规则（复制黑名单治理模式）：默认迁移，若差异对照发现配置面残缺或用户确认无串口硬件则退役并清理配置项，由实施期按规则二选一；答谢生产端恢复（event_handler 恢复 thanks 收集+即时/周期双通道测试）；黑名单接线或退役（裁决规则：默认接线——配置面与功能描述均在（任务书"设置黑名单，丢弃与该用户有关的任何信息"），恢复=接线到 comment_handle 前置；若实施时发现配置面残缺则降级退役并清理 UI，二选一由实施期按此规则执行）；闲时任务接线（空闲触发断言）；动态文案实装（生成+播报断言）。每任务自带回归测试，config 开关逐个灰度启用；每任务 Verify 必须含"对应图节点/边已更新"（改链必改图批次门禁，发现 6）。
 - 聊天链 bug 修复义务（T4，P1）：chat_handler.py:171-175 补 datetime import；conversation_manager.py:64 类型契约修正；game 属性未赋值 AttributeError 消除。验证：config database.comment_enable 开启（开库开关）后聊天回复正常、game 分支不崩。
 - 延期义务（TODOS）：T10 语音对话链接通（L，触发条件锚定：T5-T9 断链批次落地后下一批，不无限期）；写库/过滤顺序语义决策；前提表→运行时冒烟断言（每条 F 前提对应一条运行期可验证检查，把本次审计投入复利化）。
-- NOT in scope：助播功能重新实现；优先级动态排序改造；fastrag 接线；上游组件（DanmakuListener/GPT-SoVITS/RVC/EDTalk）内部审查。
+- NOT in scope：助播功能重新实现；优先级动态排序改造；fastrag 接线；上游组件（DanmakuListener/GPT-SoVITS/RVC/RealFace）内部审查。
 <!-- /autoplan-accepted:ceo -->
 
 <!-- autoplan-accepted:eng -->
@@ -160,19 +160,19 @@ flowchart TD
 | F15 | 助播知识库/助播TTS 分支 | 仅剩类型名 queue_manager.py:160-161、synthesis_manager.py:204-219 + 前端配置；无任何运行链触发器 | 不存在（配置残留） |
 | F16 | 系统知识库 | 本地问答 feature_handler.py:144-305 真实；fastrag 启动物=fastrag-python server.py（2026-10-29 切换）；Fastrag_LLM 通道在用（chat_type=fastrag，/query+/query_stream 回环）；chat_with_file.py:18 死代码 | 部分 |
 | F17 | 随机语速 | my_tts.py:106-109/163-169 speed_factor 合成侧 + playback_manager.py:96-99 pydub 播放侧回退 | verified（双路径） |
-| F18 | GenerateAudio 三路分发 | EDTalk 激活：push_full+字幕，本地播放跳过（playback_manager.py:109-112）；非 EDTalk：本地播放+字幕无 AvatarAI | 三路不成立（互斥两路） |
+| F18 | GenerateAudio 三路分发 | RealFace 激活：push_full+字幕，本地播放跳过（playback_manager.py:109-112）；非 RealFace：本地播放+字幕无 AvatarAI | 三路不成立（互斥两路） |
 | F19 | 字幕打印→对齐同步 | captions_manager.py:164 出队时 push; :179-211 keep_time=音频时长估算; E-2 变速折算; E-4 暂停挂起 | verified（非播放回调） |
 | F20 | Sync→SystemPlay + Sync→AvatarPlay | 字幕不驱动播放/数字人；播放由 playback_manager.py:47-164 单循环驱动 | 连线方向错误 |
-| F21 | 数字人推理→独立播放 | edtalk_client.py:88/144 push_full 单飞行句背压; edtalk/realtime_serve/main.py; unity_capture.py:50-69 虚拟摄像头 | verified（缺虚拟摄像头→OBS 出画出口） |
+| F21 | 数字人推理→独立播放 | realface_client.py:88/144 push_full 单飞行句背压; realface/realtime_serve/main.py; unity_capture.py:50-69 虚拟摄像头 | verified（缺虚拟摄像头→OBS 出画出口） |
 | F22 | 待播放音频列表→系统播放 | builtin_play_center.py:75/282（mp3→wav 转码 :193-198）; playback_manager.py:140-156 | verified |
 | F23 | 聊天→捕获用户信息&语音 | input_handler.py:17-167; audio_processor.py:44-177 有实现；conversation_manager.py:221-240 do_listen_and_comment **空框架**（循环体仅 sleep） | 骨架（语音对话链未接通，ASR 未接入） |
 | F24 | RVC→指定麦克风转换音色 | rvc_realtime_service.py:39/199 sounddevice.Stream 麦克风→RVC→输出设备全双工；rvc_service.py:33-75 子进程托管；HTTP 控制面 :390-448 | verified（缺输出去向标注：虚拟音频设备→直播软件） |
-| F25 | RVC 不影响数字人口型音频 | EDTalk 推送链无 RVC 介入（edtalk_client.py）；旧播放链变声 so_vits_svc synthesis_manager.py:278-301 为独立通道 | verified |
-| F26 | 点歌经数字人口型 | type=song → playback_manager.py:109-112 EDTalk 模式 push_full | verified |
+| F25 | RVC 不影响数字人口型音频 | RealFace 推送链无 RVC 介入（realface_client.py）；旧播放链变声 so_vits_svc synthesis_manager.py:278-301 为独立通道 | verified |
+| F26 | 点歌经数字人口型 | type=song → playback_manager.py:109-112 RealFace 模式 push_full | verified |
 
 ### 0B 现有代码映射（What already exists，证据=A 节全链路核实）
 
-弹幕链：DanmakuListener 进程内托管（main.py:159-163）→ 桥 hook（danmaku_consumer.py:208-259）→ 5 秒聚合/背压/R39 去重（:77-145/:426-455/:1159-1202）→ my_handle.process_data（my_handle.py:367-371）→ timer_handler 遗忘窗口+分派 → comment/event/feature/chat/like/follow 六 handler。播放链：双队列（audio_core.py:54-59）→ synthesis_manager（TTS inproc gpt_sovits_inproc.py, main.py:137-148 / edge-tts）→ queue_manager 优先级 → playback_manager 单消费循环 → builtin_play_center（pygame/pyaudio）或 EDTalk push_full → 虚拟摄像头 → OBS。字幕链：captions_manager（出队 push+时长估算）→ socket.io web 页（web_server.py:92-159；文件日志通道已随日志功能退役移除，2026-10-22）。任务链：task_scheduler.py 定时+文案线程（闲时未接线）。语音链：input_handler/audio_processor 有实现但 conversation_manager 空框架。RVC：独立子进程音频设备回路+训练管线。监控：webui _monitor_subprocesses（frontend/main.py:857-921）+ DanmakuListener 守护重建（danmaku_consumer.py:836-857）+ 异常报警自愈重启（event_handler.py:175-232）。
+弹幕链：DanmakuListener 进程内托管（main.py:159-163）→ 桥 hook（danmaku_consumer.py:208-259）→ 5 秒聚合/背压/R39 去重（:77-145/:426-455/:1159-1202）→ my_handle.process_data（my_handle.py:367-371）→ timer_handler 遗忘窗口+分派 → comment/event/feature/chat/like/follow 六 handler。播放链：双队列（audio_core.py:54-59）→ synthesis_manager（TTS inproc gpt_sovits_inproc.py, main.py:137-148 / edge-tts）→ queue_manager 优先级 → playback_manager 单消费循环 → builtin_play_center（pygame/pyaudio）或 RealFace push_full → 虚拟摄像头 → OBS。字幕链：captions_manager（出队 push+时长估算）→ socket.io web 页（web_server.py:92-159；文件日志通道已随日志功能退役移除，2026-10-22）。任务链：task_scheduler.py 定时+文案线程（闲时未接线）。语音链：input_handler/audio_processor 有实现但 conversation_manager 空框架。RVC：独立子进程音频设备回路+训练管线。监控：webui _monitor_subprocesses（frontend/main.py:857-921）+ DanmakuListener 守护重建（danmaku_consumer.py:836-857）+ 异常报警自愈重启（event_handler.py:175-232）。
 
 ### 0C Dream State Mapping
 
@@ -191,7 +191,7 @@ CURRENT STATE                  THIS PLAN                     12-MONTH IDEAL
 
 ### 0F/0G SELECTIVE EXPANSION 检查与扩展处置（auto-decide，P2 boil lakes）
 
-HOLD 三检查：①复杂度——审查产出=图修正+任务表，不新增运行时组件，无复杂度风险；②最小改动——修正图与断链登记是达成"确保运行流程正确"的最小充分集；③不变量——保持已定架构决策（进程内弹幕托管/写者矩阵/内置播放器/EDTalk 推送契约）。
+HOLD 三检查：①复杂度——审查产出=图修正+任务表，不新增运行时组件，无复杂度风险；②最小改动——修正图与断链登记是达成"确保运行流程正确"的最小充分集；③不变量——保持已定架构决策（进程内弹幕托管/写者矩阵/内置播放器/RealFace 推送契约）。
 
 扩展候选处置：
 - **图结构修正（ACCEPTED，S，<1d）**：F9 写库顺序（Stats 移到 Filter 前）、F14 TranslateQ 位置（移到入队前）、F15 助播分支（改标注"未实现，仅配置残留"）、F18 三路改互斥两路、F20 Sync 连线方向修正、F12 排序改"静态优先级"、F2/F13 标注、F24 RVC 输出去向、F21 补虚拟摄像头→OBS、F23 语音链标注"骨架未接通"。全部 <1d CC。
@@ -218,7 +218,7 @@ HOLD 三检查：①复杂度——审查产出=图修正+任务表，不新增�
 
 ```
                        ┌─────────────── frontend 进程 (NiceGUI :8080) ───────────────┐
-                       │  webui 配置面/监控(_monitor_subprocesses)/数据分析/EDTalk拉起 │
+                       │  webui 配置面/监控(_monitor_subprocesses)/数据分析/RealFace拉起 │
                        └──────┬──────────────────────────────────┬───────────────────┘
                         Popen │ HTTP /sys_cmd /callback /set_config                  │ 拉起
                        ┌──────▼──────────── main 进程 (运行链) ───────────────────────┐
@@ -231,7 +231,7 @@ HOLD 三检查：①复杂度——审查产出=图修正+任务表，不新增�
                                              ├→ [答谢死链] [闲时未接线] [文案只记日志]        │
                                              └→ 双队列(message/voice_tmp) → synthesis(TTS)  │
                                                  → queue(静态优先级) → playback 单循环      │
-                                                     ├→ builtin 播放(或 EDTalk push_full)  │
+                                                     ├→ builtin 播放(或 RealFace push_full)  │
                                                      │    └→ 虚拟摄像头 → OBS 出画          │
                                                      └→ 字幕双通道(文件/web socket.io)      │
  [麦克风] → RVC 实时变声子进程(独立音频回路) → 虚拟音频设备 → 直播软件                      │
@@ -239,7 +239,7 @@ HOLD 三检查：①复杂度——审查产出=图修正+任务表，不新增�
  ─────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-发现：①双进程拓扑与监控自愈链未入图（补充）；②RVC 独立回路与主链零数据流——图上并列分支正确，需标注输出去向；③EDTalk 模式播放互斥（本地播放跳过）是图三路错误的根源。无新增耦合风险。
+发现：①双进程拓扑与监控自愈链未入图（补充）；②RVC 独立回路与主链零数据流——图上并列分支正确，需标注输出去向；③RealFace 模式播放互斥（本地播放跳过）是图三路错误的根源。无新增耦合风险。
 
 **Section 2 Error & Rescue Map**：
 
@@ -287,7 +287,7 @@ GAP 处置：三处聊天链 bug 入任务表（修复 <1d，P2 boil lakes 自�
 | game 分支 | AttributeError | N | N | 崩溃分支 | N |
 | 弹幕主链 | 各类异常 | Y（聚合/背压/守护） | 部分 | 状态条 | Y |
 | TTS/播放链 | 合成失败/设备异常 | Y（2026-10-26 起：alarm_notifier webhook，旧报警+重启退役） | 部分 | 群机器人报警 | Y |
-| EDTalk 链 | 推送失败 | Y（背压+跳过本地播放防双声） | 实测通过 | 口型停止 | Y |
+| RealFace 链 | 推送失败 | Y（背压+跳过本地播放防双声） | 实测通过 | 口型停止 | Y |
 | 积分链 | DB 异常 | Y（退避重试） | 门禁A后 | 延迟计入 | Y |
 
 CRITICAL GAP = 6 条断链 + 2 聊天链 bug——全部转入 Implementation Tasks（修链任务自带测试后 GAP 消除；不修复则图上必须标注断链，消除"图说谎"）。
@@ -348,7 +348,7 @@ Synthesized from this review's findings. Each task derives from a specific findi
 - 优先级"动态排序"改造（静态映射为既定设计，图改标注即可）
 - 助播功能重新实现（断链处置=图上标注"未实现"，是否重建属产品决策）
 - fastrag 知识库接线（utils 零调用是既有状态，属 LLM 配置面范畴）
-- 上游组件（DanmakuListener/GPT-SoVITS/RVC/EDTalk）内部流程审查（各自独立开发纪律）
+- 上游组件（DanmakuListener/GPT-SoVITS/RVC/RealFace）内部流程审查（各自独立开发纪律）
 
 ### Deferred to TODOS.md
 - T10 语音对话链接通（L；触发条件锚定：T5-T9 断链批次落地后下一批，不无限期）
@@ -461,7 +461,7 @@ critical gaps=0（全部 Y 或有开工前置门禁）。
 REALITY: premise-table pass ENG 前提=native voice 锚点实证全命中（F9 写库先于过滤 chat_handler.py:170-175/186-203、T4 datetime 缺失、T5 backup:2225/2307-2362、T6 event_handler 零 thanks 引用+timer_handler.py:102-202 消费端在位、T7 blacklist_handle 无调用点+config.json:151 配置节在、三开关默认值 config.json:572/342/675 与计划一致）——独立核查 30 次工具调用 non 依赖计划自述 native voice 报告
 REALITY: already-done pass origin/main 2026-10 以来无本批任务的先行实施（门禁 A 74b932d1 是测试基线非断链修复；TODOS A 组 2026-10-20 实测错误为新报告非重复任务） TODOS.md:3
 REALITY: surface-check pass 关键 config 开关/文件实测：database.comment_enable=true（config.json:531，ENG E-3 实测）、match_fail_copy（config.json:362）、integral:20/key_mapping:20 优先级（config.json:143-144）、*_single_sentence_trigger_once 去重键在位、luoxi_project 节已消失（实测无此节） config.json:531
-REALITY: binding-decisions pass 写者矩阵/进程内托管/内置播放器/EDTalk 推送契约在位且被尊重；T5-T9 断链处置全部在其框架内（无架构推翻） docs/flowchartTD.md:336
+REALITY: binding-decisions pass 写者矩阵/进程内托管/内置播放器/RealFace 推送契约在位且被尊重；T5-T9 断链处置全部在其框架内（无架构推翻） docs/flowchartTD.md:336
 REALITY: numbers pass 计数实测：ENG 发现 19（native 报告 A3+E3+T3+S3+H3 逐节计数）、开工前置 3（S-1/T-c/E-3+H-1 native 结论原文）、本批文件 4-5（T1-T3 文档+T4 两文件）、测试 GAP 15（测试图逐行计数） docs/flowchartTD.md:398
 REALITY: deferred-asks pass 延期项 5 项已入 TODOS.md 2026-10-20 节（T10/写库语义/断言化/backup 清理/图纪律）+交叉注记 1 项，各带触发条件 TODOS.md:3
 REALITY: pr-count pass ship-policy.json pr_count=1 单波 .gstack/ship-policy.json:2
@@ -498,17 +498,17 @@ REALITY: pr-count pass ship-policy.json pr_count=1 单波 .gstack/ship-policy.js
 REALITY: premise-table pass 26 条前提表 file:line 证据 unverified=0（F1-F26 见 0A 节，全部当前工作区锚点，含 6 断链/2 图结构错/1 顺序错结论） docs/flowchartTD.md:119
 REALITY: already-done pass origin/main 2026-10 以来 flowchartTD.md 与流程审查无提交、无重复工作（git log --since=2026-10-01 -- docs/flowchartTD.md 空；三切片提交为功能实施非流程审查） docs/flowchartTD.md:1
 REALITY: surface-check pass 流程图无 CLI/HTTP route 声明；关键 config 开关存在性经代码核实（integral.enable config.json:571、choose_song/key_mapping/database.comment_enable 均在 config 实际存在） config.json:571
-REALITY: binding-decisions pass 7 条既往 autoplan 决策读取并尊重（弹幕进程内托管/写者矩阵/内置播放器/EDTalk 推送契约——本审查未推翻任何既定架构决策，断链处置均在其框架内） docs/flowchartTD.md:336
+REALITY: binding-decisions pass 7 条既往 autoplan 决策读取并尊重（弹幕进程内托管/写者矩阵/内置播放器/RealFace 推送契约——本审查未推翻任何既定架构决策，断链处置均在其框架内） docs/flowchartTD.md:336
 REALITY: numbers pass 引用数字逐条计数：26=前提表条数（0A 表实测行数）、7=断链数（F2/F6/F8/F10/F13/F23+文案，与 Failure Modes 6 CRITICAL GAP 对应）、10=native 发现数（native voice 报告实测）、3=spec 轮次、7=spec 问题数（4+3） docs/flowchartTD.md:119
 REALITY: deferred-asks pass 无关联 issue；延期项三项（T10 触发锚定/写库语义决策/前提表断言化）已列 Deferred 节并带触发条件 docs/flowchartTD.md:331
 REALITY: pr-count pass ship-policy.json pr_count=1 单波合入 .gstack/ship-policy.json:2
 
 <!-- autoplan-accepted:ceo -->
-- 图结构修正义务（T1，本批）：flowchartTD.md 修正七处结构性错误——①写库顺序（数据统计/写库先于关键词过滤，F9）；②"优先级动态排序"改标注"静态优先级映射"（F12）；③"是否翻译"移到入队之前（Queue 上游，Classify/Capture 路径，F14）；④助播分支改标注"未实现，仅配置残留"（F15）；⑤GenerateAudio 三路改互斥两路（EDTalk 激活：数字人推送+字幕；非激活：本地播放+字幕，F18）；⑥Sync 连线方向修正（字幕=出队时推送+音频时长估算，不驱动播放/数字人，F20）；⑦"Listening关闭→SystemTasks"连线语义标注（任务调度不依赖监听开关，F2）。验证：七处逐一修正 + 全图对照前提表 F1-F26 复核。
-- 图补全义务（T2，本批）：补遗漏环节——RVC 输出去向（虚拟音频设备→直播软件）、EDTalk→虚拟摄像头→OBS 出画链、双进程拓扑子图（frontend Popen 拉起 main + HTTP 互通）、监控自愈子图（webui _monitor_subprocesses/守护重建/异常报警重启）、弹幕前置管道（5 秒聚合/背压/R39 去重）、点歌音频直通路径（type=song 绕过 TTS）、积分回复出边（Points/Calc→播报进入播放链，F5）、语音对话骨架标注、写库先于过滤语义标注、断链图例（真实/断链/骨架/规划四态）、每节点 file:line 锚点注释、关键节点 config 开关默认值标注（integral.enable=false/choose_song.enable=false/key_mapping.enable=false 等当前实测默认）。验证：26 条前提表逐条在图上有对应 + Delight scan ①-⑤ 逐项核对 + 零孤儿边（每条断链/骨架状态的边必须绑定修复任务/裁决退役/显式延期登记三类处置之一）+ 前提表逐条回指代码（每条 F 至少一个非 .backup 的当前工作区 file:line 证据，锚点做存在性抽查 grep 命中即可）。
+- 图结构修正义务（T1，本批）：flowchartTD.md 修正七处结构性错误——①写库顺序（数据统计/写库先于关键词过滤，F9）；②"优先级动态排序"改标注"静态优先级映射"（F12）；③"是否翻译"移到入队之前（Queue 上游，Classify/Capture 路径，F14）；④助播分支改标注"未实现，仅配置残留"（F15）；⑤GenerateAudio 三路改互斥两路（RealFace 激活：数字人推送+字幕；非激活：本地播放+字幕，F18）；⑥Sync 连线方向修正（字幕=出队时推送+音频时长估算，不驱动播放/数字人，F20）；⑦"Listening关闭→SystemTasks"连线语义标注（任务调度不依赖监听开关，F2）。验证：七处逐一修正 + 全图对照前提表 F1-F26 复核。
+- 图补全义务（T2，本批）：补遗漏环节——RVC 输出去向（虚拟音频设备→直播软件）、RealFace→虚拟摄像头→OBS 出画链、双进程拓扑子图（frontend Popen 拉起 main + HTTP 互通）、监控自愈子图（webui _monitor_subprocesses/守护重建/异常报警重启）、弹幕前置管道（5 秒聚合/背压/R39 去重）、点歌音频直通路径（type=song 绕过 TTS）、积分回复出边（Points/Calc→播报进入播放链，F5）、语音对话骨架标注、写库先于过滤语义标注、断链图例（真实/断链/骨架/规划四态）、每节点 file:line 锚点注释、关键节点 config 开关默认值标注（integral.enable=false/choose_song.enable=false/key_mapping.enable=false 等当前实测默认）。验证：26 条前提表逐条在图上有对应 + Delight scan ①-⑤ 逐项核对 + 零孤儿边（每条断链/骨架状态的边必须绑定修复任务/裁决退役/显式延期登记三类处置之一）+ 前提表逐条回指代码（每条 F 至少一个非 .backup 的当前工作区 file:line 证据，锚点做存在性抽查 grep 命中即可）。
 - 文档同步义务（T3，本批，P2）：README/拓扑文档引用新图；只同步有代码证据的前提（发现 3）；Verify: grep 旧图引用无残留。
 - 断链修复义务（T5-T9，批准后独立批次）：批次框定（北极星）：本批修复的是观众可感知的互动闭环（答谢、点歌反馈、动态文案），是留存竞争力的直接构成。实施顺序按业务价值：T6 答谢（观众正反馈闭环）→ T9 动态文案（留存内容供给）→ T7 黑名单（直播安全）→ T8 闲时任务（空场填充）→ T5 按键映射（硬件互动，若无使用证据则退役评估）。按键映射从 my_handle.py.backup:2225/2307-2357 迁移完整实现——第一步差异对照（列出 backup 实现引用的配置项，逐一确认当前 config.json 存在，缺失项迁移时一并适配）+ 实施按符号定位（行号仅参考，发现 5）+ mock 串口测试；裁决规则（复制黑名单治理模式）：默认迁移，若差异对照发现配置面残缺或用户确认无串口硬件则退役并清理配置项，由实施期按规则二选一；答谢生产端恢复（event_handler 恢复 thanks 收集+即时/周期双通道测试）；黑名单接线或退役（裁决规则：默认接线——配置面与功能描述均在（任务书"设置黑名单，丢弃与该用户有关的任何信息"），恢复=接线到 comment_handle 前置；若实施时发现配置面残缺则降级退役并清理 UI，二选一由实施期按此规则执行）；闲时任务接线（空闲触发断言）；动态文案实装（生成+播报断言）。每任务自带回归测试，config 开关逐个灰度启用；每任务 Verify 必须含"对应图节点/边已更新"（改链必改图批次门禁，发现 6）。
 - 聊天链 bug 修复义务（T4，P1）：chat_handler.py:171-175 补 datetime import；conversation_manager.py:64 类型契约修正；game 属性未赋值 AttributeError 消除。验证：config database.comment_enable 开启（开库开关）后聊天回复正常、game 分支不崩。
 - 延期义务（TODOS）：T10 语音对话链接通（L，触发条件锚定：T5-T9 断链批次落地后下一批，不无限期）；写库/过滤顺序语义决策；前提表→运行时冒烟断言（每条 F 前提对应一条运行期可验证检查，把本次审计投入复利化）。
-- NOT in scope：助播功能重新实现；优先级动态排序改造；fastrag 接线；上游组件（DanmakuListener/GPT-SoVITS/RVC/EDTalk）内部审查。
+- NOT in scope：助播功能重新实现；优先级动态排序改造；fastrag 接线；上游组件（DanmakuListener/GPT-SoVITS/RVC/RealFace）内部审查。
 <!-- /autoplan-accepted:ceo -->

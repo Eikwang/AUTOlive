@@ -108,7 +108,7 @@ class TestFastragSystemRole:
         2026-11-20 上游同步重构后形态：双端点均贯穿 system_role + history
         （多轮追问消解），query_stream 额外经 refs_out 在终帧携带 references。
         """
-        srv = _src("edtalk/fastrag/fastrag-python/server.py")
+        srv = _src("realface/fastrag/fastrag-python/server.py")
         assert srv.count("system_role: Optional[str] = None") == 2
         assert srv.count("system_role=request.system_role") == 2  # /query + /query_stream
         assert srv.count("history=_dump_history(request.history)") == 2
@@ -122,7 +122,7 @@ class TestFastragSystemRole:
         (question, history, system_role)；五处 system_role 形参贯穿
         （query/_query_impl/generate_answer/_build_prompt_text/query_stream）。
         """
-        nat = _src("edtalk/fastrag/fastrag-python/fastrag_native.py")
+        nat = _src("realface/fastrag/fastrag-python/fastrag_native.py")
         assert nat.count("system_role: str = None") == 6  # 五处贯穿 + _gen_kwargs_for 改写判定
         assert nat.count("history: Optional[List[Dict]] = None") == 6
         assert "_query_impl, question, history, system_role" in nat
@@ -138,7 +138,7 @@ class TestFastragSystemRole:
         """2026-11-21 用户裁决：「答案最大字符数」仅作用于提示词规则
         {max_answer_length}（软限制，允许超出）——移除 _smart_truncate 回复
         硬截与流式 max_len×1.5 折算（kb/chat 生成上限=路由模式 token 参数）。"""
-        nat = _src("edtalk/fastrag/fastrag-python/fastrag_native.py")
+        nat = _src("realface/fastrag/fastrag-python/fastrag_native.py")
         assert "_smart_truncate" not in nat
         assert "answer = self._smart_truncate" not in nat
         assert nat.count("int(max_len * 1.5)") == 1  # 仅改写分支保留（按原文长度放宽）
@@ -148,7 +148,7 @@ class TestFastragSystemRole:
         """改写模式（system_role 非空）= 纯文本变换：不注入时间上下文、跳过
         知识库检索——2026-11-21 实证批次：带货文案以「今天的商品」开头误触
         _TIME_HINT_RE + KB 检索命中，改写答案退化成「今天是…/明天是…」播报。"""
-        nat = _src("edtalk/fastrag/fastrag-python/fastrag_native.py")
+        nat = _src("realface/fastrag/fastrag-python/fastrag_native.py")
         # _build_messages：改写模式不注入时间上下文；改写指令注入「回答规则」区
         assert 'now_text = "" if is_rewrite else self._time_text(question)' in nat
         assert 'time_block = f"时间信息：{now_text}\\n" if now_text else ""' in nat

@@ -22,7 +22,7 @@ import pytest
 from utils.handlers.chat_handler import ChatHandler
 
 _REPO = Path(__file__).resolve().parent.parent
-FASTRAG_PY_DIR = _REPO / "edtalk" / "fastrag" / "fastrag-python"
+FASTRAG_PY_DIR = _REPO / "realface" / "fastrag" / "fastrag-python"
 CONFIG_PATH = FASTRAG_PY_DIR / "config.py"
 NATIVE_PATH = FASTRAG_PY_DIR / "fastrag_native.py"
 SERVER_PATH = FASTRAG_PY_DIR / "server.py"

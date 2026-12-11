@@ -292,7 +292,7 @@ def test_scenario2_song_freezes_trends_until_garbage_time():
         e0, _, _ = pb._pop_next_entry_locked()
     assert e0.get("type") == "song", f"seq0 应先出队，实际={e0.get('type')}"
     pb.reply_gate_track_popped(e0)
-    # push 受理建锚（真实接线点 _consume_edtalk_entry 的等价动作）；
+    # push 受理建锚（真实接线点 _consume_realface_entry 的等价动作）；
     # last_end=受理+preroll+段时长≈当前（seq0 已受理播完语义），seq1 因
     # 而满足 ②a 到期扫描（due=max(t0+start_s, last_end) ≤ now）
     pb._song_anchor = {"t0": time.monotonic(), "last_end": time.monotonic()}

@@ -12,7 +12,7 @@
 
 其余核对通过（无行为改动）：三模式消费链（rotate/random→forward、single→pingpong）、
 口型推理预处理分叉（lip_flag→crop_head_video 完整链 / 桩四件套画外音）、
-sidecar lip_flag→编排联动→EDTalk /lip/params 消费链、素材删除引用保护。
+sidecar lip_flag→编排联动→RealFace /lip/params 消费链、素材删除引用保护。
 """
 import json
 
@@ -108,9 +108,9 @@ class TestRestoreLipReset:
         client.set_lip_params.assert_not_called()
 
     def test_restore_resets_aux_flags_to_config_initial(self):
-        """repair/gaze 复位=webui 配置初值（edtalk_realtime.face_repair/gaze_correction）。"""
+        """repair/gaze 复位=webui 配置初值（realface_realtime.face_repair/gaze_correction）。"""
         ch, client = _facade()
-        ch._config = DottedConfig({"edtalk_realtime": {"face_repair": "adaptive",
+        ch._config = DottedConfig({"realface_realtime": {"face_repair": "adaptive",
                                                        "gaze_correction": "on"}})
         ch._lip_mode_cache = "off"
         ch._repair_mode_cache = "off"
