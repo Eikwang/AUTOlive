@@ -50,8 +50,9 @@ def notify_train_result(success: bool, message: str, *, stop_requested: bool = F
         alarm_notifier.alarm_error(
             alarm_notifier.MODULE_TRAIN_STREAMER,
             message or "训练完成但自动部署失败",
-            fix_hint="手动兜底：将 ckpt_models/<角色>/checkpoint/ 最新 .pt 的 gen 键"
-                     "导出为角色包 checkpoint/new.pt（训练产物已保留，详见训练页日志部署段）")
+            fix_hint="手动兜底：将 ckpt_models/<角色>/checkpoint/ 最新 .pt 全量部署为"
+                     "角色包 checkpoint/new.pt（训练页重新部署或重跑阶段 4；全量件含 gen 键"
+                     "直接可用，详见训练页日志部署段）")
     elif success:
         alarm_notifier.alarm_notice(
             alarm_notifier.MODULE_TRAIN_STREAMER, message or "训练完成")
@@ -821,8 +822,8 @@ class TrainPipeline:
                     self._log(
                         f"[部署][失败] problem=checkpoint 自动部署失败；cause={de}；"
                         f"fix=检查上方日志；手动兜底：将 ckpt_models/{self.role_name}/checkpoint/"
-                        f"{self.iter_count:06d}.pt 的 gen 键导出为角色包 checkpoint/new.pt"
-                        f"（训练产物已保留，不丢失）", 4)
+                        f"最新 .pt 全量部署为角色包 checkpoint/new.pt"
+                        f"（全量件含 gen 键直接可用，不丢失）", 4)
                     deploy_msg = f"自动部署失败：{de}"
             else:
                 self._log("[部署] 所选阶段无训练产物（仅评估），跳过自动部署")
@@ -1088,6 +1089,31 @@ class TrainPipeline:
             msg += f"（已有：{', '.join(skipped)}）"
         return msg
 
+    # 部署互斥（Eng F6：防 deploy-vs-deploy 并发；回填链目标=权威库且临时名唯一，
+    # 与本链按构造隔离，不在此锁内）
+    _deploy_lock = threading.Lock()
+
+    @staticmethod
+    def _validate_full_ckpt_gen_key(cand_path: str):
+        """gen 键 fail-closed 校验（T8/R3 F-7/Eng F12）。
+
+        默认 weights_only=True 严格读键集（全量训练 ckpt=张量+原生容器应过严格
+        模式）；严格失败且源件在自产白名单（ckpt_models 权威库）内 → 整载
+        weights_only=False 回退（预期路径而非异常——训练态含非常规容器时严格
+        模式拒载，与运行时加载端 models.py 同信任级）；白名单外 → 拒绝。
+        """
+        import torch
+
+        try:
+            return torch.load(cand_path, map_location="cpu", weights_only=True, mmap=True)
+        except Exception:
+            pass
+        norm_parts = os.path.normpath(cand_path).casefold().split(os.sep)
+        if "ckpt_models" in norm_parts:
+            return torch.load(cand_path, map_location="cpu", weights_only=False)
+        raise ValueError(
+            f"Checkpoint 含非常规对象且不在自产白名单（ckpt_models）内，拒绝部署：{cand_path}")
+
     @staticmethod
     def apply_to_digital_human(role_name: str, character_dir: str = "",
                                iter_count: int = 30000,
@@ -1100,9 +1126,11 @@ class TrainPipeline:
         画面设置按角色切换。character_dir 参数保留兼容旧调用但不再消费
         （部署目标由 role_name 决定）。
 
-        映射（2026-09-24 迷你冒烟 strict 加载验证通过；2026-10-16 补数据联接）：
-        - ckpt_models/<角色>/checkpoint/<iter:06d>.pt 的 ['gen'] state_dict
-          → tuber/<角色>/checkpoint/new.pt（realtime_serve Generator 权重）
+        映射（2026-09-24 迷你冒烟 strict 加载验证通过；2026-10-16 补数据联接；
+        2026-12-11 终门 uc2a 改全量直部署）：
+        - ckpt_models/<角色>/checkpoint/<最新>.pt **全量 ckpt 原子部署**
+          → tuber/<角色>/checkpoint/new.pt（加载端读 ['gen'] 键，全量件直接兼容；
+          移除 gen-only 提取环节——用户实测全量件推理质量更优，机制归档 T11）
         - 口型微调产物 audio2lip ckpt → tuber/<角色>/checkpoint/audio2lip.pt
           + ckpt_models/<角色>/audio2lip.pt（统一落位权威副本）
         - 推理数据子目录 orifra/count/metadata/facemark(+gaze_data)
@@ -1126,16 +1154,46 @@ class TrainPipeline:
         ckpt_dir = os.path.join(char_root, "checkpoint")
         os.makedirs(ckpt_dir, exist_ok=True)
 
-        # 1) Generator 权重：gen 键 → new.pt（仅自产 ckpt 校验，native S2）
+        # 1) 全量 ckpt 原子部署（2026-12-11 终门 uc2a：移除 gen-only 提取；
+        #    仅自产 ckpt 校验，native S2）
         cand_path = (os.path.join(edtalk_dir, ckpt_rel) if ckpt_rel else
                      os.path.join(edtalk_dir, "ckpt_models", role_name, "checkpoint", f"{iter_count:06d}.pt"))
         if not os.path.exists(cand_path):
             raise FileNotFoundError(f"训练产物不存在：{cand_path}")
-        cand = torch.load(cand_path, map_location="cpu", weights_only=False)
-        if "gen" not in cand:
+        cand = TrainPipeline._validate_full_ckpt_gen_key(cand_path)
+        if not isinstance(cand, dict) or "gen" not in cand:
             raise ValueError(f"产物缺少 gen 键（非本编排器自产 ckpt？）：{cand_path}")
+
+        # 空间预检（Eng F6：全量件 ≈3x gen-only，空间不足给明确报错）
+        src_size = os.path.getsize(cand_path)
+        _free = shutil.disk_usage(ckpt_dir).free
+        if _free < int(src_size * 1.2):
+            raise OSError(
+                f"磁盘空间不足：部署全量 ckpt 需 ≥{src_size * 1.2 / 1048576:.0f}MB 可用，"
+                f"仅剩 {_free / 1048576:.0f}MB（目标 {ckpt_dir}）")
+
+        # 原子部署（R1 C2/Eng F6）：唯一临时名 → copy → os.replace 换入；
+        # try/finally 清理临时件；PermissionError=报错即失败（旧件完好，不自动重试——
+        # 服务持锁下自动重试注定再败），由操作员停服后重跑（R3 F-5）
+        if not TrainPipeline._deploy_lock.acquire(blocking=False):
+            raise RuntimeError("已有部署在进行中（部署互斥），请等待其完成后重试")
         new_pt_path = os.path.join(ckpt_dir, "new.pt")
-        torch.save({"gen": cand["gen"]}, new_pt_path)
+        tmp_path = os.path.join(ckpt_dir, f".new.pt.tmp-{os.getpid()}-{int(time.time() * 1000)}")
+        try:
+            shutil.copy2(cand_path, tmp_path)
+            try:
+                os.replace(tmp_path, new_pt_path)
+            except PermissionError as e:
+                raise PermissionError(
+                    f"部署换入失败（数字人服务运行中持有 new.pt 句柄，旧部署件完好无损）：{e}；"
+                    f"请停止数字人服务后重新部署") from e
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            TrainPipeline._deploy_lock.release()
 
         # 2) 口型权重：统一落位优先（2026-11-09 用户设计：ckpt_models/{role}/
         #    audio2lip.pt=权威副本——中间文件清理会删 logs/Audio2Lip 时间戳目录，
@@ -1164,6 +1222,6 @@ class TrainPipeline:
         data_msg = TrainPipeline._ensure_serve_data(char_root, role_name)
 
         return (
-            f"已部署到角色库 tuber/{role_name}（gen → {new_pt_path}；{a2l_msg}；{data_msg}）。"
+            f"已部署到角色库 tuber/{role_name}（全量 ckpt 原子部署 → {new_pt_path}；{a2l_msg}；{data_msg}）。"
             f"在『画面设置-数字人角色』选择 {role_name} 并重启服务后生效"
         )

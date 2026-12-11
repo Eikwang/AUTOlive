@@ -210,7 +210,7 @@ from utils.digital_human_models import (  # noqa: E402
     find_workspace_junctions,
     backfill_authority_from_package,
     audit_role_sources,
-    GEN_ONLY_BACKFILL_NAME,
+    FULL_CKPT_BACKFILL_NAME,
 )
 from utils.train_streamer.pipeline import TrainPipeline  # noqa: E402  (E1 preflight 用例)
 
@@ -415,7 +415,7 @@ def test_backfill_idempotent_and_converges_dual(tmp_path):
     ed, tb, config = _mk_pkg_only(tmp_path)
     r1 = backfill_authority_from_package("WY", tuber_root_arg=str(tb), edtalk_dir=str(ed))
     assert r1["ok"] and len(r1["copied"]) == 2, r1
-    assert (ed / "ckpt_models" / "WY" / "checkpoint" / GEN_ONLY_BACKFILL_NAME).exists()
+    assert (ed / "ckpt_models" / "WY" / "checkpoint" / FULL_CKPT_BACKFILL_NAME).exists()
     assert (ed / "ckpt_models" / "WY" / "audio2lip.pt").exists()
     r2 = backfill_authority_from_package("WY", tuber_root_arg=str(tb), edtalk_dir=str(ed))
     assert r2["ok"] and r2["copied"] == [] and len(r2["skipped"]) == 2, "幂等：第二遍全跳过"
@@ -431,7 +431,7 @@ def test_backfill_rejects_multi_pt_invariant(tmp_path):
     (ck / "035000.pt").write_bytes(b"fullstate")
     r = backfill_authority_from_package("WY", tuber_root_arg=str(tb), edtalk_dir=str(ed))
     assert r["ok"] is False and "单 .pt 不变式" in r["error"]
-    assert (ck / "035000.pt").exists() and not (ck / GEN_ONLY_BACKFILL_NAME).exists()
+    assert (ck / "035000.pt").exists() and not (ck / FULL_CKPT_BACKFILL_NAME).exists()
 
 
 def test_backfill_rejects_escape_role():
@@ -469,7 +469,7 @@ def test_preflight_stage1_blocks_workspace_junction(tmp_path, monkeypatch):
 
 
 def test_recover_script_dry_run_and_execute(tmp_path, monkeypatch):
-    """R2 脚本：--dry-run 不落盘；--execute 走顺序门+gen-only 回填+反向 junction+幂等。"""
+    """R2 脚本：--dry-run 不落盘；--execute 走顺序门+包权重回填+反向 junction+幂等。"""
     ed, tb, config = _mk_pkg_only(tmp_path)
     (tmp_path / "data" / "edtalk_train").mkdir(parents=True)
     for sub in ("orifra", "count", "metadata", "facemark", "gaze_data"):
@@ -492,7 +492,7 @@ def test_recover_script_dry_run_and_execute(tmp_path, monkeypatch):
 
     r = _run("--execute")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert (ed / "ckpt_models" / "WY" / "checkpoint" / GEN_ONLY_BACKFILL_NAME).exists()
+    assert (ed / "ckpt_models" / "WY" / "checkpoint" / FULL_CKPT_BACKFILL_NAME).exists()
     ws_count = tmp_path / "data" / "edtalk_train" / "WY" / "count"
     assert os.path.isjunction(str(ws_count)), "反向 junction 已建"
     assert (tb / "wy" / "count").exists(), "包侧目标完好"

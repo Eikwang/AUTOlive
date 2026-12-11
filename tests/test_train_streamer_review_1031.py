@@ -339,3 +339,149 @@ def test_guard_ui_copy_retired_role_selection_removed():
     assert "选择该角色" not in src
     # F4：完成通知按部署结果分级
     assert "_deploy_ran" in src and "_deploy_ok" in src
+
+
+# ---------- T8/T10（2026-12-11 uc2a）：全量 ckpt 原子直部署 ----------
+
+class _Exotic:  # weights_only=True 拒载的非常规对象（Eng F12）——模块级可 pickle
+    pass
+
+
+def _deploy_sandbox(tmp_path, monkeypatch):
+    """部署链沙箱：edtalk_dir+tuber_root 双隔离；_ensure_serve_data 另测（F3）。"""
+    import utils.digital_human_models as dhm
+    ed = _isolate_edtalk(tmp_path, monkeypatch)
+    monkeypatch.setattr(dhm, "tuber_root", lambda *a, **k: str(tmp_path / "tuber"))
+    monkeypatch.setattr(TrainPipeline, "_ensure_serve_data",
+                        lambda char_root, role: "junction ok (stub)")
+    return ed
+
+
+def _write_full_ckpt(path, with_gen=True, exotic=False):
+    """合成全量结构件：gen+disc+optimizer 多键（uc2a 语义）。"""
+    import torch
+
+    state = {"iter": 35000, "disc": {"d": [1, 2, 3]}}
+    if with_gen:
+        state["gen"] = {"w": torch.randn(4, 4), "b": torch.randn(4)}
+    if exotic:
+        state["weird"] = _Exotic()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    torch.save(state, path)
+    return state
+
+
+def test_full_ckpt_atomic_deploy_byte_equivalent(tmp_path, monkeypatch):
+    """uc2a 主断言：new.pt=源 ckpt 字节等价+多键全保留+临时件零残留。
+
+    注意：字节等价=uc2a（字节全量复制）裁决分支断言；uc2 翻转时本断言
+    随 T10 重写为「模型权重键全保留+无 optimizer」口径（不变断言集=gen 在且多键）。
+    """
+    import torch
+
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    src = _write_full_ckpt(str(ck / "035000.pt"))
+    src_bytes = (ck / "035000.pt").read_bytes()
+
+    msg = TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+    new_pt = tmp_path / "tuber" / "wy" / "checkpoint" / "new.pt"
+    assert new_pt.exists(), msg
+    # uc2a：字节等价
+    assert new_pt.read_bytes() == src_bytes
+    # 加载端契约镜像（models.py:120-124 同表达式）：['gen'] 可读且键=源 gen 键
+    d = torch.load(str(new_pt), map_location=lambda s, l: s, weights_only=False)
+    assert "gen" in d and len(d) > 1  # 多键全保留（非单键提取件）
+    assert set(d["gen"].keys()) == set(src["gen"].keys())
+    # 临时件零残留（Eng F6）
+    leftovers = [p for p in os.listdir(new_pt.parent) if p.startswith(".new.pt.tmp")]
+    assert leftovers == []
+    # 返回文案=全量语义
+    assert "全量 ckpt" in msg
+
+
+def test_deploy_missing_gen_key_rejected(tmp_path, monkeypatch):
+    """gen 键缺失 → fail-closed 拒绝（验收断言：gen 缺失件部署必拒）。"""
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    _write_full_ckpt(str(ck / "035000.pt"), with_gen=False)
+    with pytest.raises(ValueError, match="gen 键"):
+        TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+
+
+def test_deploy_exotic_outside_whitelist_rejected(tmp_path, monkeypatch):
+    """Eng F12：严格模式拒载且源在白名单（ckpt_models）外 → 拒绝。"""
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    _write_full_ckpt(str(ed / "external" / "x.pt"), exotic=True)
+    with pytest.raises(ValueError, match="非常规对象"):
+        TrainPipeline.apply_to_digital_human("wy", ckpt_rel="external/x.pt")
+
+
+def test_deploy_exotic_inside_whitelist_fallback_succeeds(tmp_path, monkeypatch):
+    """Eng F12 回退为预期路径：白名单内（ckpt_models）整载 weights_only=False 成功。"""
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    _write_full_ckpt(str(ck / "035000.pt"), exotic=True)
+    msg = TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+    assert (tmp_path / "tuber" / "wy" / "checkpoint" / "new.pt").exists()
+
+
+def test_deploy_permission_error_keeps_old_artifact(tmp_path, monkeypatch):
+    """R3 F-5/Eng F6：os.replace 服务持句柄 → 报错即失败，旧件完好+临时件清理。"""
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    _write_full_ckpt(str(ck / "035000.pt"))
+
+    real_replace = os.replace
+
+    def _busy_replace(src, dst):
+        if str(dst).endswith("new.pt"):
+            raise PermissionError(32, "句柄被占用")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _busy_replace)
+    old = tmp_path / "tuber" / "wy" / "checkpoint" / "new.pt"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_bytes(b"OLD-ARTIFACT")
+    with pytest.raises(PermissionError, match="停止数字人服务"):
+        TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+    assert old.read_bytes() == b"OLD-ARTIFACT"  # 旧件完好
+    leftovers = [p for p in os.listdir(old.parent) if p.startswith(".new.pt.tmp")]
+    assert leftovers == []  # 临时件已清理
+
+
+def test_deploy_disk_full_rejected(tmp_path, monkeypatch):
+    """Eng F6：空间 < 源×1.2 → 明确 OSError。"""
+    import shutil as _shutil
+
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    _write_full_ckpt(str(ck / "035000.pt"))
+    real_usage = _shutil.disk_usage
+    _usage_nt = _shutil._ntuple_diskusage
+
+    monkeypatch.setattr(
+        pl.shutil, "disk_usage",
+        lambda p: _usage_nt(real_usage(p).total, real_usage(p).used, 1))
+    with pytest.raises(OSError, match="磁盘空间不足"):
+        TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+
+
+def test_deploy_lock_mutex(tmp_path, monkeypatch):
+    """Eng F6：部署互斥——持锁期间第二次部署 RuntimeError。"""
+    _deploy_sandbox(tmp_path, monkeypatch)
+    ed = tmp_path / "edtalk"
+    ck = ed / "ckpt_models" / "wy" / "checkpoint"
+    _write_full_ckpt(str(ck / "035000.pt"))
+    assert TrainPipeline._deploy_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(RuntimeError, match="部署互斥|已有部署"):
+            TrainPipeline.apply_to_digital_human("wy", ckpt_rel="ckpt_models/wy/checkpoint/035000.pt")
+    finally:
+        TrainPipeline._deploy_lock.release()

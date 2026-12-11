@@ -267,8 +267,8 @@ def main():
             print(f"  copy {plan['ext']} → {plan['dst_ckpt_dir']}\\{os.path.basename(plan['ext'])}"
                   "（全状态，trainer.resume 可用）")
         else:
-            print(f"  copy 包 checkpoint/new.pt → {plan['dst_ckpt_dir']}\\{dhm.GEN_ONLY_BACKFILL_NAME}"
-                  "（gen-only，仅显示与重部署源）")
+            print(f"  copy 包 checkpoint/new.pt → {plan['dst_ckpt_dir']}\\{dhm.FULL_CKPT_BACKFILL_NAME}"
+                  "（包 new.pt 副本=全量 ckpt，仅显示与重部署源）")
         print(f"  copy 包 checkpoint/audio2lip.pt → {os.path.dirname(plan['dst_ckpt_dir'])}\\audio2lip.pt")
         if args.dry_run:
             print("（--dry-run：未落盘）")

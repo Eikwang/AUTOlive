@@ -48,9 +48,10 @@ from utils.my_log import logger
 # E1：同为工作区反向 junction 的检测对象）
 _JUNCTION_SUBDIRS = ("orifra", "count", "metadata", "facemark", "gaze_data")
 
-# gen-only 回退件统一命名（R2① 定案：checkpoint/ 下唯一 .pt 即
-# _latest_ckpt 动态发现对象；手动重部署脚本显式传 ckpt_rel）
-GEN_ONLY_BACKFILL_NAME = "000001.pt"
+# 权威库回填件统一命名（R2① 定案：checkpoint/ 下唯一 .pt 即
+# _latest_ckpt 动态发现对象；手动重部署脚本显式传 ckpt_rel。
+# 2026-12-11 uc2a 起包 new.pt=全量 ckpt，回填件随之承载全量结构）
+FULL_CKPT_BACKFILL_NAME = "000001.pt"
 
 
 # ----------------------------------------------------------------------
@@ -403,13 +404,13 @@ def audit_role_sources(config=None, tuber_root_arg: str = None,
 
 def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
                                     edtalk_dir: str = None,
-                                    iter_name: str = GEN_ONLY_BACKFILL_NAME) -> dict:
+                                    iter_name: str = FULL_CKPT_BACKFILL_NAME) -> dict:
     """部署包 → 权威库回填（幂等；已存在且字节一致=校验跳过）。
 
     源：tuber/{role}/checkpoint/new.pt + audio2lip.pt
     目标：edtalk/ckpt_models/{role}/checkpoint/{iter_name} + audio2lip.pt
-    回填件仅承载 gen 键——只用于显示与重部署源，不得声称可作
-    trainer.resume 全状态续训（E8：全状态源走脚本评估分支）。
+    回填件=部署包 new.pt 副本（2026-12-11 uc2a 起为全量 ckpt）——作显示与
+    重部署源；E8：全状态源评估分支见 Scripts/recover_digital_human_model.py。
     E3：目标 checkpoint/ 下存在其它 .pt 且目标件不在 → 拒绝执行
     （防 max(pts) 字典序误删/误选；多 .pt 须先人工处置）。
     返回结构化结果，不抛异常。"""
@@ -425,7 +426,7 @@ def backfill_authority_from_package(role: str, tuber_root_arg: str = None,
     src_new = os.path.join(pkg, "checkpoint", "new.pt")
     if not os.path.isfile(src_new):
         return {"ok": False,
-                "error": f"部署包缺 new.pt（无 gen 权重可回填）：{src_new}",
+                "error": f"部署包缺 new.pt（缺权重文件，无可回填）：{src_new}",
                 "copied": [], "skipped": []}
 
     model_dir = _find_casefold(os.path.join(edtalk_dir, "ckpt_models"), role) \

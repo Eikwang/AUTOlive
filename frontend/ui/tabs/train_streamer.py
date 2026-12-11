@@ -754,7 +754,7 @@ def create_train_streamer_tab(
             ui.label(
                 f"将从部署包 tuber/{role}/checkpoint 复制权重到权威库"
                 f" edtalk/ckpt_models/{role}/（对账收敛双全）：\n"
-                "① new.pt → checkpoint/000001.pt（仅 gen 键，作显示与重部署源）\n"
+                "① new.pt（全量 ckpt）→ checkpoint/000001.pt（作显示与重部署源）\n"
                 "② audio2lip.pt → 权威库 audio2lip.pt\n\n"
                 "幂等：已存在且一致的内容自动跳过。完成后角色行标注消失。").style(
                 "white-space:pre-wrap;font-size:12px;color:var(--text-secondary)")
