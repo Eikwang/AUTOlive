@@ -1434,16 +1434,15 @@ class RenderLoop:
             # trip a circuit breaker after sustained failure.
             try:
                 self._check_segment_schedule()
-                # R6' 最小降帧机制（native F1 升格）：buffer 低水位迟滞判定——
-                # 激活后跳过视觉产帧（本拍），仅保时间推进与音频节拍；显示侧
-                # _last_sent 欠载重发维持画面（平滑降质）。恢复条件达标退出。
-                self._maybe_frame_drop_tick()
-                if not self._frame_drop_active:
-                    self._process_frame()
-                else:
-                    # 降帧拍：音频节拍保活（静音块按原节拍喂 prebuffer/DAC——
-                    # 与 hold 帧静音保活同构）+时钟推进（不产帧）
-                    time.sleep(self.interval if hasattr(self, 'interval') else 0.04)
+                # R6' 降帧机制默认禁用（紧急回退 2026-12-12：低水位判定方向
+                # 反思——buffer 低=产线追不上，停帧使恢复条件永不可达；机制
+                # 重新设计另批。保留观测方法 _maybe_frame_drop_tick 供评估）
+                # self._maybe_frame_drop_tick()
+                # if not self._frame_drop_active:
+                #     self._process_frame()
+                # else:
+                #     time.sleep(self.interval if hasattr(self, 'interval') else 0.04)
+                self._process_frame()
             except Exception as e:
                 self._frame_errors += 1
                 self.last_error = f"{type(e).__name__}: {e}"

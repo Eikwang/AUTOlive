@@ -113,3 +113,20 @@ def test_mask_none_legal_frame_no_resend_trigger():
     orifra, cropped, meta, facemark, mask = pack.get_frame(0)
     assert orifra is not None  # 命中帧 mask=None 不触发 miss（orifra 非 None）
     assert mask is None
+
+
+def test_miss_resend_default_disabled():
+    """紧急回退守护（2026-12-12 深夜）：默认 0=禁用去磁盘化（机制缺陷
+    rootfix 另批）——默认态 miss 必须走 disk fallback（旧行为）。"""
+    assert CharacterDataPack.MISS_RESEND_DEFAULT == 0
+    class _FakeMP:
+        def setenv(self, k, v): os.environ[k] = v
+        def setattr(self, *a, **kw): pass
+    pack = _make_pack(_FakeMP(), hits=set(), miss_resend='0')
+    calls = {'n': 0}
+    pack._read_orifra_frame = lambda p: calls.__setitem__('n', calls['n']+1) or np.zeros((2, 2, 3), dtype=np.uint8)
+    import realface.realtime_serve.sequence_frame_pack as sfm
+    with mock.patch.object(sfm.cv2, 'imread', lambda p: None):
+        with pytest.raises(ValueError):
+            pack.get_frame(5)
+    assert calls['n'] == 1  # disk fallback 触达（旧行为）
