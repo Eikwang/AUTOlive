@@ -253,6 +253,14 @@ class DegradationDetector:
         self._last_active_sources = []
         self._last_gen_p95 = None
         self._last_low_ratio = None
+        # R3' 灰色带闭合（2026-12-12 run2 批次）：buffer 5-6 区间维护空白
+        # （8h 实测第二进程 2h 零维护——深门 ≥6 拦截+占比 0.9 未达双盲）。
+        # 拦截计数+低风险维护（buffer≥5 empty_cache-only 无 gc ≤80ms）+
+        # C2 回灌+超界停用（native F6）。作用域 normal 态专属。
+        self._maintain_gray_skips = 0       # 深门拦截连续计数（灰带信号）
+        self._maintain_gray_runs = 0        # 低风险维护执行计数
+        self._maintain_gray_overrun = 0     # 超界（>80ms）连续计数
+        self._maintain_gray_disabled = False  # 超界达限停用（防维护自身劣化）
         # R6 pristine 增速观测（native F-6/F-10 定案）：阈值 env
         # REALFACE_PRISTINE_FALLBACK_ALERT_RATE 默认 1500/40min（钳 ≥100 且
         # 0=禁用）；解除迟滞=阈值/2。布尔位初始 False。
@@ -614,6 +622,17 @@ class DegradationDetector:
             else:
                 min_depth = self._shallow_min_depth
             if depth < min_depth:
+                # R3' 灰色带闭合（2026-12-12 run2 批次）：normal 态深门拦截
+                # 连续 3 次且 buffer ≥5 → 低风险维护路径（empty_cache-only
+                # 无 gc ≤80ms 上界；native F6 超界停用）；否则计拦截计数。
+                # 作用域 normal 专属（degraded/persistent 已有浅门 ≥3）。
+                if (state == 'normal'
+                        and not self._maintain_gray_disabled
+                        and 5 <= depth < self.MAINTAIN_MIN_DEPTH):
+                    self._maintain_gray_skips += 1
+                    if self._maintain_gray_skips >= 3:
+                        return self._gray_maintain(now)
+                    return None
                 return None  # 深度门：余量不足时维护会挤占消费跑道
             if inference_busy:
                 # 在途门（Eng F2）：推理占用 GPU，维护顺延一拍（间隔不推进，
@@ -711,6 +730,53 @@ class DegradationDetector:
             self._last_error = f"maybe_maintain: {type(e).__name__}: {e}"
             return None
 
+    def _gray_maintain(self, now: float) -> Optional[dict]:
+        """R3' 低风险维护（灰色带：normal 态 buffer 5-6——2026-12-12 run2 批次）。
+
+        empty_cache-only（无 gc——浅门同款 ≤80ms 上界）；完成后 C2 回灌
+        （note_empty_cache_done——防维护尖峰被当劣化，native spec 1-2）；
+        超界（>80ms）连续 ≥2 次自动停用灰带维护（native F6：防维护自身
+        成为劣化源）。全捕获（E1）。"""
+        try:
+            t0 = self._clock()
+            ok = False
+            freed_mb = None
+            try:
+                before = torch.cuda.memory_reserved()
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                freed_mb = (before - torch.cuda.memory_reserved()) / (1024 * 1024)
+                ok = True
+            except Exception as e:
+                self._last_error = f"gray_maintain: {type(e).__name__}: {e}"
+            elapsed_ms = (self._clock() - t0) * 1000.0
+            self._last_maintain_at = now  # 间隔推进（复用主间隔门）
+            self._maintain_gray_runs += 1
+            if elapsed_ms > self.MAINTAIN_BUDGET_MS:
+                self._maintain_gray_overrun += 1
+                if self._maintain_gray_overrun >= 2:
+                    self._maintain_gray_disabled = True
+                    print(f"[DegradationDetector] 灰带维护停用（连续 "
+                          f"{self._maintain_gray_overrun} 次 elapsed>"
+                          f"{self.MAINTAIN_BUDGET_MS:.0f}ms）——防维护自身"
+                          "成为劣化源（native F6）")
+            else:
+                self._maintain_gray_overrun = 0
+            rec = {'elapsed_ms': round(elapsed_ms, 1),
+                   'freed_mb': round(freed_mb, 1) if freed_mb is not None else None,
+                   'gc_ms': None, 'ok': ok, 'count': self._maintain_count,
+                   'shallow_run': False, 'gray_run': True,
+                   'reserved_mb': None, 'alloc_retries': None}
+            self._last_maintain_record = rec
+            print(f"[DegradationDetector] 灰带维护 #{self._maintain_gray_runs}: "
+                  f"{elapsed_ms:.1f}ms 释放 {rec['freed_mb']}MB")
+            self.note_empty_cache_done(ok)  # C2 回灌（spec 1-2）
+            self._maintain_gray_skips = 0
+            return rec
+        except Exception as e:
+            self._last_error = f"gray_maintain: {type(e).__name__}: {e}"
+            return None
+
     def note_empty_cache_done(self, ok: bool) -> None:
         """观察窗登记（2026-12-10 C2 接线：由 B 层维护完成调用——试验位语义
         移交为维护登记；观察窗驱动 degraded→persistent 升级与回落）。"""
@@ -755,6 +821,11 @@ class DegradationDetector:
             'maintain_last': self._last_maintain_record,
             'maintain_shallow_disabled': self._shallow_maintain_disabled,
             'maintain_shallow_rearm': self._shallow_rearm,
+            # R3' 灰色带观测（2026-12-12 run2 批次）
+            'maintain_gray_skips': self._maintain_gray_skips,
+            'maintain_gray_runs': self._maintain_gray_runs,
+            'maintain_gray_overrun': self._maintain_gray_overrun,
+            'maintain_gray_disabled': self._maintain_gray_disabled,
         }
 
     @property
@@ -1043,6 +1114,20 @@ class RenderLoop:
             print(f"[GpuTelemetry] 初始化失败（观测降级）: {e}")
             self.gpu_telemetry = None
         self._last_idle_frame: Optional[np.ndarray] = None
+        # R1' 渲染线程去磁盘化状态（2026-12-12 run2 批次）：
+        # _last_rendered_frame=句中重发像素源（产线自持，spec 3-1' 定案——
+        # 与显示侧 _last_sent、闭口 _last_idle_frame 职责正交）
+        self._last_rendered_frame: Optional[np.ndarray] = None
+        self._miss_lock = threading.Lock()
+        self._frame_miss_resends = 0        # 独立累计（underruns 口径不变）
+        self._frame_miss_consecutive = 0    # 连续 miss（≥8 纯兜底饱和——native F2）
+        # R6' 最小降帧机制（native F1 升格，2026-12-12 run2 批次）：低 buffer
+        # 降视觉产帧档位——贴线零余量下「平滑降质」而非「卡顿」。迟滞（native
+        # F7）：进入 <4 持续 ≥2s、恢复 ≥6 持续 ≥5s（防 4-5 震荡高频翻转）。
+        # 音频节拍不变：跳过帧仍推 DAC 静音保活块（与 hold 帧同构）。
+        self._frame_drop_active = False     # 降帧档位激活标志
+        self._frame_drop_since = None       # 进入条件起始时刻（迟滞计时）
+        self._frame_recover_since = None    # 恢复条件起始时刻
 
         # 句段音频完成度计数（2026-11-21 音频结尾撕裂修复）：push_full 受理时
         # 归零基线，chunk 帧产出时递增 produced，OutputStreamer 显示 chunk 帧
@@ -1349,7 +1434,16 @@ class RenderLoop:
             # trip a circuit breaker after sustained failure.
             try:
                 self._check_segment_schedule()
-                self._process_frame()
+                # R6' 最小降帧机制（native F1 升格）：buffer 低水位迟滞判定——
+                # 激活后跳过视觉产帧（本拍），仅保时间推进与音频节拍；显示侧
+                # _last_sent 欠载重发维持画面（平滑降质）。恢复条件达标退出。
+                self._maybe_frame_drop_tick()
+                if not self._frame_drop_active:
+                    self._process_frame()
+                else:
+                    # 降帧拍：音频节拍保活（静音块按原节拍喂 prebuffer/DAC——
+                    # 与 hold 帧静音保活同构）+时钟推进（不产帧）
+                    time.sleep(self.interval if hasattr(self, 'interval') else 0.04)
             except Exception as e:
                 self._frame_errors += 1
                 self.last_error = f"{type(e).__name__}: {e}"
@@ -1440,6 +1534,12 @@ class RenderLoop:
                     pass
                 extra = (f" underruns:{underrun_n}"
                          f" gzoff:{gzoff_n} gzab:{gzab_n}")
+                # R1' 观测位（2026-12-12 run2 批次）：fmis=重发累计/连续 miss
+                try:
+                    extra += (f" fmis:{self._frame_miss_resends}"
+                              f"/{self._frame_miss_consecutive}")
+                except Exception:
+                    pass
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
                 # R5 GPU 物理量（2026-12-12 批次）：只读 GpuTelemetry 缓存值
@@ -2137,8 +2237,19 @@ class RenderLoop:
                 _loop_mode = nxt[1] if isinstance(nxt, tuple) and len(nxt) > 1 \
                     else 'loop'
                 try:
+                    # R7' 段切换预热（2026-12-12 run2 批次，spec 1-3）：pending
+                    # 边界切换传入 prefetched——零冷启动窗口（94 次/3.47h 实证）
+                    _prefetched = None
+                    try:
+                        cd_pending = character_data
+                        if cd_pending is not None:
+                            cd_pending.prefetch_segment(_seg_name)
+                            _prefetched = cd_pending.pop_prefetch(_seg_name)
+                    except Exception:
+                        _prefetched = None  # best-effort：失败降级冷切路径（M15 语义）
                     self.switch_segment(_seg_name, source='pending',
-                                        seamless=True, loop_mode=_loop_mode)
+                                        seamless=True, loop_mode=_loop_mode,
+                                        prefetched=_prefetched)
                 except Exception as e:
                     # Same log-storm guard as the scheduler path: re-anchor.
                     self._video_base = self._frame_index - self._flushed_frames
@@ -2159,7 +2270,17 @@ class RenderLoop:
                 return
             nxt = self._scheduler.advance()
             try:
-                self.switch_segment(nxt, source='scheduler', seamless=True)
+                # R7' 预热接入（scheduler 自动推进路径——native spec 1-3 缺口②）
+                _prefetched = None
+                try:
+                    cd_sched = self._character_data
+                    if cd_sched is not None:
+                        cd_sched.prefetch_segment(nxt)
+                        _prefetched = cd_sched.pop_prefetch(nxt)
+                except Exception:
+                    _prefetched = None
+                self.switch_segment(nxt, source='scheduler', seamless=True,
+                                    prefetched=_prefetched)
             except Exception as e:
                 # Re-anchor the CURRENT segment so this failure doesn't
                 # re-trigger every frame (log-storm / chain-advance guard);
@@ -2288,7 +2409,62 @@ class RenderLoop:
 
         # Load frame data (never blocks on batch I/O)
         character_data.ensure_loaded(video_idx)
+        # R7' 未就绪有限等待（2026-12-12 run2 批次，native F3：≤60ms 可中断——
+        # 帧不在窗口且后台加载在途时等待加载完成；期间显示侧欠载重发兜底）
+        try:
+            character_data.wait_for_frame(video_idx, timeout_s=0.06)
+        except Exception:
+            pass  # fail-open：等待失败走 get_frame 判定
         orifra, cropped, meta, facemark, pre_mask = character_data.get_frame(video_idx)
+
+        # R1' 渲染线程去磁盘化（2026-12-12 run2 批次，autoplan rec 批准）：
+        # 窗口 miss（orifra/cropped is None——get_frame 不再同步读盘）→ 产线侧
+        # 重发（native F1 三条规定+native F2 背压）：
+        #   (a) miss 帧 audio_meta 已照常入 prebuffer（上方段——音频时间线与
+        #       像素解耦）；重入帧带 pixel-only 标志、显示侧对其跳过 pop
+        #   (b) filler 帧（_last_idle_frame/_last_rendered_frame）零 prebuffer pop
+        #   (c) 重发帧 audio_start 旗标置 False（防 audio_player.reset 爆音）
+        #   背压：重入 put bounded timeout（≤1 帧/40ms）——满载放弃转静默兜底
+        #   饱和：连续 miss ≥8（0.3s）纯兜底模式停止重入，命中后恢复
+        #   计数：frame_miss_resends 独立累计（underruns 口径不变）+连续 miss
+        if orifra is None or cropped is None:
+            t_miss_0 = time.perf_counter()
+            with self._miss_lock:
+                self._frame_miss_consecutive += 1
+                miss_n = self._frame_miss_consecutive
+            # 产线侧像素来源三分（native F1 机制）：句中=_last_rendered_frame/
+            # 闭口=_last_idle_frame/进程首批=跳过本拍（显示侧 _last_sent 兜底）
+            resend = None
+            if miss_n < 8:  # 饱和阈值：连续 ≥8 进入纯兜底
+                resend = self._last_rendered_frame
+                if resend is None:
+                    resend = self._last_idle_frame
+            if resend is not None and self.frame_buffer is not None:
+                resend_meta = None
+                if audio_meta is not None:
+                    # 重入帧带当帧 audio_meta（chunk 配对不孤儿）但 audio_start
+                    # 置 False（native F1(c)：防 audio_player.reset 爆音）+
+                    # pixel-only 标志（native F1(a)：显示侧跳过 prebuffer pop）
+                    resend_meta = dict(audio_meta)
+                    resend_meta['audio_start'] = False
+                    resend_meta['pixel_only'] = True
+                try:
+                    placed = self.frame_buffer.put(resend, meta=resend_meta,
+                                                   timeout=0.04)
+                except Exception:
+                    placed = False  # 满载/异常=放弃重入转静默兜底（native F2）
+                if placed:
+                    with self._miss_lock:
+                        self._frame_miss_resends += 1
+                    timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
+                    self._record_timings(timings)
+                    self._frame_index += 1
+                    return
+            # 静默兜底：本拍跳过产帧（显示侧 _last_sent 欠载重发接管，
+            # underrun 口径不变）；chunk 已入 prebuffer——音频时间线不受影响
+            timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
+            self._record_timings(timings)
+            return
 
         # 画外音直通（无人脸帧 / 口型推理关闭）：跳过生成器/视线/修复/合成全套
         # GPU 推理，原帧直出。音频 chunk 已挂 frame_meta（帧锁定出声不受影响）
@@ -2303,6 +2479,8 @@ class RenderLoop:
                 self._last_idle_frame = out_frame  # P3 静音填充：闭口帧缓存
             if self.frame_buffer is not None:
                 self.frame_buffer.put(out_frame, meta=audio_meta)
+            self._last_rendered_frame = out_frame  # R1' 句中重发像素源（产线自持）
+            self._reset_miss_streak()
             timings['put'] = (time.perf_counter() - t_put_0) * 1000.0
             timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
             self._record_timings(timings)
@@ -2420,6 +2598,8 @@ class RenderLoop:
         t_put_0 = time.perf_counter()
         if self.frame_buffer is not None:
             self.frame_buffer.put(composited, meta=frame_meta)
+        self._last_rendered_frame = composited  # R1' 句中重发像素源（产线自持）
+        self._reset_miss_streak()
         timings['put'] = (time.perf_counter() - t_put_0) * 1000.0
 
         timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
@@ -2506,6 +2686,46 @@ class RenderLoop:
         if not allowed:
             self._gaze_gate_offs += 1
         return allowed
+
+    def _maybe_frame_drop_tick(self) -> None:
+        """R6' 最小降帧机制迟滞判定（native F1/F7 定案，2026-12-12 run2 批次）。
+
+        进入：buffer 深度 <4 持续 ≥2s；恢复：≥6 持续 ≥5s。全捕获（E1）。
+        FrameBuffer 深度=消费侧剩余（产线 put 满=8 满、消费后低）——低水位
+        即产线追不上消费。降帧=每拍跳过视觉产帧换产线余量恢复。"""
+        try:
+            depth = self.frame_buffer.depth if self.frame_buffer is not None else 8
+            now = self._clock()
+            if not self._frame_drop_active:
+                if depth < 4:
+                    if self._frame_drop_since is None:
+                        self._frame_drop_since = now
+                    elif now - self._frame_drop_since >= 2.0:
+                        self._frame_drop_active = True
+                        self._frame_recover_since = None
+                        print(f"[RenderLoop] 降帧档位激活（buffer<4 持续 2s）——"
+                              "平滑降质保音频节拍（R6' native F1）")
+                else:
+                    self._frame_drop_since = None
+            else:
+                if depth >= 6:
+                    if self._frame_recover_since is None:
+                        self._frame_recover_since = now
+                    elif now - self._frame_recover_since >= 5.0:
+                        self._frame_drop_active = False
+                        self._frame_drop_since = None
+                        self._frame_recover_since = None
+                        print("[RenderLoop] 降帧档位恢复（buffer≥6 持续 5s）")
+                else:
+                    self._frame_recover_since = None
+        except Exception as e:
+            self._last_error = f"frame_drop: {type(e).__name__}: {e}"
+
+    def _reset_miss_streak(self) -> None:
+        """R1'：产帧成功帧复位连续 miss 计数（饱和兜底模式恢复入口）。"""
+        with self._miss_lock:
+            if self._frame_miss_consecutive:
+                self._frame_miss_consecutive = 0
 
     def _record_timings(self, timings: dict):
         """Append timings to rolling histogram."""

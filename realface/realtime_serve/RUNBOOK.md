@@ -252,6 +252,44 @@ N/A 显式留空=合法降级）+`age_s`（缓存时效）+`last_error`。轮询
 即告警）**≠验收失败**——buffer 5-6 区间=已 degraded 被管理（维护浅门 ≥3
 +预算门兜底）；验收看 underrun 增速与末段 FPS/buffer，不看「零 degraded」。
 
+## 渲染线程去磁盘化（2026-12-12 run2 批次 R1'-R7'）
+
+**不变量**：渲染线程**像素数据路径零同步读盘**——get_frame 窗口 miss 返回
+None 组件（契约不变），产线侧重发（帧带当帧 audio_meta 重入 frame_buffer）。
+切换事务元数据（_load_segment）与启动期（load_initial）豁免。
+**kill switch**：`REALFACE_MISS_RESEND=0` 退回旧 disk fallback 行为（排障用，
+禁用四件套先例；守卫按开关启用态断言）。
+
+**重发路径机制**（native F1 三条规定+native F2 背压）：
+- miss 帧 audio_meta 产线侧照常入 prebuffer（音频时间线与像素解耦）；
+  重入帧带 pixel-only 标志、显示侧对其跳过 prebuffer pop
+- filler 帧（_last_idle_frame 闭口/_last_rendered_frame 句中）零 prebuffer pop
+- 重发帧 audio_start 置 False（防 audio_player.reset 爆音）
+- 重入 put bounded timeout ≤40ms——满载放弃转静默兜底；连续 miss ≥8（0.3s）
+  纯兜底模式停止重入，ensure_loaded 命中后恢复
+- miss 判定=orifra or cropped is None（mask=None 合法不触发）
+
+**新观测字段（FPS 行+/status）**：
+- `fmis:{重发累计}/{连续 miss}`——增速=预加载供给跟不上消费（对齐段切换/
+  高分辨率段/磁盘状态判读）；连续 ≥8=纯兜底模式激活
+- `switch_cold_paths`（/status）——冷切计数+等待时长分布（native F3/F8：
+  ≤60ms 上界+可中断+单列口径防污染 totP99）
+- `maintain_gray_skips/runs/overrun/disabled`（/status）——灰色带维护观测
+  （buffer 5-6 区间 2h 零维护实证的修复面）
+
+**R7' 段切换预热**：pending/scheduler 两条切换路径已接入 prefetched（M15
+PrefetchLoader）——切换零冷启动窗口；未就绪时渲染线程帧头内联等待 ≤60ms
+（可中断）超时硬切+重发。
+
+**R6' 降帧档位**：buffer<4 持续 2s 激活/≥6 持续 5s 恢复（迟滞防 4-5 震荡
+翻转）——跳过视觉产帧保音频节拍（平滑降质而非卡顿）；自适应分辨率（720p
+段降载）=评估项。
+
+**R4' gzoff 定案结论（2026-12-12 实测 8h 数据）**：第二进程 gzoff 7213 增量
+中 74% 发生在正常水位（buffer≥4）——**非 gz_min_buffer 门单一驱动**，
+结构性缺陷候选（升终门另批）；26% 低水位增量与 underrun 段相关（果非因）。
+
+## 常见问题与处置
 ## 常见问题与处置
 
 ### 画面卡顿 / underruns 持续增加

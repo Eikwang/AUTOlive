@@ -756,7 +756,11 @@ class OutputStreamer:
             # audio_prebuffer 取未来帧 chunk），吸收软件时钟抖动；垫底覆盖了
             # audio_start reset + 各帧 chunk，故启用时不再从显示帧 meta 推。
             if self.audio_prebuffer is not None:
-                self._topup_audio()
+                # R1' pixel-only 重发帧（2026-12-12 run2 批次，native F1(a)）：
+                # 显示侧对其跳过 prebuffer pop——重发帧的 audio_meta 已在 miss
+                # 当帧入队（产线侧），重发显示不重复消费（音频时间线不动）
+                if not (meta and meta.get('pixel_only')):
+                    self._topup_audio()
             elif frame is not None and meta and self.audio_player is not None:
                 # Legacy（无预缓冲）：显示帧即推其 chunk，音频位置≡显示帧位置。
                 try:

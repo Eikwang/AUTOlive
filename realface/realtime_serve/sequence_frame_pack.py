@@ -95,7 +95,11 @@ class BatchPreloader:
     BATCH_SIZE = 100   # frames per batch
     NUM_BATCHES = 2    # window = current + next
 
-    _DECODE_WORKERS = 8
+    # R2' decode pool 并行度（2026-12-12 run2 批次）：env REALFACE_DECODE_WORKERS
+    # 可调（N=1/2/4 峰值内存实测表——单帧 1440x2560 BGR ≈11MB/帧暂存；
+    # 默认 N=2 起步——8 worker 峰值 ~88MB 暂存在磁盘慢/内存压力场景与文件缓存
+    # 争抢，N=2 =22MB 换批次加载时间换内存余量；实施期实测后可回调）。
+    _DECODE_WORKERS = int(str(os.environ.get('REALFACE_DECODE_WORKERS', '2')).strip() or '2') or 2
     # Max frames per CPU->GPU transfer. Small chunks (~8MB) interleave with
     # render-loop kernels instead of one 79MB burst monopolizing PCIe/L2 —
     # measured as a contributor to gen p99 spikes (60-120ms).
@@ -1158,26 +1162,65 @@ class CharacterDataPack:
                 self._prefetch.cancel()  # 在途 prefetch 已无意义
         return info
 
+    # R1' 渲染线程去磁盘化（2026-12-12 run2 批次，autoplan rec 批准）：
+    # 窗口 miss → 返回 None 组件（契约不变——mask 本就可为 None），调用方
+    # 产线侧重发。磁盘 fallback 语义废弃（渲染线程像素路径零同步读盘不变量；
+    # 8h 实测：每个 miss 丢 1-3 帧预算×贴线零余量=underrun 爆发根因）。
+    # kill switch（native F9）：REALFACE_MISS_RESEND=0 退回旧 disk fallback
+    # 行为（0 同步读盘不变量在开关关闭态豁免；禁用四件套先例）。
+    MISS_RESEND_DEFAULT = 1  # env REALFACE_MISS_RESEND 缺省=启用去磁盘化
+
+    @classmethod
+    def _miss_resend_enabled(cls) -> bool:
+        try:
+            return str(os.environ.get('REALFACE_MISS_RESEND',
+                                      cls.MISS_RESEND_DEFAULT)).strip() not in ('0', 'false', 'False')
+        except Exception:
+            return True
+
+    def wait_for_frame(self, idx: int, timeout_s: float = 0.06) -> bool:
+        """R7' 未就绪有限等待（2026-12-12 run2 批次，native F3 定案 ≤60ms
+        可中断——绝对上界非批次解码时长）。
+
+        帧不在窗口且后台批次加载在途时等待 _preload_done（加载完成提前
+        唤醒=可中断）。返回 True=帧已就绪；False=超时/无在途加载（调用方
+        走产线侧重发路径）。渲染线程帧头内联等待——期间显示侧欠载重发
+        兜底（underrun 口径不变；60ms=1.5 帧单帧样本不破 totP99<80ms）。"""
+        try:
+            data = self._segment_cache[self.current_segment]
+            actual = idx % data['total_frames']
+            preloader = self._preloader
+            if (preloader.get_orifra(actual) is not None
+                    and preloader.get_crop(actual) is not None):
+                return True  # 已就绪（零等待）
+            if preloader._is_preloading():
+                preloader._preload_done.wait(timeout_s)  # 可提前唤醒
+            return (preloader.get_orifra(actual) is not None
+                    and preloader.get_crop(actual) is not None)
+        except Exception:
+            return False  # fail-open：调用方走重发路径
+
     def get_frame(self, idx: int) -> Tuple:
         """Get frame at index from current segment (batch-preloaded).
 
         IMPORTANT: Call ensure_loaded(idx) before this method to ensure
         the frame data is in the preloaded buffer.
 
-        If the frame is not in the preloaded buffer (e.g., right after a
-        segment switch or an out-of-window jump), it is read from disk
-        individually (~25ms) — this keeps the render loop running instead
-        of freezing on a synchronous batch load.
+        R1' 渲染线程去磁盘化：窗口 miss（段切换/批次边界/预加载在途）时
+        **不再同步读盘**——返回 None 像素组件（meta/facemark 仍有效），调用方
+        （render_loop._process_frame）判 orifra is None 产线侧重发。
+        REALFACE_MISS_RESEND=0 时保留旧 disk fallback 行为（kill switch）。
 
         Args:
             idx: Frame index (can be any integer, will be modulo total_frames)
 
         Returns:
             Tuple of (orifra, cropped, meta, facemark, mask)
-                - orifra: (H, W, 3) BGR uint8 numpy array
-                - cropped: [1, 3, 256, 256] float tensor in [-1, 1]
-                - meta: Single metadata entry (structured array)
-                - facemark: (68, 2) float32 numpy array
+                - orifra: (H, W, 3) BGR uint8 numpy array, or **None on miss**
+                  （去磁盘化启用时——调用方负责产线侧重发）
+                - cropped: [1, 3, 256, 256] float tensor in [-1, 1], or None on miss
+                - meta: Single metadata entry (structured array) — 始终有效
+                - facemark: (68, 2) float32 numpy array — 始终有效
                 - mask: (256, 256) float32 precomputed mouth mask, or None
         """
         data = self._segment_cache[self.current_segment]
@@ -1188,8 +1231,16 @@ class CharacterDataPack:
         cropped = self._preloader.get_crop(actual)
         mask = self._preloader.get_mask(actual)
 
-        # Last resort: single-frame disk read (bounded ~25ms, keeps the
-        # render loop alive while a background batch load is in flight)
+        # R1' 去磁盘化：窗口 miss → None 像素组件（渲染线程零同步读盘）。
+        # miss 判定口径（native F4）=orifra is None or cropped is None——
+        # mask/pristine 不参与（pristine miss 由 get_pristine_crop 既有
+        # extract 路径消化；mask=None 为合法空值不触发重发）。
+        if (orifra is None or cropped is None) and self._miss_resend_enabled():
+            return (None, None, data['metadata'][actual],
+                    data['facemark'][actual], None)
+
+        # kill switch 关闭态：旧 disk fallback（排障回退专用——开关启用态
+        # 绝不走这里）
         if orifra is None:
             orifra = self._read_orifra_frame(data['orifra_files'][actual])
         if cropped is None:
