@@ -466,6 +466,15 @@ class RealtimeService:
                     status['degrade_state'] = 'off'
             except Exception:
                 status['degrade_state'] = 'off'
+            # R5 GPU 物理观测（2026-12-12 根修批次，native F-4/F-5 定案）：
+            # GpuTelemetry 缓存快照（独立 daemon 线程轮询，设备级温度/频率/
+            # 功耗/风扇/利用率+每进程仅显存；N/A 显式留空=降级路径字段缺省
+            # 合法）。additive-only。
+            try:
+                gt = getattr(rl, 'gpu_telemetry', None)
+                status['gpu_telemetry'] = gt.snapshot() if gt is not None else None
+            except Exception:
+                status['gpu_telemetry'] = None
             # D 层系统观测（2026-12-10 四层方案：根因终裁数据面——
             # allocator 重试/显存水位/进程 RSS/线程数/gc 压力，全 additive）
             try:

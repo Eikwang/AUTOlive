@@ -1390,7 +1390,11 @@
     "preroll_frames": 8,
     "face_repair": "adaptive",
     "gaze_correction": "adaptive",
-    "gaze_convergence": 0.05
+    "gaze_convergence": 0.05,
+    "persistent_auto_restart": true,
+    "maintain_drift_ratio": 1.2,
+    "degrade_gen_p95_ratio": 3.5,
+    "pristine_fallback_alert_rate": 1500
   },
   "choreography": {
     "enable": false,

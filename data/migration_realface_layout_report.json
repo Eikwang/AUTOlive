@@ -1,0 +1,22 @@
+{
+  "time": "2026-12-11 18:23:28",
+  "direction": "realface",
+  "renamed": [],
+  "skipped": [
+    "D:\\AI\\AUTOlive\\models/realface（目标已在，幂等跳过）",
+    "D:\\AI\\AUTOlive\\data/realface_train（目标已在，幂等跳过）",
+    "D:\\AI\\AUTOlive\\data/realface_runtime.json（目标已在，幂等跳过）",
+    "D:\\AI\\AUTOlive\\data/realface_materials_meta.json（目标已在，幂等跳过）"
+  ],
+  "junctions_rebuilt": [
+    "realface/ckpts → models/realface（期望缺失重建）"
+  ],
+  "junctions_error": [],
+  "ok": true,
+  "self_check": {
+    "models/realface": true,
+    "data/realface_train": true,
+    "data/realface_runtime.json": true,
+    "data/realface_materials_meta.json": true
+  }
+}

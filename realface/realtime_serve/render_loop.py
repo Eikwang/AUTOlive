@@ -14,6 +14,7 @@ Key design: producer-consumer decoupling via FrameBuffer/OutputStreamer.
 """
 import contextlib
 import os
+import subprocess
 import time
 import threading
 from bisect import insort
@@ -31,6 +32,122 @@ def _env_float(key: str, default: float) -> float:
         return float(str(os.environ.get(key, "")).strip() or default)
     except (TypeError, ValueError):
         return default
+
+
+class GpuTelemetry:
+    """nvidia-smi 物理量轮询（2026-12-12 根修批次 R5，autoplan rec 批准）。
+
+    采集钉死（native F-5 定案）：**独立 daemon 线程**轮询——绝不在渲染线程
+    同步 spawn（观测探针不得成为新劣化源：系统劣化期 nvidia-smi 可达数百 ms，
+    渲染线程内执行直接吃 40ms 帧预算）；快照缓存 ≥30s 节流；子进程 timeout
+    2s；失败 fail-open 字段缺省（FPS 行只读缓存值）。
+
+    字段（native F-4 定案）：设备级温度/频率/功耗/风扇/利用率为主目标；
+    每进程仅显存（WDDM 下可得则记、N/A 显式留空），per-process 利用率=
+    accounting mode 可启用时的尽力项（11-07 显存残留批次实证：Windows
+    nvidia-smi 显存列常 N/A 须走 PDH——降级路径不崩、字段缺省合法）。
+    """
+
+    QUERY_KEYS = ('temperature.gpu', 'clocks.current.graphics', 'power.draw',
+                  'fan.speed', 'utilization.gpu', 'memory.used')
+
+    def __init__(self, interval_s: float = 30.0, clock=time.monotonic):
+        self._interval_s = max(15.0, float(interval_s))
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._snapshot = None       # dict 或 None（fail-open）
+        self._last_error = ''
+        self._last_ok_at = None
+        self._stop = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True,
+                                        name='gpu-telemetry')
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        # 立即首采（观测面启动即有数据），之后固定节流周期
+        while not self._stop.is_set():
+            self._poll()
+            self._stop.wait(self._interval_s)
+
+    def _run_nvidia_smi(self, args: list, timeout_s: float = 2.0):
+        """nvidia-smi 子进程（timeout 钉死；失败抛给调用方 fail-open）。"""
+        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+        proc = subprocess.run(['nvidia-smi'] + args, capture_output=True,
+                              timeout=timeout_s, creationflags=flags)
+        if proc.returncode != 0:
+            raise RuntimeError(f"nvidia-smi exit {proc.returncode}")
+        return proc.stdout.decode('utf-8', errors='replace')
+
+    def _poll(self) -> None:
+        try:
+            keys = ','.join(self.QUERY_KEYS)
+            out = self._run_nvidia_smi(
+                [f'--query-gpu={keys}', '--format=csv,noheader,nounits'])
+            vals = [v.strip() for v in out.strip().splitlines()[0].split(',')]
+            vals += [''] * (len(self.QUERY_KEYS) - len(vals))
+
+            def _num(s):
+                try:
+                    return float(s)
+                except (TypeError, ValueError):
+                    return None  # N/A 显式留空（fail-open）
+
+            snap = {
+                'temperature_c': _num(vals[0]),
+                'clock_mhz': _num(vals[1]),
+                'power_w': _num(vals[2]),
+                'fan_percent': _num(vals[3]),
+                'utilization_percent': _num(vals[4]),
+                'memory_used_mb': _num(vals[5]),
+                'per_process_memory': None,
+            }
+            # 每进程仅显存（native F-4：WDDM 下 per-process 利用率不可得——
+            # accounting mode 尽力项不在本查询；N/A → 留空）
+            try:
+                pout = self._run_nvidia_smi(
+                    ['--query-compute-apps=pid,used_memory',
+                     '--format=csv,noheader,nounits'])
+                procs = []
+                for line in pout.strip().splitlines():
+                    parts = [p.strip() for p in line.split(',')]
+                    if len(parts) >= 2:
+                        mb = _num(parts[1])
+                        if mb is not None:
+                            procs.append({'pid': parts[0], 'memory_mb': mb})
+                snap['per_process_memory'] = procs or None  # 全 N/A → 留空
+            except Exception:
+                snap['per_process_memory'] = None  # 尽力项：失败留空不记错
+            with self._lock:
+                self._snapshot = snap
+                self._last_ok_at = self._clock()
+                self._last_error = ''
+        except Exception as e:
+            # fail-open：保留旧快照（消费方读时效判断），错误节流记录
+            self._last_error = f"poll: {type(e).__name__}: {e}"
+
+    def snapshot(self) -> Optional[dict]:
+        """缓存快照（FPS 行/HTTP 读；None=尚无有效数据）。"""
+        with self._lock:
+            snap = dict(self._snapshot) if self._snapshot else None
+        if snap is not None and self._last_ok_at is not None:
+            snap['age_s'] = round(self._clock() - self._last_ok_at, 1)
+        snap_err = self._last_error or None
+        if snap is None:
+            snap = {'temperature_c': None, 'clock_mhz': None, 'power_w': None,
+                    'fan_percent': None, 'utilization_percent': None,
+                    'memory_used_mb': None, 'per_process_memory': None,
+                    'age_s': None}
+        snap['last_error'] = snap_err
+        return snap
 
 
 class DegradationDetector:
@@ -61,7 +178,12 @@ class DegradationDetector:
     def __init__(self, gen_ratio: float = 1.5, underrun_ratio: float = 0.3,
                  window_s: float = 600.0, baseline_window_s: float = 1800.0,
                  cooldown_s: float = 1800.0, observe_s: float = 600.0,
-                 baseline_min_samples: int = 3000, clock=time.monotonic):
+                 baseline_min_samples: int = 3000, clock=time.monotonic,
+                 p95_ratio: float = 3.5, drift_ratio: float = 1.2,
+                 shallow_min_depth: int = 3,
+                 buffer_trigger_ratio: float = 0.9,
+                 buffer_recover_ratio: float = 0.9,
+                 p95_recover_ratio: float = 2.0):
         self._clock = clock
         self._gen_ratio = max(1.1, float(gen_ratio))
         self._underrun_ratio = min(max(float(underrun_ratio), 0.0), 1.0)
@@ -70,6 +192,23 @@ class DegradationDetector:
         self._cooldown_s = max(0.0, float(cooldown_s))
         self._observe_s = max(0.0, float(observe_s))
         self._baseline_min_samples = max(10, int(baseline_min_samples))
+        # 2026-12-12 根修批次（main-autoplan-20261212-092432 rec 批准）新增参数：
+        # - p95_ratio：gen p95 触发比例（native L-1 定案 3.5；钳 ≥2.0 防误配
+        #   启动即重启循环，native F-10）
+        # - drift_ratio：R2 空转跳过漂移信号阈值（钳 ≥1.0 防永不空转）
+        # - shallow_min_depth：R1 浅门（native F-12 定案 ≥3=120ms 跑道，≥2 时
+        #   80ms 维护必然贴 0；buffer 0-2=underrun 进行时永不维护）
+        # - buffer_trigger_ratio：占比口径（native F-8 定案——600s 窗 depth<6
+        #   样本占比 ≥0.9 触发，均值被尖峰稀释/全样本过严，占比两者兼防）
+        # - buffer_recover_ratio：buffer 源解除谓词（depth≥7 占比）
+        # - p95_recover_ratio：p95 解除谓词（回落 <2× 基线，native F-9 定案；
+        #   时间衰减恢复通路已删除——防真劣化洗白）
+        self._p95_ratio = max(2.0, float(p95_ratio))
+        self._drift_ratio = max(1.0, float(drift_ratio))
+        self._shallow_min_depth = max(0, int(shallow_min_depth))
+        self._buffer_trigger_ratio = min(max(float(buffer_trigger_ratio), 0.0), 1.0)
+        self._buffer_recover_ratio = min(max(float(buffer_recover_ratio), 0.0), 1.0)
+        self._p95_recover_ratio = max(1.1, float(p95_recover_ratio))
 
         self._started_at = clock()
         self._gen_buckets = deque()       # (bucket_start, sorted_samples list)
@@ -84,6 +223,12 @@ class DegradationDetector:
         self._last_reason = ''
         self._last_error = ''
         self._empty_cache_count = 0
+        # F-1 升级链扩展（2026-12-12 native Eng 定案）：触发源集合+活跃源——
+        # 观察窗到期时任一活跃源未解除 → persistent（修复纯碎片型劣化无限
+        # 滞留 degraded 的断链）。解除谓词按源定义（buffer=占比达标/其余=回落）。
+        self._triggered_sources = set()   # 进入 degraded 时的命中源集合
+        self._p95_hit_since = None        # gen p95 首次超阈时刻（突发免疫：
+                                          # 持续 ≥window_s 才算 p95 源命中）
         # B 层维护状态机（2026-12-10 四层方案）：间隔/序数/gc 开关/空转基线/
         # 最近记录——渲染线程私有（维护路径同线程），snapshot 供 HTTP 读
         self._maintain_interval_s = 1200.0
@@ -98,6 +243,26 @@ class DegradationDetector:
         self._last_maintain_reserved = -1
         self._last_maintain_retries = -1
         self._last_maintain_record = None
+        # R1 预算门（native F-7 定案）：浅门重开标志（初始开——任一次执行
+        # elapsed>80ms 回退、≤80ms 重开）与慢连击计数；连续 2 次慢→停用浅门。
+        self._maintain_elapsed_history = deque(maxlen=3)
+        self._shallow_maintain_disabled = False
+        self._shallow_slow_streak = 0
+        self._shallow_rearm = True
+        # 观测缓存（check() 5s tick 写，snapshot/HTTP 读）
+        self._last_active_sources = []
+        self._last_gen_p95 = None
+        self._last_low_ratio = None
+        # R6 pristine 增速观测（native F-6/F-10 定案）：阈值 env
+        # REALFACE_PRISTINE_FALLBACK_ALERT_RATE 默认 1500/40min（钳 ≥100 且
+        # 0=禁用）；解除迟滞=阈值/2。布尔位初始 False。
+        self._pristine_samples = deque()
+        self._pristine_threshold = _env_float(
+            'REALFACE_PRISTINE_FALLBACK_ALERT_RATE', 1500.0)
+        if self._pristine_threshold > 0:
+            self._pristine_threshold = max(100.0, self._pristine_threshold)
+        self._pristine_rate_high = False
+        self._last_pristine_rate = None
 
     # ---------- 采集（render 线程，轻量 O(log n)~O(1)） ----------
 
@@ -131,6 +296,56 @@ class DegradationDetector:
         except Exception as e:
             self._last_error = f"record_fps: {type(e).__name__}: {e}"
 
+    # R6 pristine 增速观测（2026-12-12 根修批次，native F-6 定案）：服务端
+    # 5s tick 内计算增速、/status 布尔位 pristine_rate_high——句频消费在深夜
+    # 零推送期是盲区（恰是事发时段 160min 后 3000-4000/40min）；主进程桥按
+    # 状态变化转发（变更触发天然去重，与 degrade 同模式）。
+    PRISTINE_WINDOW_S = 2400.0       # 40min 标准窗
+    PRISTINE_MIN_SPAN_S = 600.0      # 启动初期 span 不足不评估（防噪声外推）
+    PRISTINE_RELEASE_FACTOR = 0.5    # 解除迟滞=阈值/2（native F-6：回落 750/1500）
+
+    def record_pristine_sample(self, total_count: int) -> None:
+        """每 5s tick 采样 pristine fallback 累计值（render 线程）。全捕获。"""
+        try:
+            now = self._clock()
+            self._pristine_samples.append((now, int(total_count)))
+            cutoff = now - self.PRISTINE_WINDOW_S
+            while self._pristine_samples and self._pristine_samples[0][0] < cutoff:
+                self._pristine_samples.popleft()
+        except Exception as e:
+            self._last_error = f"record_pristine: {type(e).__name__}: {e}"
+
+    def _pristine_rate_40min(self) -> Optional[float]:
+        """窗内 pristine fallback 增速归一化到 40min（span 不足返回 None）。"""
+        snap = list(self._pristine_samples)
+        if len(snap) < 2:
+            return None
+        (ts0, c0), (ts1, c1) = snap[0], snap[-1]
+        span = ts1 - ts0
+        if span < self.PRISTINE_MIN_SPAN_S:
+            return None
+        return max(0.0, (c1 - c0)) / span * self.PRISTINE_WINDOW_S
+
+    def _evaluate_pristine(self) -> None:
+        """布尔位迟滞判定：≥阈值翻转 True、回落 <阈值/2 才解除（native F-6
+        防阈值边界振荡）。阈值 0=禁用（native F-10）。"""
+        rate = self._pristine_rate_40min()
+        self._last_pristine_rate = rate
+        if self._pristine_threshold <= 0:  # 0=禁用
+            self._pristine_rate_high = False
+            return
+        if rate is None:
+            return  # span 不足：维持现状（不翻转）
+        if not self._pristine_rate_high and rate >= self._pristine_threshold:
+            self._pristine_rate_high = True
+            print(f"[DegradationDetector] pristine fallback 增速超阈: "
+                  f"{rate:.0f}/40min ≥ {self._pristine_threshold:.0f}"
+                  "（/status pristine_rate_high 由主进程桥转发告警）")
+        elif self._pristine_rate_high and rate < self._pristine_threshold * self.PRISTINE_RELEASE_FACTOR:
+            self._pristine_rate_high = False
+            print(f"[DegradationDetector] pristine 增速回落解除: "
+                  f"{rate:.0f}/40min < {self._pristine_threshold * self.PRISTINE_RELEASE_FACTOR:.0f}")
+
     # ---------- 计算（读侧快照复制——ENG1） ----------
 
     def _expire(self, now: float) -> None:
@@ -160,16 +375,55 @@ class DegradationDetector:
             return 0.0
         return sum(1 for _, d in snap if d <= 0) / len(snap)
 
+    def _window_gen_p95(self) -> Optional[float]:
+        """滑窗 gen p95（快照复制后全局 sorted——与 _window_gen_p50 同型）。
+
+        R3 触发源（2026-12-12 native L-1 定案）：检测器既有 gen 样本桶每帧
+        采样零新增采集面；~15k 样本/600s 窗、每 5s tick 一次（~2ms 批准成本）。"""
+        snap = sorted(x for _, samples in list(self._gen_buckets) for x in samples)
+        if len(snap) < 50:
+            return None
+        return snap[min(len(snap) - 1, int(len(snap) * 0.95))]
+
+    def _window_low_depth_ratio(self) -> float:
+        """窗内 buffer_depth<6 样本占比（R3 缓降触发占比口径，native F-8）。
+
+        占比口径防两类误判：均值被短暂尖峰稀释、全样本 <6 过严（健康期偶发
+        dip 复位永不触发）。无采样=0.0。"""
+        snap = list(self._fps_samples)
+        if not snap:
+            return 0.0
+        return sum(1 for _, d in snap if d < self.SHALLOW_MIN_DEPTH_BOUND) / len(snap)
+
+    def _window_recover_depth_ratio(self) -> float:
+        """窗内 buffer_depth≥7 样本占比（R3 buffer 源解除谓词）。无采样=0.0。"""
+        snap = list(self._fps_samples)
+        if not snap:
+            return 0.0
+        return sum(1 for _, d in snap if d >= self.RECOVER_DEPTH_BOUND) / len(snap)
+
     # ---------- 状态机（FPS 5s 节拍调用） ----------
 
+    # R3 缓降触发/解除边界（native F-8 定案）：触发=窗内 depth<6 占比 ≥0.9，
+    # 解除=窗内 depth≥7 占比 ≥0.9（独立于维护浅门值——维护浅门见 maybe_maintain）
+    SHALLOW_MIN_DEPTH_BOUND = 6
+    RECOVER_DEPTH_BOUND = 7
+    # R1 预算门（native F-7 定案）：滚动窗=最近 3 次执行 elapsed 均值
+    MAINTAIN_BUDGET_MS = 80.0
+    MAINTAIN_BUDGET_WINDOW = 3
+    MAINTAIN_SLOW_STREAK_LIMIT = 2  # 连续慢维护达限→停用浅门
+
     def check(self) -> dict:
-        """节拍评估：基线校准→触发判定→试验观察→状态推进。全捕获。"""
+        """节拍评估：基线校准→触发判定→试验观察→状态推进→pristine 布尔位。
+        全捕获。"""
         try:
             now = self._clock()
             if self._baseline is None:
                 self._maybe_calibrate_baseline(now)
             if self._baseline is not None:
                 self._evaluate(now)
+            # R6 pristine 增速布尔位（native F-6：服务端 5s tick 内计算）
+            self._evaluate_pristine()
             return self.snapshot()
         except Exception as e:
             self._last_error = f"check: {type(e).__name__}: {e}"
@@ -193,73 +447,151 @@ class DegradationDetector:
                 print(f"[DegradationDetector] 基线固定: gen p50={p50:.1f}ms"
                       f"（样本 {n}，首样本后 {elapsed/60:.0f}min）")
 
+    # R3 触发源集合（native F-1 定案）：观察窗到期时任一活跃源未解除 →
+    # persistent。源与谓词：
+    #   gen_p50  触发=p50≥基线×1.5        解除=p50<基线×1.2（既有回落语义）
+    #   gen_p95  触发=p95≥基线×3.5 且持续≥window_s（突发免疫：2min 尖峰不触发）
+    #            解除=p95<基线×2.0（native F-9；时间衰减通路已删除）
+    #   buffer   触发=窗内 depth<6 占比≥0.9  解除=窗内 depth≥7 占比≥0.9
+    #   underrun 触发=depth==0 占比>0.3     解除=占比≤0.3
+    # gen_p50/gen_p95 中位数与分位数天然稀释短突发；buffer/underrun 占比口径
+    # 自带稀释；gen_p95 另加持续时长条件（_p95_hit_since）显式覆盖义务块
+    # 「2min 突发尖峰不触发、持续 >10min 才触发」。
+
+    def _source_hits(self, p50, p95, ur, low_ratio) -> dict:
+        """各触发源当前命中状态（dict[bool]）。"""
+        baseline = self._baseline
+        gen_p50_hit = (p50 is not None and baseline is not None
+                       and p50 >= baseline * self._gen_ratio)
+        # gen_p95：比例命中 且 持续时长达窗（突发免疫）
+        p95_ratio_hit = (p95 is not None and baseline is not None
+                         and p95 >= baseline * self._p95_ratio)
+        now = self._clock()
+        if p95_ratio_hit:
+            if self._p95_hit_since is None:
+                self._p95_hit_since = now
+            p95_hit = (now - self._p95_hit_since) >= self._window_s
+        else:
+            self._p95_hit_since = None
+            p95_hit = False
+        return {
+            'gen_p50': gen_p50_hit,
+            'gen_p95': p95_hit,
+            'buffer': low_ratio >= self._buffer_trigger_ratio,
+            'underrun': ur > self._underrun_ratio,
+        }
+
+    def _source_released(self, p50, p95, ur, rec_ratio, source: str) -> bool:
+        """单源解除谓词（native F-9：恢复=各触发源按源专属谓词解除）。"""
+        baseline = self._baseline
+        if source == 'buffer':
+            return rec_ratio >= self._buffer_recover_ratio
+        if source == 'underrun':
+            return ur <= self._underrun_ratio
+        if source == 'gen_p50':
+            return (p50 is not None and baseline is not None
+                    and p50 < baseline * 1.2)
+        if source == 'gen_p95':
+            return (p95 is not None and baseline is not None
+                    and p95 < baseline * self._p95_recover_ratio)
+        return True  # 未知源视为解除（不卡恢复链）
+
     def _evaluate(self, now: float) -> None:
-        """触发判定与状态推进（基线已固定时）。"""
+        """触发判定与状态推进（基线已固定时）。F-1 升级链扩展版。"""
         p50 = self._window_gen_p50()
+        p95 = self._window_gen_p95()
         ur = self._window_underrun_ratio()
-        gen_hit = p50 is not None and p50 >= self._baseline * self._gen_ratio
-        ur_hit = ur > self._underrun_ratio
+        low_ratio = self._window_low_depth_ratio()
+        rec_ratio = self._window_recover_depth_ratio()
+        hits = self._source_hits(p50, p95, ur, low_ratio)
+        # 观测缓存（5s tick 计算一次，snapshot 只读——HTTP 线程零窗口计算）
+        self._last_gen_p95 = p95
+        self._last_low_ratio = low_ratio
 
         if self._state == 'normal':
-            if gen_hit or ur_hit:
+            fired = [s for s, hit in hits.items() if hit]
+            self._last_active_sources = []
+            if fired:
                 self._state = 'degraded'
                 self._degraded_at = now
                 self._trial_done_at = None
-                self._last_reason = (
-                    f"gen p50={p50:.1f}ms≥基线{self._baseline:.1f}×{self._gen_ratio}"
-                    if gen_hit else f"buffer:0 占比 {ur:.0%}>{self._underrun_ratio:.0%}")
+                self._triggered_sources = set(fired)
+                self._last_reason = '触发源: ' + ','.join(sorted(fired)) + (
+                    f"；gen p50={p50:.1f}ms" if p50 is not None else '')
                 print(f"[DegradationDetector] 劣化触发: {self._last_reason}"
                       f"（告警经 /status degrade_state 由主进程转发）")
         elif self._state == 'degraded':
-            # 试验观察窗（K2）：empty_cache 完成后 observe_s 评估
+            # 试验观察窗（K2）：维护/试验完成后 observe_s 评估（防抖保留）；
+            # F-1 扩展：活跃源=触发源集合中未解除者——任一未解除即升级
+            # persistent（旧代码仅 gen/ur 命中才升级，buffer 源触发后观察窗
+            # 到期无条件滞留 degraded → 无限循环断链）。
             if (self._trial_done_at is not None
                     and now - self._trial_done_at >= self._observe_s):
-                if p50 is not None and p50 <= self._baseline * 1.2:
+                active = [s for s in sorted(self._triggered_sources)
+                          if not self._source_released(p50, p95, ur, rec_ratio, s)]
+                self._last_active_sources = active
+                if not active:
                     self._state = 'normal'
-                    self._last_reason = 'empty_cache 试验有效，回落正常'
+                    self._triggered_sources = set()
+                    self._last_reason = '触发源全部解除，回落正常'
                     print(f"[DegradationDetector] 恢复: {self._last_reason}")
-                elif gen_hit or ur_hit:
+                else:
                     self._state = 'persistent'
                     self._last_reason = (
-                        f"empty_cache 试验后仍劣化（gen p50={p50:.1f}ms）")
+                        f"观察窗到期活跃源未解除: {','.join(active)}")
                     print(f"[DegradationDetector] 持续劣化（升级告警）: "
                           f"{self._last_reason}")
-                else:
-                    # 中间带（±20%~阈值下）：观察期无触发但未完全回落——继续 degraded
-                    self._trial_done_at = now  # 重新开一个观察窗
+            else:
+                self._last_active_sources = [
+                    s for s in sorted(self._triggered_sources)
+                    if not self._source_released(p50, p95, ur, rec_ratio, s)]
+            # 观察窗未到期：维持 degraded（既有防抖语义；源记忆不因 tick 清除）
         elif self._state == 'persistent':
-            if p50 is not None and p50 <= self._baseline * 1.2 and not ur_hit:
+            active = [s for s in sorted(self._triggered_sources)
+                      if not self._source_released(p50, p95, ur, rec_ratio, s)]
+            self._last_active_sources = active
+            if not active:
                 self._state = 'normal'
-                self._last_reason = '持续劣化自行回落'
+                self._triggered_sources = set()
+                self._last_reason = '持续劣化自行回落（源全部解除）'
                 print(f"[DegradationDetector] 恢复: {self._last_reason}")
                 self._cooldown_until = now + self._cooldown_s
 
     # ---------- B 层帧边界周期维护（2026-12-10 四层方案，autoplan rec 批准） ----------
 
-    MAINTAIN_MIN_DEPTH = 6  # 深度门：≥6 帧=240ms 消费余量（buffer_frames=8 配置下）
+    MAINTAIN_MIN_DEPTH = 6  # 深门：normal 态 ≥6 帧=240ms 消费余量（buffer_frames=8 配置下）
     MAINTAIN_GC_BUDGET_MS = 80.0  # gc 计时护栏（C4 定案）：超限本进程停用 gc
 
     def maybe_maintain(self, depth: int,
                        inference_busy: bool = False) -> Optional[dict]:
-        """B 层周期维护（帧边界/深度门/在途顺延/空转跳过/gc 护栏）。全捕获（E1）。
+        """B 层周期维护（帧边界/分档深度门/在途顺延/空转跳过+漂移信号/预算门
+        /gc 分档）。全捕获（E1）。
 
-        门控链（全部 autoplan 定案；Eng F4 钉死门序）：
+        门控链（2026-12-12 根修批次定案；Eng F4 门序不变——在途门仍先于执行）：
         - 间隔门：maintain_interval_s（REALFACE_MAINTAIN_INTERVAL_S 注入，默认
-          1200=20min；0=禁用）——d1' 终门裁决：常开（WDDM 防护先例语义）
-        - 深度门：buffer 深度 ≥6（240ms 消费跑道 > 维护自耗 10-80ms 上界）——
-          忙直播可执行，**不需要空闲窗口**（前批 F2 死锁的修复核心）
-        - 在途门（Eng F2）：`inference_busy`（push 侧推理占用 GPU）时顺延一拍
-          ——维护的 synchronize 是全设备等待，会阻塞到在途推理完成（T3b 释锁
-          后新形态）；顺延单独计数 maintain_defers（不并入 maint_skips），
-          间隔不推进（下个 tick 重试，与深度门同精神）
-        - 空转跳过（c1' 修订，本批 T2）：reserved 与 alloc_retries 均未变 →
-          跳过——**仅 normal 态生效**；degraded/persistent 态跳过条件不适用
-          （S1 实证：稳态推流 reserved 平台期被误判空闲 → 4.7h 零维护 →
-          B 层自愈与观察窗升级链全灭）
-        - 执行：帧边界 synchronize+empty_cache（渲染线程内，缓冲续播观众无感）；
-          每 3 次加 gc.collect()，实测超 80ms 预算则本进程停用 gc（C4）
-        - 回灌（C2 接线）：完成后 note_empty_cache_done(ok) 登记观察窗——
-          degraded→persistent 升级与两级告警保持存活（试验位语义移交为维护登记）
+          1200=20min；0=禁用）
+        - 深度门分档（R1，native F-12 定案）：
+          * buffer 0-2（<浅门下限）：永不维护——underrun 进行时不得雪上加霜
+          * normal 态：≥6（深门不变）
+          * degraded/persistent 态：≥3（浅门=120ms 跑道；≥2 时 80ms 维护必然
+            贴 0 制造 underrun）——**死亡螺旋根修**：旧门 ≥6 在 buffer 恒 3-5.5
+            的劣化期让维护零执行（12h 实测 21 次）
+          * 浅门回退：预算门触发或慢连击达限时浅门不可用（等效回 ≥6）
+        - 在途门（Eng F2）：`inference_busy` 时顺延一拍——浅门下仍优先
+          （门序不变断言）；顺延单独计数 maintain_defers
+        - 空转跳过（normal 态）+ R2 漂移信号：reserved/alloc_retries 未变才
+          跳过——追加「gen p50 相对基线漂移 ≥drift_ratio（默认 1.2）视为不
+          空转」（防碎片在 expandable 段内、reserved 恒定时被误判空闲）；
+          基线未固定期保守维持跳过现状
+        - 预算门（R1，native F-7 定案）：浅门执行前检查滚动执行历史——
+          最近一次执行 elapsed>80ms 即回退浅门（等效 ≥6），执行 ≤80ms 重开；
+          连续 2 次慢维护→本进程停用浅门+观测字段（native F-7：回退期间
+          深门维护照常执行，elapsed≤80ms 自然重开，无冻结死区）
+        - 执行：帧边界 synchronize+empty_cache（渲染线程内，缓冲续播观众
+          无感）；**gc 分档（native F-12）**：浅门运行（degraded/persistent
+          且 depth<6）跳过 gc 分支——浅门单次 ≤80ms 贴线可承受，叠加 gc 最坏
+          160ms 会抽干 2-3 帧跑道；深门保留 gc 分支（gc 类劣化仍留自愈路）
+        - 回灌（C2 接线）：完成后 note_empty_cache_done(ok) 登记观察窗
 
         Returns:
             维护记录 dict（elapsed_ms/freed_mb/gc_ms/reserved_mb/alloc_retries…）；
@@ -271,11 +603,21 @@ class DegradationDetector:
             now = self._clock()
             if now - self._last_maintain_at < self._maintain_interval_s:
                 return None
-            if depth < self.MAINTAIN_MIN_DEPTH:
+            state = self._state
+            # R1 深度门分档（native F-12）：0-2 永不维护；normal 深门 ≥6；
+            # degraded/persistent 浅门 ≥3（停用/回退时等效 ≥6）
+            if state == 'normal':
+                min_depth = self.MAINTAIN_MIN_DEPTH
+            elif (self._shallow_maintain_disabled
+                  or not self._shallow_rearm):
+                min_depth = self.MAINTAIN_MIN_DEPTH
+            else:
+                min_depth = self._shallow_min_depth
+            if depth < min_depth:
                 return None  # 深度门：余量不足时维护会挤占消费跑道
             if inference_busy:
                 # 在途门（Eng F2）：推理占用 GPU，维护顺延一拍（间隔不推进，
-                # 下个 tick 重试）；独立计数保 maint_skips 验收口径纯净。
+                # 下个 tick 重试）；浅门下仍优先（门序不变）。
                 self._maintain_defers += 1
                 return None
             try:
@@ -284,13 +626,22 @@ class DegradationDetector:
                 retries = int(stats.get('num_alloc_retries', 0))
             except Exception:
                 reserved = retries = -1  # 统计不可得 → 不空转跳过（保守执行）
-            if (self._state == 'normal'
+            if (state == 'normal'
                     and reserved >= 0
                     and reserved == self._last_maintain_reserved
                     and retries == self._last_maintain_retries):
-                self._last_maintain_at = now  # 空转也推进间隔（防每 tick 重试）
-                self._maintain_skips += 1
-                return None
+                # R2 漂移信号：gen p50 相对基线漂移 ≥drift_ratio 视为不空转
+                # （碎片可能在 expandable 段内——reserved 恒定但分配变慢）。
+                # 基线未固定期（None）→ drift_active=False → 保守跳过（现状）。
+                p50 = self._window_gen_p50()
+                drift_active = (p50 is not None and self._baseline is not None
+                                and p50 >= self._baseline * self._drift_ratio)
+                if not drift_active:
+                    self._last_maintain_at = now  # 空转也推进间隔（防每 tick 重试）
+                    self._maintain_skips += 1
+                    return None
+            shallow_run = (state != 'normal'
+                           and depth < self.MAINTAIN_MIN_DEPTH)
             t0 = self._clock()
             ok = False
             freed_mb = None
@@ -305,7 +656,10 @@ class DegradationDetector:
             elapsed_ms = (self._clock() - t0) * 1000.0
             gc_ms = None
             self._maintain_count += 1
-            if self._maintain_gc_enabled and self._maintain_count % 3 == 0:
+            # gc 分档（native F-12）：浅门运行跳过 gc（80ms+80ms=160ms 最坏
+            # >120ms 浅门跑道）；深门保留 gc 分支
+            if (not shallow_run and self._maintain_gc_enabled
+                    and self._maintain_count % 3 == 0):
                 import gc as _gc
                 t1 = self._clock()
                 _gc.collect()
@@ -315,6 +669,24 @@ class DegradationDetector:
                     print(f"[DegradationDetector] gc 维护停用（实测 {gc_ms:.0f}ms "
                           f"超预算 {self.MAINTAIN_GC_BUDGET_MS:.0f}ms）——本进程"
                           "后续维护跳过 gc（C4）")
+            # R1 预算门记账（native F-7）：≤80ms 重开浅门；>80ms 回退；
+            # 连续 2 次慢（非 normal 态）→ 停用浅门
+            if elapsed_ms <= self.MAINTAIN_BUDGET_MS:
+                self._shallow_rearm = True
+                self._shallow_slow_streak = 0
+            else:
+                self._shallow_rearm = False
+                if state != 'normal':
+                    self._shallow_slow_streak += 1
+                    if (self._shallow_slow_streak
+                            >= self.MAINTAIN_SLOW_STREAK_LIMIT
+                            and not self._shallow_maintain_disabled):
+                        self._shallow_maintain_disabled = True
+                        print(f"[DegradationDetector] 浅门维护停用（连续 "
+                              f"{self._shallow_slow_streak} 次 elapsed>"
+                              f"{self.MAINTAIN_BUDGET_MS:.0f}ms）——本进程后续"
+                              "degraded 态维护回退深门 ≥6（观测面 "
+                              "maintain_shallow_disabled）")
             self._last_maintain_at = now
             self._last_maintain_reserved = reserved
             self._last_maintain_retries = retries
@@ -322,11 +694,13 @@ class DegradationDetector:
                    'freed_mb': round(freed_mb, 1) if freed_mb is not None else None,
                    'gc_ms': round(gc_ms, 1) if gc_ms is not None else None,
                    'ok': ok, 'count': self._maintain_count,
+                   'shallow_run': shallow_run,
                    'reserved_mb': (round(reserved / (1024 * 1024), 1)
                                    if reserved >= 0 else None),
                    'alloc_retries': retries if retries >= 0 else None}
             self._last_maintain_record = rec
-            print(f"[DegradationDetector] 帧边界维护 #{self._maintain_count}: "
+            print(f"[DegradationDetector] 帧边界维护 #{self._maintain_count}"
+                  f"{'（浅门）' if shallow_run else ''}: "
                   f"{elapsed_ms:.1f}ms 释放 {rec['freed_mb']}MB"
                   + (f" gc {gc_ms:.0f}ms" if gc_ms is not None else ""))
             # C2 回灌：维护完成登记观察窗（试验位语义移交）——观察窗驱动
@@ -359,12 +733,28 @@ class DegradationDetector:
             'degrade_reason': self._last_reason,
             'degrade_empty_cache_count': self._empty_cache_count,
             'degrade_last_error': self._last_error or None,
-            # B 层维护观测（2026-12-10 四层方案 D 层面）
+            # R3 触发源观测（2026-12-12 根修批次）：活跃源集合+窗口指标缓存
+            # （check() 5s tick 计算一次，HTTP 读零窗口计算）
+            'degrade_active_sources': list(getattr(self, '_last_active_sources', [])),
+            'degrade_triggered_sources': sorted(self._triggered_sources),
+            'degrade_gen_p95_ms': (round(self._last_gen_p95, 1)
+                                   if getattr(self, '_last_gen_p95', None) else None),
+            'degrade_buffer_low_ratio': (round(self._last_low_ratio, 3)
+                                         if getattr(self, '_last_low_ratio', None) is not None
+                                         else None),
+            # R6 pristine 增速观测（native F-6：服务端计算、布尔位转发）
+            'pristine_rate_high': self._pristine_rate_high,
+            'pristine_rate_40min': (round(self._last_pristine_rate, 1)
+                                    if self._last_pristine_rate is not None else None),
+            'pristine_threshold': self._pristine_threshold,
+            # B 层维护观测（2026-12-10 四层方案 D 层面 + 本批 R1 预算门字段）
             'maintain_count': self._maintain_count,
             'maintain_skips': self._maintain_skips,
             'maintain_defers': self._maintain_defers,
             'maintain_gc_enabled': self._maintain_gc_enabled,
             'maintain_last': self._last_maintain_record,
+            'maintain_shallow_disabled': self._shallow_maintain_disabled,
+            'maintain_shallow_rearm': self._shallow_rearm,
         }
 
     @property
@@ -379,6 +769,10 @@ class DegradationDetector:
             underrun_ratio=_env_float('REALFACE_DEGRADE_UNDERRUN_RATIO', 0.3),
             window_s=_env_float('REALFACE_DEGRADE_WINDOW_S', 600.0),
             cooldown_s=_env_float('REALFACE_DEGRADE_COOLDOWN_S', 1800.0),
+            # R3 gen p95 触发比例（native L-1/F-10 定案：默认 3.5，构造器钳 ≥2.0）
+            p95_ratio=_env_float('REALFACE_DEGRADE_GEN_P95_RATIO', 3.5),
+            # R2 空转跳过漂移信号阈值（native P3/F-10 定案：默认 1.2，钳 ≥1.0）
+            drift_ratio=_env_float('REALFACE_MAINTAIN_DRIFT_RATIO', 1.2),
         )
         # B 层维护间隔（C3：REALFACE_MAINTAIN_INTERVAL_S，d1' 默认 1200=20min 常开；0=禁用）
         det._maintain_interval_s = max(
@@ -638,6 +1032,16 @@ class RenderLoop:
         except Exception as e:
             print(f"[DegradationDetector] 初始化失败（禁用降级）: {e}")
             self.degrade_detector = None
+        # R5 GPU 物理观测（2026-12-12 根修批次，native F-4/F-5 定案）：独立
+        # daemon 线程+≥30s 缓存节流+timeout 2s+fail-open——FPS 行只读缓存值，
+        # 绝不在渲染线程同步 spawn。轮询失败不影响渲染（线程内全捕获）。
+        self.gpu_telemetry: Optional[GpuTelemetry] = None
+        try:
+            self.gpu_telemetry = GpuTelemetry()
+            self.gpu_telemetry.start()
+        except Exception as e:
+            print(f"[GpuTelemetry] 初始化失败（观测降级）: {e}")
+            self.gpu_telemetry = None
         self._last_idle_frame: Optional[np.ndarray] = None
 
         # 句段音频完成度计数（2026-11-21 音频结尾撕裂修复）：push_full 受理时
@@ -1038,6 +1442,21 @@ class RenderLoop:
                          f" gzoff:{gzoff_n} gzab:{gzab_n}")
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
+                # R5 GPU 物理量（2026-12-12 批次）：只读 GpuTelemetry 缓存值
+                # （独立线程轮询 ≥30s 节流——渲染线程零 spawn；None=n/a
+                # fail-open）。native F-5 定案。
+                try:
+                    if self.gpu_telemetry is not None:
+                        g = self.gpu_telemetry.snapshot()
+                        if g.get('temperature_c') is not None:
+                            extra += (f" gpu:{g['temperature_c']:.0f}C/"
+                                      f"{g.get('clock_mhz') or 0:.0f}MHz/"
+                                      f"{g.get('power_w') or 0:.0f}W/"
+                                      f"{g.get('utilization_percent') or 0:.0f}%")
+                        else:
+                            extra += " gpu:n/a"
+                except Exception:
+                    pass
                 if degrade_tag:
                     extra += degrade_tag
                 if ret_tag:
@@ -2124,6 +2543,14 @@ class RenderLoop:
                 return
             det.record_fps_sample(int(depth))
             det.check()
+            # R6 pristine 采样（native F-6：5s tick 读 CharacterDataPack 累计
+            # 计数——服务端内部计算增速，深夜零推送期不再是盲区）
+            try:
+                cd = getattr(self, '_character_data', None)
+                if cd is not None:
+                    det.record_pristine_sample(int(getattr(cd, 'pristine_fallbacks', 0)))
+            except Exception:
+                pass
             # T2 在途门（Eng F2）：推理占用 GPU 时维护顺延一拍（maintain_defers）
             det.maybe_maintain(int(depth),
                                inference_busy=self._push_inference_busy)

@@ -201,6 +201,7 @@ class RealFaceClient:
         self._last_degrade_state = None
         self._graph_checked = False  # c4'：generator_graph 校验一次旗标
         self._last_underruns = None
+        self._last_pristine_high = False  # R6：pristine 布尔位状态变化转发（初始 False）
         self._underrun_log_at = 0.0
 
     # ---------- 2026-11-17 热切机制批次：配置现读 ----------
@@ -658,6 +659,56 @@ class RealFaceClient:
                         logger.info(
                             f"[realface] 服务端 underrun 观测：累计 {int(underruns)}"
                             f"（本窗 +{delta}）")
+            # R6 pristine 增速告警（2026-12-12 根修批次，native F-6 定案）：
+
+            # 服务端 5s tick 计算 /status pristine_rate_high 布尔位——本桥按
+
+            # 状态变化转发（变更触发天然去重，与 degrade_state 同模式；句频
+
+            # 消费在深夜零推送期是盲区=恰是事发时段，故服务端计算）。
+
+            pristine_high = bool(status.get('pristine_rate_high'))
+
+            if pristine_high != self._last_pristine_high:
+
+                prev_p = self._last_pristine_high
+
+                self._last_pristine_high = pristine_high
+
+                rate_v = status.get('pristine_rate_40min')
+
+                if pristine_high:
+
+                    logger.warning(
+
+                        f"[realface] pristine fallback 增速超阈: {rate_v}/40min"
+
+                        "——预加载窗口供给变慢（与劣化同步的观测信号）")
+
+                    try:
+
+                        from utils import alarm_notifier
+
+                        alarm_notifier.alarm_notice(
+
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+
+                            f"RealFace pristine fallback 增速超阈（{rate_v}/40min）",
+
+                            fix_hint="预加载批次供给变慢前兆观测信号——结合 GPU "
+
+                                     "温度/频率观测（/status gpu_telemetry）判定"
+
+                                     "是否散热/IO 劣化")
+
+                    except Exception:
+
+                        pass
+
+                elif prev_p:
+
+                    logger.info("[realface] pristine 增速回落解除")
+
             if isinstance(underruns, (int, float)):
                 self._last_underruns = int(underruns)
         except Exception:

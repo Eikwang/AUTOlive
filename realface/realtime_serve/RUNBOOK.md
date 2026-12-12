@@ -193,6 +193,65 @@ alloc_retries` 持续增长或 `degrade_state=persistent`（维护无效）→ �
 （`Scripts/gpu_memory_report.py`）；persistent 反复出现即为 C 层热重建的
 立项依据（另批实施）。
 
+## persistent 自动恢复（2026-12-12 根修批次 R4）
+
+**触发**：服务端检测器 `degrade_state=persistent`（观察窗到期任一触发源未
+解除）→ 主进程 60s tick 自动执行服务级重启（复用空闲自愈机械，**不带空闲
+门**——persistent 必在句中）。**默认启用**（`persistent_auto_restart: true`，
+settings+config realface_realtime 节双键；置 false 禁用）。
+
+**中断预算（显式接受）**：~30s（实测就绪 23s+余量）+在途断句音频丢弃。
+**呈现写实**：虚拟摄像头随服务进程注销，OBS 侧表现为「源掉线」+黑屏（由
+OBS 决定）+字幕链路告知——**不承诺最后帧**（native F-3：进程内热重建才能
+保帧，热重建 DEFER 于 TODOS）。建议 OBS 侧配置「源掉线时保持黑屏不报错弹窗」。
+
+**失败退避（native F-2）**：成功后冷却 1800s；失败冷却 ≥1800s；**连续 3 次
+失败停止自动重试**并 alarm_error 转人工（处理完成后画面设置页手动重启即
+复位）。无存活句柄（服务非本 webui 拉起）保守放弃并 alarm_error（native F-5）。
+决策独立于 `restart_interval_s`（T3 默认 0 禁用不影响 R4）。
+
+**诊断决策树（物理底因定案，native F1 判据写死）**：结合 `/status
+gpu_telemetry`（R5 观测）——
+1. 温度持续 **>85°C**（与劣化时段相关）→ 散热处置（清灰/风道/降功耗墙）；
+2. 频率掉档（clock_mhz 显著低于基线）与劣化时段相关、温度正常 → 功耗墙/
+   驱动路线（驱动回滚/供电检查）；
+3. 温度与频率均正常 → allocator/WDDM 路线（含 PYTORCH_CUDA_ALLOC_CONF
+   其他碎片化参数调优——garbage_collection_threshold 等）。
+三处置候选已预登记 TODOS（R5 数据定案后启动对应批次）。
+
+## GPU 物理观测（2026-12-12 根修批次 R5）
+
+`/status gpu_telemetry`（与 FPS 行 `gpu:` 标签同源缓存）：独立 daemon 线程
+轮询 nvidia-smi（≥30s 节流+子进程 timeout 2s+失败 fail-open——**渲染线程
+零 spawn**）。字段：`temperature_c/clock_mhz/power_w/fan_percent/
+utilization_percent/memory_used_mb`（设备级）+`per_process_memory`（每进程
+仅显存；**WDDM 下 per-process 利用率不可得**——11-07 显存残留批次实证，
+N/A 显式留空=合法降级）+`age_s`（缓存时效）+`last_error`。轮询失败时 FPS 行
+显示 `gpu:n/a`，`/status` 字段缺省——观测不成为新劣化源。
+
+## pristine 增速观测（2026-12-12 根修批次 R6）
+
+`/status pristine_rate_high` 布尔位+`pristine_rate_40min`（服务端 5s tick
+内部计算 40min 窗增速——句频消费在深夜零推送期是盲区，恰是事发时段）。
+阈值 `REALFACE_PRISTINE_FALLBACK_ALERT_RATE`（默认 1500 次/40min，健康值
+~260 的 ~6 倍；**0=禁用**，钳 ≥100）；解除迟滞=回落 <750（阈值/2，防边界
+振荡）。主进程桥按状态变化转发告警（变更触发天然去重）。增速超阈=预加载
+批次供给变慢前兆——结合 gpu_telemetry 判定是否散热/IO 劣化。
+
+## REALFACE_* 环境键登记表（2026-12-12 批次；语义+拟合来源+预期寿命）
+
+| 键 | 默认 | 钳制 | 拟合来源 | 预期寿命 |
+|----|------|------|----------|----------|
+| `REALFACE_DEGRADE_GEN_P95_RATIO` | 3.5 | ≥2.0 | 12-11 夜 12h 单场（健康 1.8-2.7×/事发 3.8×-22×） | 物理底因定案后复核 |
+| `REALFACE_MAINTAIN_DRIFT_RATIO` | 1.2 | ≥1.0 | 同上（早期劣化带 1.0×-1.5×） | 同上 |
+| `REALFACE_PRISTINE_FALLBACK_ALERT_RATE` | 1500/40min | ≥100；0=禁用 | 同上（健康 ~260/后期 3000-4000） | 同上 |
+| `REALFACE_MAINTAIN_INTERVAL_S` | 1200 | ≥0（0=禁用） | 2026-12-10 四层方案 | 长期（WDDM 防护） |
+| `REALFACE_DEGRADE_WINDOW_S` | 600 | ≥60 | 2026-12-09 劣化批次 | 长期 |
+
+**验收注记（native F-12/F-8）**：degraded 触发提前（buffer 缓降占比 ≥0.9
+即告警）**≠验收失败**——buffer 5-6 区间=已 degraded 被管理（维护浅门 ≥3
++预算门兜底）；验收看 underrun 增速与末段 FPS/buffer，不看「零 degraded」。
+
 ## 常见问题与处置
 
 ### 画面卡顿 / underruns 持续增加

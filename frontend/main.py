@@ -906,6 +906,17 @@ class AutoliveApp:
                 "maintain_interval_s", 1200.0))
         except Exception as e:
             logger.warning(f"维护间隔注入失败（服务端用默认值）: {e}")
+        # R2/R3/R6 新键注入（2026-12-12 根修批次：漂移信号/p95 触发/pristine
+        # 增速阈值——服务端 from_env 读取并钳制；直接赋值 override 同 N1 先例）
+        try:
+            os.environ["REALFACE_MAINTAIN_DRIFT_RATIO"] = str(_float_cfg(
+                "maintain_drift_ratio", 1.2))
+            os.environ["REALFACE_DEGRADE_GEN_P95_RATIO"] = str(_float_cfg(
+                "degrade_gen_p95_ratio", 3.5))
+            os.environ["REALFACE_PRISTINE_FALLBACK_ALERT_RATE"] = str(_float_cfg(
+                "pristine_fallback_alert_rate", 1500.0))
+        except Exception as e:
+            logger.warning(f"R2/R3/R6 新参数注入失败（服务端用默认值）: {e}")
         cmd += ["--host", "127.0.0.1"]
         cmd += ["--port", str(port)]
 
@@ -964,9 +975,10 @@ class AutoliveApp:
         """HTTP 判活 + 空闲面探测（/status seg_chunk_total；3s 超时）。
 
         Returns:
-            (alive, seg_chunk_total, runtime_s)——/status 不可达时
-            (False, None, None)；runtime_s 取自运行时文件 mtime
+            (alive, seg_chunk_total, runtime_s, degrade_state)——/status 不可达时
+            (False, None, None, None)；runtime_s 取自运行时文件 mtime
             （write_runtime 在拉起时写=mtime 即服务起点，重启自动归零）。
+            degrade_state=R4 persistent 自动恢复数据源（2026-12-12 批次）。
         """
         from utils.realface_realtime.runtime import _runtime_file, read_runtime
         rt = {}
@@ -984,6 +996,7 @@ class AutoliveApp:
             pass
         alive = False
         seg_chunk_total = None
+        degrade_state = None
         try:
             import requests as _rq
             r = _rq.get(f'http://127.0.0.1:{port}/status', timeout=3)
@@ -991,9 +1004,10 @@ class AutoliveApp:
                 data = r.json()
                 alive = data.get('state') == 'running'
                 seg_chunk_total = data.get('seg_chunk_total')
+                degrade_state = data.get('degrade_state')
         except Exception:
             pass  # fail-safe：探测失败视为不可判
-        return alive, seg_chunk_total, runtime_s
+        return alive, seg_chunk_total, runtime_s, degrade_state
 
     def _realface_last_push_age(self):
         """主系统 /realface_status → last_push_time 距今秒数（E2 在途保护窗）。
@@ -1019,12 +1033,24 @@ class AutoliveApp:
         """空闲窗口重启执行（句柄树杀→_start_realface_realtime 幂等重拉）。
 
         Returns:
-            True=重拉成功；句柄缺失（服务非本 webui 拉起）保守放弃返回 False。
+            True=重拉成功；句柄缺失（服务非本 webui 拉起）保守放弃返回 False
+            ——native F-5（2026-12-12 批次）：保守放弃同步升级 alarm_error
+            （旧实现仅 logger.warning 静默失效=R4 验收标准「自动恢复生效」
+            的静默落空路径）。
         """
         proc = self.my_subprocesses.get('realface_realtime')
         if proc is None or proc.poll() is not None:
             logger.warning("[realface-restart] 无存活服务句柄（服务可能非本 webui "
                            "拉起）——保守放弃自愈重启，等待用户处理")
+            try:
+                from utils import alarm_notifier
+                alarm_notifier.alarm_error(
+                    alarm_notifier.MODULE_DIGITAL_HUMAN,
+                    "RealFace 自动重启放弃：无存活服务句柄（服务非本 webui 拉起）",
+                    fix_hint="服务可能被外部启动或句柄丢失——自动恢复无法执行，"
+                             "请在画面设置页手动重启服务")
+            except Exception:
+                pass
             return False
         try:
             proc.terminate()
@@ -1043,12 +1069,145 @@ class AutoliveApp:
         # runtime 文件 mtime 已被 write_runtime 刷新=计时归零（C1/E4 定案）
         return bool(ok)
 
+    # -------------------- persistent 自动恢复（2026-12-12 根修批次 R4） --------------------
+
+    R4_SUCCESS_COOLDOWN_S = 1800.0   # 成功冷却（对齐 REALFACE_DEGRADE_COOLDOWN_S，native F-2 定案）
+    R4_FAIL_COOLDOWN_S = 1800.0      # 失败冷却 ≥1800s
+    R4_MAX_FAIL_STREAK = 3           # 连续失败达限 → 停止自动重试转人工
+
+    @staticmethod
+    def _realface_persistent_decision(*, enabled, service_alive, degrade_state,
+                                      now_s, last_success_at, last_fail_at,
+                                      fail_streak, halted,
+                                      success_cooldown_s=R4_SUCCESS_COOLDOWN_S,
+                                      fail_cooldown_s=R4_FAIL_COOLDOWN_S,
+                                      max_fail_streak=R4_MAX_FAIL_STREAK):
+        """persistent 自动恢复判定（纯函数，T4 单测面；native F-2/F-11 定案）。
+
+        与 T3 空闲门决策（_realface_restart_decision）的差异：
+        - **不带空闲门**——persistent 必在句中（frontend/main.py:955-958 前科
+          实证：带空闲门的字面复用永不触发）
+        - 触发源=degrade_state=='persistent'（服务端检测器分级，非时间阈值）
+        - 决策独立于 restart_interval_s 开关（T3 默认 0 禁用不得短路 R4）
+
+        Returns:
+            'restart'——开关启用+服务存活+persistent+冷却外+未达失败上限+未人工 halt；
+            None——其余（含输入损坏 fail-safe 不重启）。
+        """
+        try:
+            if halted:
+                return None  # 连续失败达限已转人工：停止自动重试
+            if not enabled:
+                return None  # 禁用四件套之开关（settings/config/内联）
+            if not service_alive:
+                return None  # 服务不在跑：无自愈对象
+            if degrade_state != 'persistent':
+                return None  # 仅 persistent 态触发（degraded 走 empty_cache 自愈）
+            if fail_streak is not None and int(fail_streak) >= int(max_fail_streak):
+                return None  # 失败达限（双保险——halted 为主判）
+            if last_success_at is not None and now_s - float(last_success_at) < float(success_cooldown_s):
+                return None  # 成功冷却内
+            if last_fail_at is not None and now_s - float(last_fail_at) < float(fail_cooldown_s):
+                return None  # 失败冷却内（native F-2：防杀/拉风暴）
+            return 'restart'
+        except (TypeError, ValueError):
+            return None
+
+    def _realface_persistent_tick(self):
+        """R4 60s tick：探测 degrade_state→决策→执行→退避记账。全捕获。
+
+        状态（lazy 实例字段 _realface_r4_state）：last_success_at/last_fail_at/
+        fail_streak/halted。成功→冷却+清连击；失败→冷却+连击；连续 3 次失败
+        →halted+alarm_error 转人工（native F-2）；无句柄放弃由
+        _realface_idle_restart 内 alarm_error（native F-5）。"""
+        state = getattr(self, '_realface_r4_state', None)
+        if state is None:
+            state = {'last_success_at': None, 'last_fail_at': None,
+                     'fail_streak': 0, 'halted': False}
+            self._realface_r4_state = state
+        try:
+            cfg = {}
+            try:
+                cfg = self.config._config.get('realface_realtime', {}) or {}
+            except Exception:
+                pass
+            # 禁用四件套之内联回退：键缺失/损坏 → 默认 True（native L-3 默认启用）
+            try:
+                enabled = bool(cfg.get('persistent_auto_restart', True))
+            except Exception:
+                enabled = True
+            alive, _seg, _runtime_s, degrade_state = self._realface_probe_service()
+            now_s = time.time()
+            decision = self._realface_persistent_decision(
+                enabled=enabled, service_alive=alive,
+                degrade_state=degrade_state, now_s=now_s,
+                last_success_at=state['last_success_at'],
+                last_fail_at=state['last_fail_at'],
+                fail_streak=state['fail_streak'], halted=state['halted'])
+            if decision != 'restart':
+                return
+            logger.warning(
+                f"[realface-r4] 服务 persistent 持续劣化——执行自动恢复重启"
+                f"（失败连击 {state['fail_streak']}/{self.R4_MAX_FAIL_STREAK}）")
+            ok = self._realface_idle_restart()
+            if ok:
+                state['last_success_at'] = now_s
+                state['fail_streak'] = 0
+                state['halted'] = False
+                logger.info("[realface-r4] persistent 自动恢复重启完成"
+                            "（中断预算 ~30s：实测就绪 23s+余量；在途断句音频"
+                            "丢弃已显式接受——RUNBOOK persistent 处置节）")
+                try:
+                    from utils import alarm_notifier
+                    alarm_notifier.alarm_notice(
+                        alarm_notifier.MODULE_DIGITAL_HUMAN,
+                        "RealFace persistent 自动恢复重启完成（长直播劣化止血；"
+                        "输出中断 ~30s 已接受）")
+                except Exception:
+                    pass
+            else:
+                state['last_fail_at'] = now_s
+                state['fail_streak'] = int(state['fail_streak']) + 1
+                logger.error(f"[realface-r4] persistent 自动恢复重启失败"
+                             f"（连击 {state['fail_streak']}）")
+                if int(state['fail_streak']) >= self.R4_MAX_FAIL_STREAK:
+                    state['halted'] = True  # 停止自动重试转人工
+                    try:
+                        from utils import alarm_notifier
+                        alarm_notifier.alarm_error(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            f"RealFace 自动恢复连续 {state['fail_streak']} 次失败"
+                            "——已停止自动重试，需人工处置",
+                            fix_hint="查看 log/realface_realtime.log 与 webui 日志"
+                                     "定位失败原因（端口占用/启动崩溃）；处理后"
+                                     "画面设置页手动重启即可复位")
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        from utils import alarm_notifier
+                        alarm_notifier.alarm_error(
+                            alarm_notifier.MODULE_DIGITAL_HUMAN,
+                            f"RealFace persistent 自动恢复重启失败（第 "
+                            f"{state['fail_streak']} 次）",
+                            fix_hint=f"失败冷却 {self.R4_FAIL_COOLDOWN_S:.0f}s 后"
+                                     "自动重试；连续 3 次失败将停止自动并转人工")
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.error(f"[realface-r4] persistent tick 异常（fail-safe 跳过）: {e}")
+
     def _realface_restart_scheduler_loop(self):
-        """调度线程目标：60s tick 判定+执行（T3；完成/失败均 alarm_notifier）。"""
+        """调度线程目标：60s tick（R4 persistent 恢复先行，独立于 restart_interval_s；
+        T3 空闲自愈判定+执行，完成/失败均 alarm_notifier）。"""
         import requests as _rq  # noqa: F401（探测函数内部各自导入）
         while True:
             time.sleep(60)
             try:
+                # R4 persistent 自动恢复（2026-12-12 批次；**先于 T3 禁用路径**
+                # ——决策独立于 restart_interval_s，native F-11：T3 默认 0 禁用
+                # 不得短路 R4）
+                self._realface_persistent_tick()
                 cfg = {}
                 try:
                     cfg = self.config._config.get('realface_realtime', {}) or {}
@@ -1060,7 +1219,7 @@ class AutoliveApp:
                     interval = 0.0  # C1：值损坏按禁用处理（fail-safe 与 0=禁用一致）
                 if interval <= 0:
                     continue  # 禁用路径（0=禁用；2026-12-10 四层方案 d1a 翻转：F2 忙直播无空闲窗口自愈永不触发+F1 设备独占，T3 退役为手动兜底）
-                alive, seg_total, runtime_s = self._realface_probe_service()
+                alive, seg_total, runtime_s, _deg = self._realface_probe_service()
                 if not alive:
                     continue  # 服务不在跑：无自愈对象
                 decision = self._realface_restart_decision(

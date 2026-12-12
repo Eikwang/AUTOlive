@@ -398,6 +398,21 @@ _REALFACE_REALTIME_DEFAULTS: Dict[str, Any] = {
     "degrade_gen_ratio": 1.5,
     "degrade_underrun_ratio": 0.3,
     "degrade_cooldown_s": 1800,
+    # persistent 自动恢复（2026-12-12 根修批次 R4，autoplan rec 批准）：服务端
+    # degrade_state=persistent 时自动重启服务（native F-3 定案默认机制=服务级
+    # 重启，复用 _realface_idle_restart 机械；失败退避 1800s/连续 3 次停自动
+    # 转人工 native F-2）。**默认启用**（native L-3 定案）——persistent 态无
+    # 自愈路径时只能人工重启（12h 实测 08:42-09:05 persistent 144 行零干预）。
+    # 禁用四件套：settings（本键）+config（realface_realtime 节同键）+内联回退
+    # （main.py cfg 读取 try/except 默认 True）+RUNBOOK（persistent 处置节）。
+    # 中断预算 ~30s（实测就绪 23s+余量）+在途断句音频丢弃，显式接受；
+    # 呈现写实「OBS 源掉线+字幕链路告知」（虚拟摄像头随进程注销，native F-3）。
+    "persistent_auto_restart": True,
+    # R2/R3/R6 新参数（2026-12-12 根修批次；服务端 from_env 读取并钳制——
+    # drift 钳 ≥1.0/gen_p95 钳 ≥2.0/pristine 钳 ≥100 且 0=禁用）
+    "maintain_drift_ratio": 1.2,
+    "degrade_gen_p95_ratio": 3.5,
+    "pristine_fallback_alert_rate": 1500,
 }
 
 _FASTRAG_DEFAULTS: Dict[str, Any] = {
