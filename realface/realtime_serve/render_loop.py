@@ -2414,53 +2414,64 @@ class RenderLoop:
             character_data.wait_for_frame(video_idx, timeout_s=0.06)
         except Exception:
             pass  # fail-open：等待失败走 get_frame 判定
-        orifra, cropped, meta, facemark, pre_mask = character_data.get_frame(video_idx)
 
-        # R1' 渲染线程去磁盘化（2026-12-12 run2 批次，autoplan rec 批准）：
-        # 窗口 miss（orifra/cropped is None——get_frame 不再同步读盘）→ 产线侧
-        # 重发（native F1 三条规定+native F2 背压）：
-        #   (a) miss 帧 audio_meta 已照常入 prebuffer（上方段——音频时间线与
-        #       像素解耦）；重入帧带 pixel-only 标志、显示侧对其跳过 pop
-        #   (b) filler 帧（_last_idle_frame/_last_rendered_frame）零 prebuffer pop
-        #   (c) 重发帧 audio_start 旗标置 False（防 audio_player.reset 爆音）
-        #   背压：重入 put bounded timeout（≤1 帧/40ms）——满载放弃转静默兜底
-        #   饱和：连续 miss ≥8（0.3s）纯兜底模式停止重入，命中后恢复
-        #   计数：frame_miss_resends 独立累计（underruns 口径不变）+连续 miss
-        if orifra is None or cropped is None:
-            t_miss_0 = time.perf_counter()
+        # R1'' miss 判定前置（2026-12-12 深夜根修批）：**在音频消费之前**判定
+        # 窗口命中——miss 则 chunk 留在 lip 队列不消费（音频指针不动=音频等
+        # 口型，与 hold 帧语义同构）、静音 meta 保 DAC 节拍、重发上一帧。
+        # 修复 run2 缺陷：判定后置导致 chunk 已入 prebuffer+pixel-only 跳过
+        # pop=prebuffer 只进不出→audio_prebuffer.put 阻塞死锁（实播两连败）。
+        if not character_data.peek_frame_ready(video_idx):
             with self._miss_lock:
                 self._frame_miss_consecutive += 1
                 miss_n = self._frame_miss_consecutive
-            # 产线侧像素来源三分（native F1 机制）：句中=_last_rendered_frame/
-            # 闭口=_last_idle_frame/进程首批=跳过本拍（显示侧 _last_sent 兜底）
-            resend = None
-            if miss_n < 8:  # 饱和阈值：连续 ≥8 进入纯兜底
-                resend = self._last_rendered_frame
-                if resend is None:
-                    resend = self._last_idle_frame
-            if resend is not None and self.frame_buffer is not None:
-                resend_meta = None
-                if audio_meta is not None:
-                    # 重入帧带当帧 audio_meta（chunk 配对不孤儿）但 audio_start
-                    # 置 False（native F1(c)：防 audio_player.reset 爆音）+
-                    # pixel-only 标志（native F1(a)：显示侧跳过 prebuffer pop）
-                    resend_meta = dict(audio_meta)
-                    resend_meta['audio_start'] = False
-                    resend_meta['pixel_only'] = True
+            # 静音保活 meta（与 hold 帧同构——音频等口型；无 seg 标不计完成度）
+            silent_meta = {'audio': np.zeros(16000 // self.target_fps,
+                                            dtype=np.float32),
+                           'audio_start': False}
+            if self.audio_prebuffer is not None:
                 try:
-                    placed = self.frame_buffer.put(resend, meta=resend_meta,
-                                                   timeout=0.04)
+                    self.audio_prebuffer.put(silent_meta, timeout=0.04)
                 except Exception:
-                    placed = False  # 满载/异常=放弃重入转静默兜底（native F2）
-                if placed:
-                    with self._miss_lock:
-                        self._frame_miss_resends += 1
-                    timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
-                    self._record_timings(timings)
-                    self._frame_index += 1
-                    return
-            # 静默兜底：本拍跳过产帧（显示侧 _last_sent 欠载重发接管，
-            # underrun 口径不变）；chunk 已入 prebuffer——音频时间线不受影响
+                    pass  # 满载放弃（静音可丢——不影响有效语音）
+            # 重发上一帧（饱和 ≥8 后纯静音拍——显示侧 _last_sent 兜底）
+            if miss_n < 8 and self.frame_buffer is not None:
+                resend = self._last_rendered_frame or self._last_idle_frame
+                if resend is not None:
+                    try:
+                        self.frame_buffer.put(resend, meta=silent_meta,
+                                              timeout=0.04)
+                        with self._miss_lock:
+                            self._frame_miss_resends += 1
+                    except Exception:
+                        pass  # 满载放弃（native F2）
+            timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
+            self._record_timings(timings)
+            return
+
+        orifra, cropped, meta, facemark, pre_mask = character_data.get_frame(video_idx)
+
+        # R1'' 二线降级（罕见竞态：peek 命中后窗口切换）——get_frame miss 时
+        # chunk 已消费：单帧静音回退（40ms，可听感极小）+重发上一帧。
+        if orifra is None or cropped is None:
+            with self._miss_lock:
+                self._frame_miss_resends += 1
+                self._frame_miss_consecutive += 1
+            silent_meta = {'audio': np.zeros(16000 // self.target_fps,
+                                            dtype=np.float32),
+                           'audio_start': False}
+            if (self.audio_prebuffer is not None
+                    and self.frame_buffer is not None):
+                try:
+                    self.audio_prebuffer.put(silent_meta, timeout=0.04)
+                except Exception:
+                    pass
+                resend = self._last_rendered_frame or self._last_idle_frame
+                if resend is not None:
+                    try:
+                        self.frame_buffer.put(resend, meta=silent_meta,
+                                              timeout=0.04)
+                    except Exception:
+                        pass
             timings['total'] = (time.perf_counter() - t_total_0) * 1000.0
             self._record_timings(timings)
             return

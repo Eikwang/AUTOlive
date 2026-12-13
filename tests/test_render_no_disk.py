@@ -130,3 +130,25 @@ def test_miss_resend_default_disabled():
         with pytest.raises(ValueError):
             pack.get_frame(5)
     assert calls['n'] == 1  # disk fallback 触达（旧行为）
+
+# ---------------- R1'' 前置判定语义守卫（2026-12-12 深夜根修批）——
+# miss 判定前置到音频消费之前：chunk 留队列不消费（音频指针不动）、静音
+# meta 保 DAC 节拍、prebuffer FIFO 守恒（run2 pixel-only 死锁的回归防线）
+
+def test_peek_frame_ready_zero_side_effect():
+    """peek 零副作用：窗口命中/miss 判定不改变 preloader 状态。"""
+    pack = _make_pack(mock.Mock(), hits={3})
+    assert pack.peek_frame_ready(3) is True
+    assert pack.peek_frame_ready(5) is False
+    # 判定后再 get_frame 状态一致（peek 无消费）
+    assert pack.peek_frame_ready(3) is True
+
+
+def test_peek_fail_open_on_broken_cache(monkeypatch):
+    """peek fail-open：segment cache 异常 → False（调用方按 miss 重发——
+    不抛、不阻塞渲染线程）。"""
+    pack = CharacterDataPack.__new__(CharacterDataPack)
+    pack.current_segment = '01'
+    pack._segment_cache = {}  # 空缓存→KeyError→fail-open False
+    pack._preloader = _FakePreloader(hits=set())
+    assert pack.peek_frame_ready(0) is False

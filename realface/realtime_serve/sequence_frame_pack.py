@@ -1203,6 +1203,22 @@ class CharacterDataPack:
         except Exception:
             return False  # fail-open：调用方走重发路径
 
+    def peek_frame_ready(self, idx: int) -> bool:
+        """R1'' miss 判定前置（2026-12-12 深夜根修批）：窗口命中零副作用判定
+        ——在音频消费（_next_lip_frame）**之前**调用，miss 则调用方直接重发
+        上一帧（chunk 留在 lip 队列不消费=音频指针不动，与 hold 帧语义同构：
+        音频等口型）。修复 run2 缺陷：miss 判定后置导致 chunk 已消费入
+        prebuffer+pixel-only 跳过 pop=prebuffer 只进不出→audio_prebuffer.put
+        阻塞死锁（实播两连败）。"""
+        try:
+            data = self._segment_cache[self.current_segment]
+            actual = idx % data['total_frames']
+            preloader = self._preloader
+            return (preloader.get_orifra(actual) is not None
+                    and preloader.get_crop(actual) is not None)
+        except Exception:
+            return False  # fail-open：判定失败按 miss 处理（调用方重发）
+
     def get_frame(self, idx: int) -> Tuple:
         """Get frame at index from current segment (batch-preloaded).
 
