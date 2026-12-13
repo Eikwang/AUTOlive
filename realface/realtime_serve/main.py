@@ -390,13 +390,28 @@ def setup_service(config: Config, no_unitycapture: bool = False,
                 resolution = character_data.resolution
                 cam_h, cam_w = resolution
                 print(f"Character resolution: {resolution} -> Camera: {cam_w}x{cam_h}")
-            unity_capture = UnityCaptureSender(
-                width=cam_w,
-                height=cam_h,
-                fps=config.target_fps,
-                backend='unitycapture'
-            )
-            sender_fn = unity_capture.send
+            # L3 解耦（2026-12-13 商用级根治批次，autoplan rec 批准）：
+            # REALFACE_CAM_DAEMON=1（默认）→ sender=FrameRingWriter（写共享
+            # 内存 ring，摄像头发送由独立守护进程持有 pyvirtualcam——推理
+            # 进程重启零观感）；=0 回退内嵌 UnityCaptureSender（旧模式）。
+            cam_daemon_mode = str(os.environ.get('REALFACE_CAM_DAEMON', '1')).strip() not in ('0', 'false', 'False')
+            if cam_daemon_mode:
+                from realtime_serve.frame_ring import FrameRingWriter
+                ring_name = os.environ.get('REALFACE_RING_NAME', 'autolive_cam_ring')
+                frame_ring = FrameRingWriter(name=ring_name, width=cam_w,
+                                             height=cam_h,
+                                             fps=config.target_fps)
+                sender_fn = frame_ring.send
+                print(f"Camera output: FrameRingWriter (L3 daemon decoupled, "
+                      f"ring={ring_name}, {cam_w}x{cam_h})")
+            else:
+                unity_capture = UnityCaptureSender(
+                    width=cam_w,
+                    height=cam_h,
+                    fps=config.target_fps,
+                    backend='unitycapture'
+                )
+                sender_fn = unity_capture.send
         except Exception as e:
             print(f"Warning: Could not initialize UnityCapture: {e}")
             print("Service will run without virtual camera output.")

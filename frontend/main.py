@@ -920,6 +920,33 @@ class AutoliveApp:
         cmd += ["--host", "127.0.0.1"]
         cmd += ["--port", str(port)]
 
+        # L3 摄像头守护进程托管（2026-12-13 商用级根治批次，autoplan rec）：
+        # 长驻持有 pyvirtualcam 句柄+ring 读端——推理进程 R4 重启零观感（OBS
+        # 持续有帧）。先于推理进程启动；推理重启（树杀）不触及本进程（独立
+        # ManagedProcess 注册，stop_programs 独立停止）。
+        cam_daemon_enabled = str(os.environ.get('REALFACE_CAM_DAEMON',
+                                                '1')).strip() not in ('0', 'false', 'False')
+        if cam_daemon_enabled and 'realface_cam_daemon' not in self.my_subprocesses:
+            try:
+                interpreter_rt = interpreter  # :724 resolve_interpreter 已赋值
+                daemon_cmd = [interpreter_rt, "-m", "realtime_serve.camera_daemon",
+                              "--ring-name", "autolive_cam_ring"]
+                daemon_log = os.path.join(log_dir if 'log_dir' in dir() else str(get_log_dir()),
+                                          "realface_cam_daemon.log")
+                daemon_f = open(daemon_log, "ab", buffering=0)
+                d_stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                daemon_f.write(f"\n===== 启动 {d_stamp} =====\n".encode("utf-8"))
+                daemon_proc = subprocess.Popen(
+                    daemon_cmd, cwd=realface_dir, shell=False,
+                    stdout=daemon_f, stderr=subprocess.STDOUT,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self.my_subprocesses["realface_cam_daemon"] = daemon_proc
+                self._realface_cam_daemon_log_f = daemon_f  # 保引用防 GC
+                logger.info(f"运行程序: realface_cam_daemon（PID {daemon_proc.pid}，"
+                            "L3 摄像头守护——推理重启零观感）")
+            except Exception as e:
+                logger.warning(f"camera_daemon 拉起失败（回退内嵌摄像头模式）: {e}")
+
         try:
             # 显式 shell=False + list 传参（native H1：路径含空格/中文不会被 cmd.exe 打碎）
             # stdout/stderr 落盘（2026-10-16 排障缺口：realtime_serve 全 print 输出

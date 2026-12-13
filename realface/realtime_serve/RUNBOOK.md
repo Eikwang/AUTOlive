@@ -297,6 +297,28 @@ PrefetchLoader）——切换零冷启动窗口；未就绪时渲染线程帧头
 
 **背景**：三次实播 underrun 34566/26769/2950 而检测器恒 normal；gen p50 仅 +18% 远低于 1.5× 门——劣化幅度与检测阈值错配是盲区根因。CUDA 累积劣化根治=C 层热重建（TODOS）或本门驱动自动重启。
 
+## 摄像头解耦+商用级分层架构（2026-12-13 根治批次 L3，autoplan rec 批准）
+
+**架构**：推理进程（可重启，CUDA 劣化归零）与摄像头发送守护进程（长驻，持有
+pyvirtualcam 句柄）通过共享内存 ring（`autolive_cam_ring`，双槽交替+seq 单调）
+传输帧——**推理进程重启零观感**（守护进程重发上一帧，OBS 持续有信号）。
+
+**组件**：
+- `frame_ring.py`：FrameRingWriter（推理侧 sender 接口同款）/FrameRingReader
+  （守护侧）——双槽交替+generation（分辨率变化重开摄像头）+心跳+shutdown
+- `camera_daemon.py`：守护进程入口（`python -m realtime_serve.camera_daemon`）——
+  由主系统托管（`realface_cam_daemon`，先于推理启动；推理重启不触及）
+- 推理侧接入：`REALFACE_CAM_DAEMON=1`（默认）→sender=FrameRingWriter；
+  =0 回退内嵌 UnityCaptureSender（旧模式）
+
+**分层防御**：L1 观测（fmis/switch_cold_paths/gpu_telemetry/underrun_rate）
+→L2 止血（underrun 增速门→persistent→R4 自动重启——解耦后零观感）→L3 解耦
+（本节）→L4 错峰定期重启（restart_interval_s=6h 重新启用）→L5 CUDA allocator
+诊断（TODOS）。
+
+**运维**：守护进程日志 `log/realface_cam_daemon.log`；推理重启期间守护日志
+出现"写侧心跳超时——转重发模式"（预期）+恢复时"写侧心跳恢复"。
+
 ## 常见问题与处置
 
 ### 画面卡顿 / underruns 持续增加

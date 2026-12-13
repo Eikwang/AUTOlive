@@ -387,12 +387,13 @@ _REALFACE_REALTIME_DEFAULTS: Dict[str, Any] = {
     "gaze_correction": "adaptive",
     "gaze_convergence": 0.05,
     # 长直播劣化探针+自愈（2026-12-09 批次；2026-12-10 四层方案 d1' 终门裁决翻转）：
+    # 2026-12-13 L3 解耦后重新启用（见 run2 根治批）——空闲重启零观感。
     # restart_interval_s=T3 空闲自愈重启——**默认 0 禁用**（F2 忙直播无 60s 空闲
     # 窗口自愈永不触发 + F1 服务进程独占虚拟摄像头/音频，重启即 OBS 空窗）；
     # 保留手动兜底（画面设置页重启）。degrade_* 四键=检测器参数（REALFACE_DEGRADE_*
     # 注入）。maintain_interval_s=B 层帧边界周期维护（REALFACE_MAINTAIN_INTERVAL_S
     # 注入，d1a 终门=20min 常开；0=禁用）——忙直播可执行的 WDDM 防护。
-    "restart_interval_s": 0,
+    "restart_interval_s": 21600,  # 2026-12-13 L3 解耦后重新启用（run2 根治批 Phase 3——空闲重启零观感）
     "maintain_interval_s": 1200,
     "degrade_window_s": 600,
     "degrade_gen_ratio": 1.5,
