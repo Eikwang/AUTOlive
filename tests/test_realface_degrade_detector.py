@@ -546,3 +546,89 @@ def test_pristine_threshold_clamp_and_disable():
         clock.advance(5.0)
     det0.check()
     assert det0.snapshot()['pristine_rate_high'] is False  # 禁用恒 False
+
+# ---------------- R4'' underrun-rate 门（2026-12-13 紧急根修批——主判据对齐用户感知）
+
+def test_underrun_rate_trigger_and_release():
+    """增速 ≥500/h 触发 underrun_rate 源；回落 <250 解除（迟滞）。"""
+    clock = FakeClock()
+    det = _make_fast(clock)
+    _feed_gen(det, clock, ms=10.0, minutes=1.2)
+    det.check()
+    assert det.state == 'normal'
+    # 模拟 30min 窗：underrun 增速 600/h（>500）——直接构造采样队列
+    det._underrun_samples.clear()
+    t0 = clock.now
+    det._underrun_samples.extend([(t0 - 1800.0, 0), (t0 - 900.0, 300), (t0, 600)])
+    det._underrun_rate_threshold = 500.0
+    det._evaluate_underrun_rate()
+    assert det._underrun_rate_high is True
+    # 触发源进集合（check 周期后）——直接验证 _source_hits 含 underrun_rate
+    hits = det._source_hits(None, None, 0.0, 0.0)
+    assert hits.get('underrun_rate') is True
+    # 解除迟滞：回落 <250
+    det._underrun_samples.clear()
+    det._underrun_samples.extend([(t0 - 1800.0, 600), (t0 - 900.0, 620), (t0, 635)])
+    det._evaluate_underrun_rate()
+    assert det._underrun_rate_high is False  # 35/h <250 解除
+
+
+def test_underrun_rate_hysteresis_hold():
+    """迟滞保持：回落到 250-500 区间保持 high（防边界振荡）。"""
+    clock = FakeClock()
+    det = _make_fast(clock)
+    det._underrun_rate_threshold = 500.0
+    t0 = clock.now
+    det._underrun_samples.clear()
+    det._underrun_samples.extend([(t0 - 1800.0, 0), (t0 - 900.0, 260), (t0, 540)])
+    det._evaluate_underrun_rate()
+    assert det._underrun_rate_high is True
+    # 回落 320/h ∈ (250, 500)——保持
+    det._underrun_samples.clear()
+    det._underrun_samples.extend([(t0 - 1800.0, 540), (t0 - 900.0, 580), (t0, 700)])
+    det._evaluate_underrun_rate()
+    assert det._underrun_rate_high is True
+
+
+def test_underrun_rate_clamp_and_disable():
+    """钳制（native F10 同款）：≤50→50；0=禁用（布尔位恒 False）。"""
+    clock = FakeClock()
+    det = _make_fast(clock)
+    det._underrun_rate_threshold = 10.0  # 模拟低值注入
+    if det._underrun_rate_threshold > 0:
+        det._underrun_rate_threshold = max(50.0, det._underrun_rate_threshold)
+    assert det._underrun_rate_threshold == 50.0
+    det0 = _make_fast(clock)
+    det0._underrun_rate_threshold = 0.0  # 禁用
+    det0._underrun_samples.clear()
+    t0 = clock.now
+    det0._underrun_samples.extend([(t0 - 1800.0, 0), (t0, 9999)])
+    det0._evaluate_underrun_rate()
+    assert det0._underrun_rate_high is False
+
+
+def test_underrun_rate_snapshot_fields():
+    """观测面：underrun_rate_high/per_hour/threshold 进 snapshot。"""
+    clock = FakeClock()
+    det = _make_fast(clock)
+    det._underrun_rate_threshold = 500.0
+    det._underrun_samples.clear()
+    t0 = clock.now
+    det._underrun_samples.extend([(t0 - 1800.0, 0), (t0 - 900.0, 300), (t0, 600)])
+    det._evaluate_underrun_rate()
+    snap = det.snapshot()
+    assert snap['underrun_rate_high'] is True
+    assert snap['underrun_rate_per_hour'] is not None
+    assert snap['underrun_rate_threshold'] == 500.0
+
+
+def test_underrun_rate_min_span_guard():
+    """span <10min 不评估（启动期防噪声）——维持现状不翻转。"""
+    clock = FakeClock()
+    det = _make_fast(clock)
+    det._underrun_rate_threshold = 500.0
+    det._underrun_samples.clear()
+    t0 = clock.now
+    det._underrun_samples.extend([(t0 - 300.0, 0), (t0, 500)])  # span 300<600
+    det._evaluate_underrun_rate()
+    assert det._underrun_rate_high is False

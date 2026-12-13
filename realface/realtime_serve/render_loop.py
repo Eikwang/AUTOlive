@@ -271,6 +271,18 @@ class DegradationDetector:
             self._pristine_threshold = max(100.0, self._pristine_threshold)
         self._pristine_rate_high = False
         self._last_pristine_rate = None
+        # R4'' underrun-rate 门（2026-12-13 紧急根修批）：underrun 增速为
+        # 主判据对齐用户感知——gen p50/p95 门在 +18% 劣化幅度下全部不触发
+        # （三次实播 underrun 34566/26769/2950 而检测器恒 normal 的盲区）。
+        # 窗 30min 增速 ≥500/h 触发 degraded（→persistent→R4 自动重启）；
+        # 解除迟滞 <250；env REALFACE_DEGRADE_UNDERRUN_RATE 钳 ≥50 且 0=禁用。
+        self._underrun_samples = deque()
+        self._underrun_rate_threshold = _env_float(
+            'REALFACE_DEGRADE_UNDERRUN_RATE', 500.0)
+        if self._underrun_rate_threshold > 0:
+            self._underrun_rate_threshold = max(50.0, self._underrun_rate_threshold)
+        self._underrun_rate_high = False
+        self._last_underrun_rate = None
 
     # ---------- 采集（render 线程，轻量 O(log n)~O(1)） ----------
 
@@ -322,6 +334,47 @@ class DegradationDetector:
                 self._pristine_samples.popleft()
         except Exception as e:
             self._last_error = f"record_pristine: {type(e).__name__}: {e}"
+
+    def record_underrun_sample(self, total_count: int) -> None:
+        """R4'' 每 5s tick 采样 underrun 累计值（render 线程）。全捕获。"""
+        try:
+            now = self._clock()
+            self._underrun_samples.append((now, int(total_count)))
+            cutoff = now - 1800.0  # 30min 窗
+            while self._underrun_samples and self._underrun_samples[0][0] < cutoff:
+                self._underrun_samples.popleft()
+        except Exception as e:
+            self._last_error = f"record_underrun: {type(e).__name__}: {e}"
+
+    def _underrun_rate_30min(self) -> Optional[float]:
+        """窗内 underrun 增速归一化到每小时（span 不足返回 None）。"""
+        snap = list(self._underrun_samples)
+        if len(snap) < 2:
+            return None
+        (ts0, c0), (ts1, c1) = snap[0], snap[-1]
+        span = ts1 - ts0
+        if span < 600.0:  # 10min 最小 span（启动期防噪声）
+            return None
+        return max(0.0, (c1 - c0)) / span * 3600.0
+
+    def _evaluate_underrun_rate(self) -> None:
+        """R4'' 布尔位迟滞判定：增速 ≥500/h → True（触发源underrun_rate）；
+        回落 <250 才解除（native F6 迟滞先例）。阈值 0=禁用。"""
+        rate = self._underrun_rate_30min()
+        self._last_underrun_rate = rate
+        if self._underrun_rate_threshold <= 0:
+            self._underrun_rate_high = False
+            return
+        if rate is None:
+            return
+        if not self._underrun_rate_high and rate >= self._underrun_rate_threshold:
+            self._underrun_rate_high = True
+            print(f"[DegradationDetector] underrun 增速超阈: {rate:.0f}/h ≥ "
+                  f"{self._underrun_rate_threshold:.0f}（触发源 underrun_rate）")
+        elif self._underrun_rate_high and rate < self._underrun_rate_threshold * 0.5:
+            self._underrun_rate_high = False
+            print(f"[DegradationDetector] underrun 增速回落解除: {rate:.0f}/h "
+                  f"< {self._underrun_rate_threshold * 0.5:.0f}")
 
     def _pristine_rate_40min(self) -> Optional[float]:
         """窗内 pristine fallback 增速归一化到 40min（span 不足返回 None）。"""
@@ -432,6 +485,8 @@ class DegradationDetector:
                 self._evaluate(now)
             # R6 pristine 增速布尔位（native F-6：服务端 5s tick 内计算）
             self._evaluate_pristine()
+            # R4'' underrun 增速布尔位（主判据对齐用户感知）
+            self._evaluate_underrun_rate()
             return self.snapshot()
         except Exception as e:
             self._last_error = f"check: {type(e).__name__}: {e}"
@@ -487,6 +542,8 @@ class DegradationDetector:
             'gen_p95': p95_hit,
             'buffer': low_ratio >= self._buffer_trigger_ratio,
             'underrun': ur > self._underrun_ratio,
+            # R4'' underrun 增速门（主判据——gen p50/p95 在 +18% 劣化下全盲）
+            'underrun_rate': bool(self._underrun_rate_high),
         }
 
     def _source_released(self, p50, p95, ur, rec_ratio, source: str) -> bool:
@@ -496,6 +553,8 @@ class DegradationDetector:
             return rec_ratio >= self._buffer_recover_ratio
         if source == 'underrun':
             return ur <= self._underrun_ratio
+        if source == 'underrun_rate':
+            return not self._underrun_rate_high  # 布尔位回落即解除（迟滞内置）
         if source == 'gen_p50':
             return (p50 is not None and baseline is not None
                     and p50 < baseline * 1.2)
@@ -810,6 +869,11 @@ class DegradationDetector:
                                          else None),
             # R6 pristine 增速观测（native F-6：服务端计算、布尔位转发）
             'pristine_rate_high': self._pristine_rate_high,
+            # R4'' underrun 增速观测（主判据——对齐用户感知）
+            'underrun_rate_high': self._underrun_rate_high,
+            'underrun_rate_per_hour': (round(self._last_underrun_rate, 1)
+                                       if self._last_underrun_rate is not None else None),
+            'underrun_rate_threshold': self._underrun_rate_threshold,
             'pristine_rate_40min': (round(self._last_pristine_rate, 1)
                                     if self._last_pristine_rate is not None else None),
             'pristine_threshold': self._pristine_threshold,
@@ -2779,6 +2843,12 @@ class RenderLoop:
                 cd = getattr(self, '_character_data', None)
                 if cd is not None:
                     det.record_pristine_sample(int(getattr(cd, 'pristine_fallbacks', 0)))
+            except Exception:
+                pass
+            # R4'' underrun 累计采样（主判据——增速对齐用户感知）
+            try:
+                if self.output_streamer is not None:
+                    det.record_underrun_sample(int(self.output_streamer.underruns))
             except Exception:
                 pass
             # T2 在途门（Eng F2）：推理占用 GPU 时维护顺延一拍（maintain_defers）
