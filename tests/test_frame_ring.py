@@ -17,26 +17,23 @@ from realface.realtime_serve.frame_ring import (  # noqa: E402
     FrameRingWriter, FrameRingReader, ring_size,
 )
 
-RING = 'autolive_test_ring'
+RING_BASE = 'autolive_test_ring'
 
 
 @pytest.fixture()
 def ring_pair():
-    # 清跨测试残留（Windows：残留块引用先清）
-    try:
-        stale = FrameRingReader(name=RING, width=64, height=64, fps=25)
-        stale.close()
-    except Exception:
-        pass
-    w = FrameRingWriter(name=RING, width=64, height=64, fps=25, create=True)
-    r = FrameRingReader(name=RING, width=64, height=64, fps=25)
+    # 唯一 ring 名（Windows：跨测试残留块 unlink no-op——唯一名彻底避开
+    # create FileExistsError；生产用固定名 autolive_cam_ring 不受影响）
+    ring = f'{RING_BASE}_{os.getpid()}_{time.time_ns()}'
+    w = FrameRingWriter(name=ring, width=64, height=64, fps=25, create=True)
+    r = FrameRingReader(name=ring, width=64, height=64, fps=25)
     yield w, r
     w.close()
     r.close()
     try:
         from multiprocessing import shared_memory as _sm
-        _sm.SharedMemory(name=RING).close()
-        _sm.SharedMemory(name=RING).unlink()
+        _sm.SharedMemory(name=ring).close()
+        _sm.SharedMemory(name=ring).unlink()
     except Exception:
         pass
 
@@ -115,7 +112,7 @@ def test_writer_restart_reattach(ring_pair):
     seq_before = r.read_latest()[1]['seq']
     w.close()
     # 新写侧 attach（R4 重启后新推理进程）
-    w2 = FrameRingWriter(name=RING, width=64, height=64, fps=25, create=False)
+    w2 = FrameRingWriter(name=w._name, width=64, height=64, fps=25, create=False)
     w2.send(_frame(64, 64, 2))
     got, info = r.read_latest()
     assert info['seq'] == seq_before + 1

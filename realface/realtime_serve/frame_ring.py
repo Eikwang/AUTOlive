@@ -35,15 +35,26 @@ HEADER_FMT = 'qqqqqqqqqq'  # 10×int64: magic/gen/write_slot/frame_seq/w/h/fps/h
 HEADER_STRUCT = struct.Struct(HEADER_FMT)
 RING_MAGIC = 0x414C424D  # 'ALBM'
 
-DEFAULT_RING_FRAMES = 4      # 双槽+余量（实际用 2 槽，其余备用）
+DEFAULT_RING_FRAMES = 2
+# L3 审查修正（C2/C3/C4 根治）：ring 槽按固定最大尺寸分配（2560x2560 BGR
+# 约 19.7MB/槽——全段分辨率兼容），resize 只改 header 元数据（槽恒够大），
+# 根除「段切换到更大分辨率→buf 越界→高分辨率段全程丢帧」与「守护/推理
+# 两侧尺寸错配→writer 构造崩」两 CRITICAL。内存代价 ring 约 40MB（可接受）。
+MAX_SLOT_BYTES = 2560 * 2560 * 3
 DEFAULT_MAX_WIDTH = 2560
 DEFAULT_MAX_HEIGHT = 2560
 
 
 def ring_size(width: int, height: int, frames: int = 2) -> int:
-    """共享内存总字节数=头部+帧槽（BGR 3 通道）。"""
+    """共享内存总字节数=头部+帧槽（BGR 3 通道；槽按逻辑尺寸——兼容旧调用）。"""
     slot = width * height * 3
     return RING_HEADER_SIZE + slot * max(2, frames)
+
+
+def ring_size_max(max_w: int = DEFAULT_MAX_WIDTH,
+                  max_h: int = DEFAULT_MAX_HEIGHT) -> int:
+    """按最大槽尺寸分配（L3 解耦标准形态——全段分辨率兼容）。"""
+    return RING_HEADER_SIZE + max_w * max_h * 3 * 2
 
 
 class FrameRingWriter:
@@ -64,44 +75,49 @@ class FrameRingWriter:
         self._write_slot = 0
         self._gen = 1
         self._closed = False
-        size = ring_size(width, height, 2)
+        # L3 审查修正（C2/C3/C4）：槽按 MAX 分配（全段分辨率兼容——resize
+        # 纯 header 元数据）；尺寸参数=初始 header 值（非槽尺寸）。
+        self._slot_size = MAX_SLOT_BYTES
+        size = RING_HEADER_SIZE + self._slot_size * 2
         if create:
             try:
                 self._shm = shared_memory.SharedMemory(name=name, create=True, size=size)
             except FileExistsError:
-                # Windows 残留块（前实例未清）——降级 attach+继承（seq 单调保证）
+                # Windows 残留块——降级 attach+继承（seq 单调保证）
                 self._shm = shared_memory.SharedMemory(name=name)
-                if self._shm.size < size:
-                    self._shm.close()
-                    self._shm.unlink()
-                    self._shm = shared_memory.SharedMemory(name=name, create=True, size=size)
+                self._inherit_header(size)
         else:
             # attach 既有块（守护进程拥有）；不存在则创建（首启/守护未起）
             try:
                 self._shm = shared_memory.SharedMemory(name=name)
-                if self._shm.size < size:
-                    self._shm.close()
-                    self._shm.unlink()
-                    self._shm = shared_memory.SharedMemory(name=name, create=True, size=size)
-                else:
-                    # R4 重启恢复：继承既有 frame_seq/gen/write_slot（读端拾取
-                    # 判定依赖 seq 单调——新写侧 seq 重置会让读端误判无新帧）
-                    try:
-                        vals = HEADER_STRUCT.unpack(
-                            bytes(self._shm.buf[:HEADER_STRUCT.size]))
-                        if vals[0] == RING_MAGIC:
-                            self._frame_seq = vals[3]
-                            self._gen = vals[1]
-                            self._write_slot = 1 - vals[2]  # 写另一槽（防撕裂）
-                    except Exception:
-                        pass
+                self._inherit_header(size)
             except FileNotFoundError:
                 self._shm = shared_memory.SharedMemory(name=name, create=True, size=size)
-        # slot 布局（BGR 3 通道）
-        self._slot_size = width * height * 3
+        # slot 布局（MAX 槽——逻辑尺寸只进 header）
         self._slot0_off = RING_HEADER_SIZE
         self._slot1_off = RING_HEADER_SIZE + self._slot_size
         self._write_header()
+
+    def _inherit_header(self, size: int) -> None:
+        """attach 校验+R4 重启恢复继承（frame_seq/gen/write_slot——读端拾取
+        判定依赖 seq 单调；尺寸需求>块时 fail-fast——双侧尺寸协议由守护/
+        推理同源 MAX 保证，正常不发生）。"""
+        if self._shm.size < size:
+            self._shm.close()
+            raise RuntimeError(
+                f"FrameRing '{self._name}' 块尺寸 {self._shm.size} < 需要 {size}"
+                "——守护进程与推理进程的 ring 规格不一致（kill switch："
+                "REALFACE_CAM_DAEMON=0 回退内嵌模式）")
+        try:
+            vals = HEADER_STRUCT.unpack(bytes(self._shm.buf[:HEADER_STRUCT.size]))
+            if vals[0] == RING_MAGIC:
+                self._frame_seq = vals[3]
+                self._gen = vals[1]
+                self._write_slot = 1 - vals[2]  # 写另一槽（防未消费撕裂）
+                if vals[4] > 0 and vals[5] > 0:
+                    self._width, self._height = int(vals[4]), int(vals[5])
+        except Exception:
+            pass
 
     def _write_header(self) -> None:
         hb = int(time.time() * 1000) & 0x7FFFFFFFFFFFFFFF
@@ -123,9 +139,12 @@ class FrameRingWriter:
             if (w, h) != (self._width, self._height) or not frame.flags['C_CONTIGUOUS']:
                 frame = np.ascontiguousarray(frame)
                 h, w = frame.shape[0], frame.shape[1]
+            if w * h * 3 > self._slot_size:
+                # L3 审查防御：帧超 MAX 槽（理论不可达——MAX=2560x2560 全段兼容）
+                print(f"[FrameRingWriter] 帧尺寸 {w}x{h} 超 ring 槽上限——丢弃")
+                return False
             if (w, h) != (self._width, self._height):
-                if not self.resize(w, h):
-                    return False
+                self.resize(w, h)  # 纯 header 元数据（槽恒够大——审查 C2 根除）
             # 双槽交替：写 other 槽（写完才把 write_slot 指向它——读端永不撕裂）
             other = 1 - self._write_slot
             slot_off = self._slot0_off if other == 0 else self._slot1_off
@@ -187,7 +206,9 @@ class FrameRingReader:
         self._last_seq = -1
         self._last_frame: Optional[np.ndarray] = None
         self._last_gen = -1
-        size = ring_size(width, height, 2)
+        # L3 审查修正（C2/C3）：读端槽布局与写端同源 MAX（尺寸协议一致）
+        self._slot_size = MAX_SLOT_BYTES
+        size = RING_HEADER_SIZE + self._slot_size * 2
         # attach（守护进程先启=创建；推理后启=连接既有块）
         try:
             self._shm = shared_memory.SharedMemory(name=name)
@@ -195,7 +216,6 @@ class FrameRingReader:
                 raise FileNotFoundError(f"ring size {self._shm.size} < {size}")
         except FileNotFoundError:
             self._shm = shared_memory.SharedMemory(name=name, create=True, size=size)
-        self._slot_size = width * height * 3
         self._slot0_off = RING_HEADER_SIZE
         self._slot1_off = RING_HEADER_SIZE + self._slot_size
 

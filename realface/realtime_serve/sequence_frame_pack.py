@@ -1166,12 +1166,12 @@ class CharacterDataPack:
     # 窗口 miss → 返回 None 组件（契约不变——mask 本就可为 None），调用方
     # 产线侧重发。磁盘 fallback 语义废弃（渲染线程像素路径零同步读盘不变量；
     # 8h 实测：每个 miss 丢 1-3 帧预算×贴线零余量=underrun 爆发根因）。
-    # kill switch（native F9）：REALFACE_MISS_RESEND 默认 0=禁用（紧急回退
-    # 2026-12-12 深夜：实播两连败——启动 miss 风暴全速空转+pixel-only 跳过
-    # pop→prebuffer 只进不出→audio_prebuffer.put 阻塞死锁。机制缺陷根修
-    # 另批：miss 判定前置到音频消费之前+重发帧音频路径重新设计）。
-    # =1 启用去磁盘化（机制修复后再翻转默认；禁用四件套先例）。
-    MISS_RESEND_DEFAULT = 0  # 紧急回退：默认走旧 disk fallback（机制缺陷另批根修）
+    # kill switch（native F9）：REALFACE_MISS_RESEND 默认 **1=启用**（R1''
+    # 机制根修已实施：miss 判定前置到音频消费之前——chunk 留 lip 队列不消费
+    # +静音 meta 保 DAC 节拍，prebuffer 死锁/miss 风暴两缺陷根除；守卫 8 绿
+    # +机制冒烟三段）。=0 回退旧 disk fallback（紧急逃生口——实播排障用，
+    # 3-4h 渐卡原状）。
+    MISS_RESEND_DEFAULT = 1  # R1'' 机制根修默认启用
 
     @classmethod
     def _miss_resend_enabled(cls) -> bool:

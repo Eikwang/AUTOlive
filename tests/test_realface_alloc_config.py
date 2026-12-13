@@ -47,8 +47,9 @@ def test_maintain_interval_injection_chain():
 def test_t3_disabled_defaults():
     """T3 禁用四件套：settings 默认 0 + 内联回退 0×2（C1）。"""
     settings_src = _read("frontend/config/settings.py")
-    assert '"restart_interval_s": 0' in settings_src
-    assert '"restart_interval_s": 21600' not in settings_src
+    # 2026-12-13 L3 解耦后 T3 重新启用（run2 根治批 Phase 3——空闲重启零观感；
+    # 12-10 禁用前提 F1「重启即 OBS 空窗」被守护进程解耦消除）
+    assert '"restart_interval_s": 21600' in settings_src
     main_src = _read("frontend/main.py")
     assert "float(cfg.get('restart_interval_s', 0) or 0)" in main_src
     assert "21600" not in main_src.split("_realface_restart_scheduler_loop")[1].split("def _realface_idle_restart")[0]

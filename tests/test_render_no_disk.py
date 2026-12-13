@@ -115,21 +115,17 @@ def test_mask_none_legal_frame_no_resend_trigger():
     assert mask is None
 
 
-def test_miss_resend_default_disabled():
-    """紧急回退守护（2026-12-12 深夜）：默认 0=禁用去磁盘化（机制缺陷
-    rootfix 另批）——默认态 miss 必须走 disk fallback（旧行为）。"""
-    assert CharacterDataPack.MISS_RESEND_DEFAULT == 0
-    class _FakeMP:
-        def setenv(self, k, v): os.environ[k] = v
-        def setattr(self, *a, **kw): pass
-    pack = _make_pack(_FakeMP(), hits=set(), miss_resend='0')
-    calls = {'n': 0}
-    pack._read_orifra_frame = lambda p: calls.__setitem__('n', calls['n']+1) or np.zeros((2, 2, 3), dtype=np.uint8)
-    import realface.realtime_serve.sequence_frame_pack as sfm
-    with mock.patch.object(sfm.cv2, 'imread', lambda p: None):
-        with pytest.raises(ValueError):
-            pack.get_frame(5)
-    assert calls['n'] == 1  # disk fallback 触达（旧行为）
+def test_miss_resend_default_enabled():
+    """R1'' 根修启用守护（2026-12-13）：默认 1=去磁盘化启用（机制根修已
+    实施——前置判定+静音 meta）；kill switch 保留 =0 显式回退。"""
+    assert CharacterDataPack.MISS_RESEND_DEFAULT == 1
+    pack = _make_pack(mock.Mock(), hits=set())  # miss_resend 默认 '1'
+    with mock.patch('builtins.open') as mo, \
+            mock.patch('cv2.imread') as mi:
+        orifra, cropped, meta, facemark, mask = pack.get_frame(5)
+    mo.assert_not_called()
+    mi.assert_not_called()
+    assert orifra is None and cropped is None  # 去磁盘化路径（非 disk fallback）
 
 # ---------------- R1'' 前置判定语义守卫（2026-12-12 深夜根修批）——
 # miss 判定前置到音频消费之前：chunk 留队列不消费（音频指针不动）、静音
