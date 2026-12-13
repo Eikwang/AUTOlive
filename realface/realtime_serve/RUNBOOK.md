@@ -289,7 +289,14 @@ PrefetchLoader）——切换零冷启动窗口；未就绪时渲染线程帧头
 中 74% 发生在正常水位（buffer≥4）——**非 gz_min_buffer 门单一驱动**，
 结构性缺陷候选（升终门另批）；26% 低水位增量与 underrun 段相关（果非因）。
 
-## 常见问题与处置
+## underrun 增速门（2026-12-13 紧急根修批 R4''）
+
+**定案**：渲染线程磁盘 IO 假说被实播证伪（fmis=0 全程命中），gen p50/p95 门在 +18% 劣化幅度下全部不触发（检测器恒 normal 而用户已感知卡顿）——**underrun 增速为主判据**（对齐用户感知）。
+
+**机制**：/status `underrun_rate_high`+`underrun_rate_per_hour`——服务端 5s tick 计算 30min 窗增速，≥500/h 触发（REALFACE_DEGRADE_UNDERRUN_RATE env 钳 ≥50 且 0=禁用），回落 <250 解除（迟滞）。触发源 `underrun_rate` 进检测器源集合——观察窗未解除 → persistent → R4 自动恢复重启（前批已就绪机制接通）。
+
+**背景**：三次实播 underrun 34566/26769/2950 而检测器恒 normal；gen p50 仅 +18% 远低于 1.5× 门——劣化幅度与检测阈值错配是盲区根因。CUDA 累积劣化根治=C 层热重建（TODOS）或本门驱动自动重启。
+
 ## 常见问题与处置
 
 ### 画面卡顿 / underruns 持续增加
