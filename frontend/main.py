@@ -936,9 +936,12 @@ class AutoliveApp:
                 daemon_f = open(daemon_log, "ab", buffering=0)
                 d_stamp = time.strftime("%Y-%m-%d %H:%M:%S")
                 daemon_f.write(f"\n===== 启动 {d_stamp} =====\n".encode("utf-8"))
+                daemon_env = dict(os.environ)
+                daemon_env["PYTHONUNBUFFERED"] = "1"  # print 直落盘（排障实时性）
                 daemon_proc = subprocess.Popen(
                     daemon_cmd, cwd=realface_dir, shell=False,
                     stdout=daemon_f, stderr=subprocess.STDOUT,
+                    env=daemon_env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 self.my_subprocesses["realface_cam_daemon"] = daemon_proc
                 self._realface_cam_daemon_log_f = daemon_f  # 保引用防 GC

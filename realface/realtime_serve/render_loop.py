@@ -2499,7 +2499,9 @@ class RenderLoop:
                     pass  # 满载放弃（静音可丢——不影响有效语音）
             # 重发上一帧（饱和 ≥8 后纯静音拍——显示侧 _last_sent 兜底）
             if miss_n < 8 and self.frame_buffer is not None:
-                resend = self._last_rendered_frame or self._last_idle_frame
+                # numpy 数组禁 or 真值（实播实锤：ndarray or→ValueError→熔断停产）
+                resend = (self._last_rendered_frame if self._last_rendered_frame is not None
+                          else self._last_idle_frame)
                 if resend is not None:
                     try:
                         self.frame_buffer.put(resend, meta=silent_meta,
@@ -2529,7 +2531,9 @@ class RenderLoop:
                     self.audio_prebuffer.put(silent_meta, timeout=0.04)
                 except Exception:
                     pass
-                resend = self._last_rendered_frame or self._last_idle_frame
+                # numpy 数组禁 or 真值（实播实锤：ndarray or→ValueError→熔断停产）
+                resend = (self._last_rendered_frame if self._last_rendered_frame is not None
+                          else self._last_idle_frame)
                 if resend is not None:
                     try:
                         self.frame_buffer.put(resend, meta=silent_meta,

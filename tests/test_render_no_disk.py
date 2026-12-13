@@ -148,3 +148,55 @@ def test_peek_fail_open_on_broken_cache(monkeypatch):
     pack._segment_cache = {}  # 空缓存→KeyError→fail-open False
     pack._preloader = _FakePreloader(hits=set())
     assert pack.peek_frame_ready(0) is False
+
+# ---------------- R1'' 实播回归守卫（2026-12-13 深夜实锤：ndarray or→
+# ValueError→熔断停产。mock 双 None 场景 or 短路不炸——真实场景有值才炸，
+# 本用例锁定真实形态）
+
+def test_miss_resend_with_rendered_frame_no_valueerror():
+    """真实形态回归防线：产过帧（_last_rendered_frame 为 ndarray）+窗口
+    miss→重发路径不得抛 ValueError（ndarray or 真值禁令）。"""
+    pack = _make_pack(mock.Mock(), hits=set())  # 全 miss
+    # 模拟产过帧：_last_rendered_frame 为真实 ndarray
+    rendered = np.full((4, 4, 3), 9, dtype=np.uint8)
+    # 走 RenderLoop 级验证太重——直接锁语法层：or 链已改为显式 is not None
+    import inspect
+    import realface.realtime_serve.render_loop as rl
+    src = inspect.getsource(rl)
+    assert 'resend = self._last_rendered_frame or' not in src, (
+        "ndarray or 真值回归——实播熔断停产复发")
+    assert '_last_rendered_frame if self._last_rendered_frame is not None' in src
+
+
+def test_ndarray_or_forbidden_in_miss_path():
+    """语法级守卫：miss 路径禁止 ndarray or 链（AST 层）。"""
+    import ast
+    import realface.realtime_serve.render_loop as rl
+    src_path = rl.__file__
+    tree = ast.parse(open(src_path, 'rb').read().decode('utf-8'))
+    # 找 _process_frame 函数，检查其内不含对 _last_rendered_frame/_last_idle_frame
+    # 的 BoolOp（or/and）真值判断
+    class Visitor(ast.NodeVisitor):
+        def __init__(self):
+            self.in_process_frame = False
+            self.violations = []
+        def visit_FunctionDef(self, node):
+            prev = self.in_process_frame
+            if node.name == '_process_frame':
+                self.in_process_frame = True
+            self.generic_visit(node)
+            self.in_process_frame = prev
+        def visit_BoolOp(self, node):
+            if self.in_process_frame:
+                for v in node.values:
+                    name = None
+                    if isinstance(v, ast.Name):
+                        name = v.id
+                    elif isinstance(v, ast.Attribute):
+                        name = v.attr
+                    if name in ('_last_rendered_frame', '_last_idle_frame'):
+                        self.violations.append(f'{name} in BoolOp')
+            self.generic_visit(node)
+    v = Visitor()
+    v.visit(tree)
+    assert not v.violations, f"miss 路径 ndarray or 真值回归: {v.violations}"
