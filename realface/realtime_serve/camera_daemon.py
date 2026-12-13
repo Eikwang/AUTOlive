@@ -25,8 +25,10 @@ def main() -> int:
     ap.add_argument('--height', type=int, default=1920)
     ap.add_argument('--fps', type=int, default=25)
     ap.add_argument('--ring-name', default='autolive_cam_ring')
-    ap.add_argument('--backend', default=None,
-                    help='pyvirtualcam backend（UnityCapture/obs/...默认自动）')
+    # L3 审查修正：backend 必须显式 unitycapture（与原 UnityCaptureSender
+    # 链路一致——自动后端会选 OBS Virtual Camera，设备错位=直播软件无信号）
+    ap.add_argument('--backend', default='unitycapture',
+                    help='pyvirtualcam backend（默认 unitycapture——原链路设备）')
     ap.add_argument('--heartbeat-timeout-ms', type=int, default=5000,
                     help='写侧心跳超时（超过=推理重启中，转重发模式）')
     args = ap.parse_args()
