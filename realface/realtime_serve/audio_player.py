@@ -99,6 +99,17 @@ class AudioPlayer:
         with self._lock:
             self._buffer = np.concatenate([self._buffer, pcm.astype(np.float32)])
             self._total_pushed_samples += len(pcm)
+            # 积压自愈（2026-12-14 挂死根修源修复层，实拍栈定案）：软件缓冲
+            # 超 4s=播放链停滞（sounddevice 流死/设备异常——回调不再消费）
+            # →缓冲恒 ≥topup target→显示侧停止消费 FIFO→渲染线程 put 死锁。
+            # 强制截断保尾 1s（丢弃积压头部），播放链恢复后自然续播。
+            max_samples = 4 * self.sample_rate
+            if len(self._buffer) > max_samples:
+                dropped_s = (len(self._buffer) - self.sample_rate) / self.sample_rate
+                self._buffer = self._buffer[-self.sample_rate:]
+                self._overflow_count += 1
+                print(f"[AudioPlayer] 缓冲积压 {dropped_s:.1f}s 超限截断"
+                      "（播放链停滞自愈——检查音频设备/回调状态）")
 
     def reset(self):
         """Reset audio player state for a new audio segment.

@@ -667,9 +667,17 @@ class OutputStreamer:
                         self._prebuf_skip -= 1
                 continue
             try:
-                if self.audio_player.buffered_samples >= target:
-                    break
+                buffered = self.audio_player.buffered_samples
             except Exception:
+                break
+            # 泄压保消费（2026-12-14 挂死根修，实拍全线程栈定案）：player
+            # 缓冲积压（流死/慢播）时原「buffered≥target 即 break」会让
+            # FIFO 满载→渲染线程 audio_prebuffer.put（曾无 timeout）永久
+            # 死锁。FIFO 满时无视 player 缓冲强制消费（渲染 put 已加
+            # timeout 护栏——双保险；泄压丢弃的音频=积压尾部，口型帧锁定
+            # 语义由产线侧保证）。
+            fifo_full = len(self.audio_prebuffer) >= self.audio_prebuffer.capacity
+            if buffered >= target and not fifo_full:
                 break
             item = self.audio_prebuffer.pop()
             if item is None:

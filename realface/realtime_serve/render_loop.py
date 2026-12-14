@@ -1191,6 +1191,11 @@ class RenderLoop:
         # 幸存的检测层。os._exit 自杀 → L3 守护重发（零观感）→ 前端重拉。
         self._produced_cycles = 0           # 产帧循环计数（含 miss 帧，活着必增）
         self._watchdog_thread = None
+        # 音频预缓冲满载丢弃计数（2026-12-14 挂死根修——put timeout 护栏的
+        # 观测面；持续增长=显示侧 topup 消费停滞，需查 player 积压链）
+        self._audio_prebuf_drops = 0
+        # 帧缓冲满载丢弃计数（同款护栏观测面——frame_buffer.put timeout）
+        self._frame_put_drops = 0
         # GPU 渲染互斥（2026-12-14 挂死根修实验）：渲染线程（Generator/gaze
         # graph replay+repair ORT）与推线（infer_lip eager）的 GPU 段串行化。
         # 依据：四案挂死全部发生在「语音激活+双线程 GPU 并发」期（idle 期
@@ -2625,8 +2630,16 @@ class RenderLoop:
         # 2026-11-23 音节内拖音修复：本帧 audio_meta 同时入音频预缓冲 FIFO，
         # 供 OutputStreamer 提前垫底（吸收软件时钟抖动）。idle 帧 audio_meta
         # 为 None（无音频段）不入队。
+        # 2026-12-14 挂死根修（五案终审）：本 put 原为无 timeout——显示侧
+        # _topup_audio 在 player 缓冲积压时（buffered≥target break）停止消费
+        # FIFO → 本 put 满载永久等待=渲染线程死锁（实拍全线程栈定案：
+        # _process_frame→audio_prebuffer.put→_not_full.wait 永挂；前四案
+        # 无栈期极可能同根）。timeout 满载丢弃（40ms 音频小缺口 ≪ 全链死锁）。
         if audio_meta is not None and self.audio_prebuffer is not None:
-            self.audio_prebuffer.put(audio_meta)
+            try:
+                self.audio_prebuffer.put(audio_meta, timeout=0.04)
+            except Exception:
+                self._audio_prebuf_drops += 1  # 满载放弃（显示侧泄压兜底）
 
         # Load frame data (never blocks on batch I/O)
         character_data.ensure_loaded(video_idx)
@@ -2714,7 +2727,12 @@ class RenderLoop:
             if lip_result is None:
                 self._last_idle_frame = out_frame  # P3 静音填充：闭口帧缓存
             if self.frame_buffer is not None:
-                self.frame_buffer.put(out_frame, meta=audio_meta)
+                try:
+                    if not self.frame_buffer.put(out_frame, meta=audio_meta,
+                                                 timeout=0.04):
+                        self._frame_put_drops += 1
+                except Exception:
+                    self._frame_put_drops += 1
             self._last_rendered_frame = out_frame  # R1' 句中重发像素源（产线自持）
             self._reset_miss_streak()
             timings['put'] = (time.perf_counter() - t_put_0) * 1000.0
@@ -2838,12 +2856,19 @@ class RenderLoop:
         frame_meta = audio_meta
 
         # Push into the output buffer (blocking when full — backpressure)
+        # 2026-12-14 挂死根修同款护栏：满载 timeout 丢弃（显示侧 40ms/tick
+        # 消费 1 帧——正常永不满载；显示侧停滞时丢帧远优于渲染线程死锁）
         composited = self._composite_out(composited)
         if lip_result is None:
             self._last_idle_frame = composited  # P3 静音填充：闭口帧缓存
         t_put_0 = time.perf_counter()
         if self.frame_buffer is not None:
-            self.frame_buffer.put(composited, meta=frame_meta)
+            try:
+                if not self.frame_buffer.put(composited, meta=frame_meta,
+                                             timeout=0.04):
+                    self._frame_put_drops += 1
+            except Exception:
+                self._frame_put_drops += 1
         self._last_rendered_frame = composited  # R1' 句中重发像素源（产线自持）
         self._reset_miss_streak()
         timings['put'] = (time.perf_counter() - t_put_0) * 1000.0
