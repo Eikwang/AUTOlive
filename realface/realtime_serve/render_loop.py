@@ -1185,6 +1185,12 @@ class RenderLoop:
         self._miss_lock = threading.Lock()
         self._frame_miss_resends = 0        # 独立累计（underruns 口径不变）
         self._frame_miss_consecutive = 0    # 连续 miss（≥8 纯兜底饱和——native F2）
+        # 渲染心跳看门狗（2026-12-14 实播五连败根修批 T1）：产帧循环计数+
+        # 独立检测线程。渲染线程挂死于 C 扩展（CUDA graph replay/ORT）时
+        # Python 层无异常无日志、进程内检测全盲（采样/统计同死）——唯一
+        # 幸存的检测层。os._exit 自杀 → L3 守护重发（零观感）→ 前端重拉。
+        self._produced_cycles = 0           # 产帧循环计数（含 miss 帧，活着必增）
+        self._watchdog_thread = None
         # R6' 最小降帧机制（native F1 升格，2026-12-12 run2 批次）：低 buffer
         # 降视觉产帧档位——贴线零余量下「平滑降质」而非「卡顿」。迟滞（native
         # F7）：进入 <4 持续 ≥2s、恢复 ≥6 持续 ≥5s（防 4-5 震荡高频翻转）。
@@ -1468,6 +1474,13 @@ class RenderLoop:
         self._running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
+        # 渲染心跳看门狗（2026-12-14 T1）——独立于渲染线程；渲染线程挂死时
+        # 唯一能触发自动恢复的层（L3 架构「推理进程可崩溃重启零观感」的
+        # 检测闭环：守护重发+前端死亡重拉缺的前置信号由本线程提供）。
+        self._watchdog_thread = threading.Thread(
+            target=self._render_watchdog_loop, daemon=True,
+            name="render-watchdog")
+        self._watchdog_thread.start()
 
     def stop(self):
         """Stop the rendering loop.
@@ -1484,10 +1497,101 @@ class RenderLoop:
         if self._thread:
             self._thread.join(timeout=1.0)
             self._thread = None
+        if self._watchdog_thread is not None:
+            # _running=False 后 watchdog 循环 ≤5s 自行退出；短 join 不阻塞停机
+            self._watchdog_thread.join(timeout=6.0)
+            self._watchdog_thread = None
+
+    # ------------------------------------------------------------------
+    # 渲染心跳看门狗（2026-12-14 实播五连败根修批 T1）
+    # ------------------------------------------------------------------
+
+    RENDER_WATCHDOG_INTERVAL_S = 5.0
+    RENDER_WATCHDOG_GRACE_S = 30.0    # 启动豁免（模型加载后首帧延迟）
+    RENDER_WATCHDOG_STALL_CHECKS = 2  # 连续 2 次采样无增量（≥10s）判定挂死
+    RENDER_WATCHDOG_EXIT_CODE = 52    # 自杀退出码（前端死亡重拉辨识面）
+
+    def _render_watchdog_loop(self):
+        """渲染线程活性看门狗（独立线程——渲染线程死时唯一幸存的检测层）。
+
+        根因（2026-12-14 双案实锤）：渲染线程无声挂死于 C 扩展内部（CUDA
+        graph replay / ORT repair——Python 层全部锁/队列/等待路径均有时限，
+        排除法穷尽；torch CUDA 调用无超时面）。挂死后链式后果：FPS 停 →
+        buffer 耗尽 → 显示线程 underrun 风暴（画面定格）→ 进程内全部检测
+        （采样/统计/R4'' 增速门）挂在渲染线程上同死 = 服务端检测全盲
+        （degrade 恒 normal，persistent 永不触发）。
+
+        本线程独立读 _produced_cycles（产帧循环计数——含 miss 帧，只要
+        线程活着必增；正常 25fps 下每 5s 采样增量 ≥100）。连续 2 次无增量
+        → 判定挂死 → os._exit 自杀（立即终止，不再触碰已挂死的 CUDA 状态
+        ——清理路径同样会挂）。恢复链：camera_daemon 心跳超时 5s 转重发
+        （OBS 零观感）→ webui 死亡重拉（T2，~30s 就绪）。
+
+        kill switch：REALFACE_RENDER_WATCHDOG=0 禁用。"""
+        try:
+            if os.environ.get('REALFACE_RENDER_WATCHDOG', '1') != '1':
+                return
+            grace_until = time.perf_counter() + self.RENDER_WATCHDOG_GRACE_S
+            last_cycles = None
+            stall = 0
+            while self._running:
+                time.sleep(self.RENDER_WATCHDOG_INTERVAL_S)
+                if not self._running:
+                    break
+                if time.perf_counter() < grace_until:
+                    last_cycles = self._produced_cycles
+                    continue
+                cur = self._produced_cycles
+                if last_cycles is None:
+                    last_cycles = cur
+                    continue
+                if cur > last_cycles:
+                    stall = 0
+                else:
+                    stall += 1
+                    if stall >= self.RENDER_WATCHDOG_STALL_CHECKS:
+                        self._watchdog_kill(cur)
+                        return  # os._exit 不返回；此行仅防御
+                last_cycles = cur
+        except Exception:
+            pass  # 看门狗自守（E1）：任何异常不影响主链
+
+    def _watchdog_kill(self, cycles: int) -> None:
+        """判定挂死后的自杀自救。os._exit 立即终止（不做任何清理——清理
+        路径同样会触碰挂死的 CUDA 状态）。faulthandler 全线程栈=挂死点的
+        唯一指纹（C 扩展层挂死 Python 层无异常无日志）。"""
+        import faulthandler
+        import sys
+        try:
+            depth = (self.frame_buffer.depth
+                     if self.frame_buffer is not None else -1)
+        except Exception:
+            depth = -1
+        try:
+            und = (int(self.output_streamer.underruns)
+                   if self.output_streamer is not None else -1)
+        except Exception:
+            und = -1
+        print(f"\n[RenderLoop] WATCHDOG: 产帧计数 {cycles} ≥10s 无增量——渲染"
+              f"线程判定挂死于 C 扩展（CUDA/ORT）调用，进程自杀自救"
+              f"（os._exit {self.RENDER_WATCHDOG_EXIT_CODE}）"
+              f"\n  快照: depth={depth} underruns={und} "
+              f"fmis={self._frame_miss_resends}/"
+              f"{self._frame_miss_consecutive} "
+              f"last_error={self.last_error} "
+              f"runtime_s={self.runtime_s:.0f}"
+              f"\n  恢复链: camera_daemon 心跳超时重发（观众零观感）→ "
+              f"webui 死亡重拉（~30s 就绪）")
+        try:
+            sys.stdout.flush()
+            faulthandler.dump_traceback(limit=40)  # 全线程栈——挂死点指纹
+            sys.stdout.flush()
+        except Exception:
+            pass
+        os._exit(self.RENDER_WATCHDOG_EXIT_CODE)
 
     def _run(self):
         """Producer loop: render as fast as possible."""
-        frame_count = 0
         _fps_timer_start = self._clock()
         _fps_frame_count = 0
         _last_status_time = self._clock()
@@ -1524,7 +1628,9 @@ class RenderLoop:
             else:
                 self._frame_errors = 0
 
-            frame_count += 1
+            # 看门狗心跳计数（2026-12-14 T1）：每循环+1（含 miss 帧）——
+            # 只要渲染线程活着必增；watchdog 线程据停滞判定 C 扩展挂死。
+            self._produced_cycles += 1
             _fps_frame_count += 1
 
             # Calculate production FPS over 1-second windows
@@ -1627,7 +1733,7 @@ class RenderLoop:
                 if maint_tag:
                     extra += maint_tag
                 print(f"[RenderLoop] FPS:{self.actual_fps:.1f}  "
-                      f"frame:{frame_count}  mode:{mode}  buffer:{depth}"
+                      f"frame:{self._produced_cycles}  mode:{mode}  buffer:{depth}"
                       f"{extra}  {timing}")
 
     # ------------------------------------------------------------------

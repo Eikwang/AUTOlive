@@ -247,6 +247,9 @@ N/A 显式留空=合法降级）+`age_s`（缓存时效）+`last_error`。轮询
 | `REALFACE_PRISTINE_FALLBACK_ALERT_RATE` | 1500/40min | ≥100；0=禁用 | 同上（健康 ~260/后期 3000-4000） | 同上 |
 | `REALFACE_MAINTAIN_INTERVAL_S` | 1200 | ≥0（0=禁用） | 2026-12-10 四层方案 | 长期（WDDM 防护） |
 | `REALFACE_DEGRADE_WINDOW_S` | 600 | ≥60 | 2026-12-09 劣化批次 | 长期 |
+| `REALFACE_RENDER_WATCHDOG` | 1 | 0=禁用 | 2026-12-14 挂死双案（T1 渲染心跳看门狗） | C 层热重建定案后复核 |
+| `REALFACE_UNDERRUN_RESTART` | 1 | 0=禁用 | 同上（T2 前端死亡重拉+熔断） | 同上 |
+| `REALFACE_FORCE_EAGER` | 0 | 1=跳过 graph 捕获 | 同上（T3 graph 挂起嫌疑回退开关） | 根因实锤后定去留 |
 
 **验收注记（native F-12/F-8）**：degraded 触发提前（buffer 缓降占比 ≥0.9
 即告警）**≠验收失败**——buffer 5-6 区间=已 degraded 被管理（维护浅门 ≥3
@@ -296,6 +299,49 @@ PrefetchLoader）——切换零冷启动窗口；未就绪时渲染线程帧头
 **机制**：/status `underrun_rate_high`+`underrun_rate_per_hour`——服务端 5s tick 计算 30min 窗增速，≥500/h 触发（REALFACE_DEGRADE_UNDERRUN_RATE env 钳 ≥50 且 0=禁用），回落 <250 解除（迟滞）。触发源 `underrun_rate` 进检测器源集合——观察窗未解除 → persistent → R4 自动恢复重启（前批已就绪机制接通）。
 
 **背景**：三次实播 underrun 34566/26769/2950 而检测器恒 normal；gen p50 仅 +18% 远低于 1.5× 门——劣化幅度与检测阈值错配是盲区根因。CUDA 累积劣化根治=C 层热重建（TODOS）或本门驱动自动重启。
+
+## 渲染心跳看门狗+前端补盲熔断（2026-12-14 实播五连败根修批 T1/T2）
+
+**根因定案**（2026-12-14 双案日志实锤）：渲染线程**无声挂死于 C 扩展内部**（CUDA
+graph replay / ORT repair——Python 层全部锁/队列/等待路径均有时限，排除法穷尽；
+torch CUDA 调用无超时面）。挂死后链式后果：FPS 停 → buffer 耗尽 → 显示线程
+underrun 风暴（`+106~118/50s`，画面定格）→ **进程内全部检测（采样/统计/R4''
+增速门）挂在渲染线程上同死 = 服务端检测全盲**（degrade 恒 normal，persistent
+永不触发）。两次实播均为冷启动 ~1 分钟内死亡（Ready seg#N 语音激活+推理线程
+并发期间）；重启电脑无效 = 非残留状态污染。
+
+**T1 渲染心跳看门狗**（服务端，render_loop.py）：
+- `_produced_cycles`：产帧循环计数（含 miss 帧——线程活着必增；正常 25fps
+  每 5s 采样增量 ≥100）
+- 独立 watchdog 线程（`render-watchdog`）：每 5s 采样；30s 启动豁免后连续
+  2 次无增量（≥10s）→ 判定挂死 → **os._exit(52) 自杀**（立即终止，不触碰
+  挂死的 CUDA 状态）；自杀前 `faulthandler.dump_traceback` 打印全线程栈
+  （挂死点唯一指纹——C 扩展层挂死 Python 层无异常无日志）
+- 恢复链：camera_daemon 心跳超时 5s 转重发（OBS 零观感，L3 既定）→ webui
+  死亡重拉（T2，~30s 就绪）
+- kill switch：`REALFACE_RENDER_WATCHDOG=0` 禁用
+
+**T2 前端补盲熔断**（webui，frontend/main.py R4 tick 扩展）：
+- **死亡重拉**：`_realface_probe_service` 曾活→死翻转 + 句柄在场（本 webui
+  拉起）→ 重拉；`_realface_idle_restart` 改造——进程已死（poll 退出）跳过
+  终止直接重拉（原「保守放弃」让看门狗自杀后的恢复静默落空）
+- **underrun 熔断**：30min 窗增速 ≥500/h（R4'' 服务端同语义；渲染线程死时
+  /status 仍可达、underruns 累计暴涨——前端唯一能看见的画面定格实证）。
+  重启后新进程 underruns 归零，跨重启样本差为负 → 自愈不误触
+- 退避/上限/转人工复用 R4 persistent 记账（同一状态池防双链互搏：成功冷却
+  1800s、失败冷却 1800s、3 次失败 halted+alarm）
+- kill switch：`REALFACE_UNDERRUN_RESTART=0` 禁用
+
+**T3 eager 回退开关**（诊断/根治验证双用途）：
+- `REALFACE_FORCE_EAGER=1`：跳过 Generator 与 gaze 的 CUDA graph 捕获（退
+  eager 推理）——WDDM 下 graph replay 与并发推理线程存在驱动级挂起嫌疑；
+  若开启后看门狗不再触发 = graph replay 挂起实锤根治；代价 = gen 耗时上升
+  （启动日志 `Generator CUDA Graph captured` 缺失即生效）
+
+**验收要点**：下次实播若发生挂死，日志应出现 `[RenderLoop] WATCHDOG:`（含
+线程栈）→ webui 日志 `[realface-restart] 服务进程已死——跳过终止直接重拉`
+→ ~30s 后恢复画面（观众零观感）。若 1 小时内 ≥2 次自动恢复 → 开
+`REALFACE_FORCE_EAGER=1` 再测（graph 挂起验证）。
 
 ## 摄像头解耦+商用级分层架构（2026-12-13 根治批次 L3，autoplan rec 批准）
 

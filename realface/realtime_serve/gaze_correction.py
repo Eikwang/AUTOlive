@@ -555,7 +555,15 @@ class GazeCorrector:
             return self.generator(batch, self._angles)
 
     def try_capture_graph(self) -> bool:
-        """Best-effort CUDA graph capture. Returns True when active."""
+        """Best-effort CUDA graph capture. Returns True when active.
+
+        REALFACE_FORCE_EAGER=1（2026-12-14 挂死回退开关）：跳过捕获——
+        与 Generator graph 同嫌疑（渲染线程无声挂死），eager 回退验证面。"""
+        import os as _os
+        if _os.environ.get('REALFACE_FORCE_EAGER') == '1':
+            print('[GazeCorrector] REALFACE_FORCE_EAGER=1: 跳过 CUDA graph '
+                  '捕获——eager 路径（挂死回退开关）')
+            return False
         if self.device.type != 'cuda':
             return False
         try:

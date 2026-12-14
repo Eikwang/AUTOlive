@@ -125,4 +125,6 @@ def test_fps_line_extends_not_rewrites():
                encoding='utf-8').read()
     assert 'underruns:{underrun_n}' in src
     assert 'degrade:{self.degrade_detector.state}' in src
-    assert 'frame:{frame_count}  mode:{mode}  buffer:{depth}' in src  # 原字段保持
+    # 原字段保持（2026-12-14 watchdog 批：frame 计数源从局部 frame_count
+    # 迁移到实例字段 _produced_cycles——同值同位置，字段契约不变）
+    assert 'frame:{self._produced_cycles}  mode:{mode}  buffer:{depth}' in src

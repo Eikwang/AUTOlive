@@ -145,7 +145,15 @@ class ModelManager:
         launch, collapsing that overhead.
 
         Falls back to eager inference if capture is unsupported.
-        """
+
+        REALFACE_FORCE_EAGER=1（2026-12-14 挂死回退开关）：跳过捕获直接走
+        eager——WDDM 下 graph replay 与并发推理线程存在驱动级挂起嫌疑
+        （渲染线程无声挂死双案），eager 是根治验证/回退双用途开关。"""
+        import os as _os
+        if _os.environ.get('REALFACE_FORCE_EAGER') == '1':
+            print('==> REALFACE_FORCE_EAGER=1: 跳过 CUDA Graph 捕获——'
+                  'eager 路径（挂死回退开关）')
+            return
         try:
             self._gen_static_img = torch.zeros(1, 3, 256, 256, device=self.device)
             self._gen_static_lip = torch.zeros(1, 20, device=self.device)
