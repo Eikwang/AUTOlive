@@ -581,6 +581,17 @@ class RealtimeService:
         status['cuda_available'] = bool(getattr(fr, 'cuda_available', False))
         status['repair_ep_state'] = getattr(fr, 'ep_state', 'off')
         status['gpu_inline_failed'] = int(getattr(fr, '_inline_fail_count', 0))
+        # 声卡供给健康（2026-12-14 随机声音撕裂调查）：underrun_callbacks>0
+        # =声卡回调补过零（可听缺口）。audio_player=None 时固定零形态。
+        ap = getattr(self, "audio_player", None)
+        ah = getattr(ap, "audio_health", None)
+        if callable(ah):
+            status['audio_health'] = ah()
+        else:
+            status['audio_health'] = {
+                "underrun_callbacks": 0, "zero_samples": 0,
+                "min_buffered_ms": 0.0, "callback_calls": 0,
+                "buffered_ms": 0.0}
         status['lip_mode'] = rl.lip_mode if rl is not None else 'on'
         # 统一画布合成层计数回显（2026-10-27 画面输出分叉，R-eng11④ 可观测面）
         comp = getattr(rl, 'canvas_compositor', None)

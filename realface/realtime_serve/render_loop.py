@@ -1776,6 +1776,17 @@ class RenderLoop:
                               f" fbd:{self._frame_put_drops}")
                 except Exception:
                     pass
+                # 声卡供给健康（2026-12-14 随机声音撕裂）：aund=声卡回调补零
+                # 次数累计（每次≈一个可听缺口）；a0ms=回调取数时最低缓冲水位
+                # （<20ms 即濒临补零）。持续增长=显示侧喂不饱声卡。
+                try:
+                    ap = self.audio_player
+                    ah = ap.audio_health() if ap is not None else None
+                    if ah:
+                        extra += (f" aund:{ah['underrun_callbacks']}"
+                                  f" a0ms:{ah['min_buffered_ms']:.0f}")
+                except Exception:
+                    pass
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
                 # R5 GPU 物理量（2026-12-12 批次）：只读 GpuTelemetry 缓存值

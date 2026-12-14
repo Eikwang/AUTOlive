@@ -40,7 +40,7 @@ class AudioPlayer:
     SAMPLE_RATE = 16000
 
     def __init__(self, sample_rate: int = 16000, enabled: bool = True,
-                 pre_buffer_ms: int = 0):
+                 pre_buffer_ms: int = 0, block_ms: float = 20.0):
         """Initialize AudioPlayer.
 
         Args:
@@ -49,6 +49,7 @@ class AudioPlayer:
             pre_buffer_ms: Ignored (kept for API compatibility).
         """
         self.sample_rate = sample_rate
+        self.block_ms = float(block_ms)
         self.enabled = enabled and SD_AVAILABLE
         self._stream = None
         self._lock = threading.Lock()
@@ -56,6 +57,14 @@ class AudioPlayer:
         self._overflow_count = 0
         self._playback_started = False
         self._total_pushed_samples: int = 0
+        # 2026-12-14 随机声音撕裂调查：声卡回调"补零"才是真正的可听 underrun
+        # （_audio_callback 缓冲不够时补 0）。此前只在 status 非空时打印且被
+        # overflow_count<3 门控，绝大多数补零静默。这里独立计数 + 低水位 +
+        # 回调周期数，供 /status 与 FPS 行定位供给断流。
+        self._underrun_callbacks = 0   # 出现过补零的回调次数
+        self._zero_samples = 0          # 累计补零样本数（每 320=一个 20ms 缺口）
+        self._callback_calls = 0
+        self._min_buffer_samples = None  # 回调取数时见过的最小缓冲（水位）
         # Smoothed output latency (callback consumption -> DAC), seconds.
         # The render loop subtracts this from wall-clock time so lips do
         # not lead the audible audio.
@@ -68,7 +77,7 @@ class AudioPlayer:
                     channels=1,
                     dtype='float32',
                     callback=self._audio_callback,
-                    blocksize=int(sample_rate * 0.02),  # 20ms blocks
+                    blocksize=int(sample_rate * self.block_ms / 1000.0),  # env REALFACE_AUDIO_BLOCK_MS
                     latency='low'
                 )
                 # Start stream immediately — it will play silence
@@ -125,8 +134,26 @@ class AudioPlayer:
             self._buffer = np.array([], dtype=np.float32)
             self._total_pushed_samples = 0
             self._overflow_count = 0
+            # 注意：underrun/zero 计数**不**随段重置——它们是整个运行的声卡
+            # 健康累计（段间 reset 清零会让随机撕裂在统计上消失）。
 
         print('[AudioPlayer] Reset for new segment')
+
+    def audio_health(self) -> dict:
+        """声卡供给健康快照（回调线程写、渲染/状态线程只读，GIL 安全）。
+
+        underrun_callbacks=出现补零的声卡回调次数（每次≈一次可听缺口）；
+        zero_samples=累计补零样本；min_buffered_ms=回调取数时见过的最低
+        缓冲（<20ms 即濒临补零）；callback_calls=回调总数。"""
+        with self._lock:
+            return {
+                "underrun_callbacks": self._underrun_callbacks,
+                "zero_samples": self._zero_samples,
+                "min_buffered_ms": round(
+                    (self._min_buffer_samples or 0) / self.sample_rate * 1000.0, 1),
+                "callback_calls": self._callback_calls,
+                "buffered_ms": round(len(self._buffer) / self.sample_rate * 1000.0, 1),
+            }
 
     def _audio_callback(self, outdata: np.ndarray, frames: int,
                         time_info, status):
@@ -148,15 +175,21 @@ class AudioPlayer:
             pass
 
         with self._lock:
-            if len(self._buffer) >= frames:
+            self._callback_calls += 1
+            buflen = len(self._buffer)
+            if self._min_buffer_samples is None or buflen < self._min_buffer_samples:
+                self._min_buffer_samples = buflen
+            if buflen >= frames:
                 outdata[:, 0] = self._buffer[:frames]
                 self._buffer = self._buffer[frames:]
             else:
-                # Not enough data — pad with silence
-                available = len(self._buffer)
+                # Not enough data — pad with silence（这就是可听的撕裂/咔哒）
+                available = buflen
                 outdata[:available, 0] = self._buffer
                 outdata[available:, 0] = 0.0
                 self._buffer = np.array([], dtype=np.float32)
+                self._underrun_callbacks += 1
+                self._zero_samples += (frames - available)
 
     def close(self):
         """Stop and close the audio stream."""

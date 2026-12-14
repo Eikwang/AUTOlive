@@ -426,7 +426,14 @@ def setup_service(config: Config, no_unitycapture: bool = False,
 
     # Initialize audio player
     print("\nInitializing audio player...")
-    audio_player = AudioPlayer(sample_rate=16000, enabled=True)
+    # REALFACE_AUDIO_BLOCK_MS：声卡回调块大小(ms)。2026-12-14 随机声音撕裂：
+    # 本机 Realtek/WASAPI 下 20ms 块调度抖动大(std3.4ms)、40ms 块极稳
+    # (std0.14ms)。默认 20 保持历史；A/B 试 40：set REALFACE_AUDIO_BLOCK_MS=40
+    _audio_block_ms = float(os.environ.get('REALFACE_AUDIO_BLOCK_MS', '20'))
+    audio_player = AudioPlayer(sample_rate=16000, enabled=True,
+                               block_ms=_audio_block_ms)
+    print(f"[Config] audio_block_ms={_audio_block_ms:g} "
+          f"prebuf_frames={config.audio_prebuf_frames}")
 
     # Create render loop
     print("\nCreating render loop...")
