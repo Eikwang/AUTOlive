@@ -330,8 +330,13 @@ def setup_service(config: Config, no_unitycapture: bool = False,
     face_repair = None
     if config.face_repair_mode in ('on', 'adaptive'):
         print(f"\n[4/7] Initializing face repair (mode: {config.face_repair_mode})...")
+        # REALFACE_REPAIR_STRICT=1：CUDA 设备可见但 ORT CUDA EP 未激活时
+        # 构造期硬失败（交既有 readiness/死亡重拉链）；默认 False=不中断直播，
+        # 修复锁存为关 + 主进程 15s tick 发 ERROR。
+        import os as _os
+        _strict = _os.environ.get('REALFACE_REPAIR_STRICT', '0') == '1'
         face_repair = FaceRepair(model_path=config.face_repair_weights,
-                                 alpha=0.7, use_cuda=True)
+                                 alpha=0.7, use_cuda=True, strict=_strict)
         face_repair.warmup()
     else:
         print("\n[4/7] Face repair disabled")

@@ -487,8 +487,27 @@ def create_visual_body_tab(
                     sel.props(f'label="{cap_label}热切（服务未启用该组件——off 启动无法热开）"')
                 else:
                     sel.set_enabled(True)
+            # GPEN CUDA EP 事故红标（2026-12-14 autoplan Eng F2）：修复本应可用、
+            # torch 见得到 GPU、但 ORT CUDA EP 未激活→红字状态条 + 边沿 notify 一次。
+            repair_accident = bool(
+                status.get("repair_capable") and status.get("cuda_available")
+                and not status.get("repair_available"))
+            if repair_accident:
+                status_label.set_text(
+                    f"⚠ 人脸修复 GPU 未生效（provider="
+                    f"{status.get('repair_provider')}）——已停用不锐化，不影响直播；"
+                    "可能误装 CPU 版 onnxruntime，请检查推理环境"
+                ).style("color: var(--color-negative)")
+                if not getattr(_poll_status_once, "_repair_ep_notified", False):
+                    _poll_status_once._repair_ep_notified = True
+                    ui.notify(position="top", type="negative", timeout=None,
+                             message="RealFace 人脸修复 GPU 未生效（CUDA EP 未激活），"
+                                     "已停用修复；详见主进程告警")
+            else:
+                _poll_status_once._repair_ep_notified = False
         else:
             status_label.set_text("服务未运行").style("color: var(--text-hint)")
+            _poll_status_once._repair_ep_notified = False
         # 2) 推送健康度（经 main.py API 代理——推送发生在运行时进程）
         try:
             import requests

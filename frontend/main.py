@@ -1002,15 +1002,14 @@ class AutoliveApp:
             return None
 
     def _realface_probe_service(self):
-        """HTTP 判活 + 空闲面探测（/status seg_chunk_total；3s 超时）。
+        """HTTP 判活 + 空闲面探测（/status；3s 超时）。
 
         Returns:
-            (alive, seg_chunk_total, runtime_s, degrade_state, underruns)——
-            /status 不可达时 (False, None, None, None, None)；runtime_s 取自
-            运行时文件 mtime（write_runtime 在拉起时写=mtime 即服务起点，
-            重启自动归零）。degrade_state=R4 persistent 自动恢复数据源
-            （2026-12-12 批次）；underruns=显示侧欠载累计（2026-12-14 T2
-            underrun 熔断数据源——渲染线程挂死时唯一能看见的画面定格实证）。
+            (alive, seg_chunk_total, runtime_s, degrade_state, underruns,
+             repair)——前五项不变；repair 为 GPEN CUDA EP 健康 dict
+             {capable, provider, available, cuda_available, ep_state}，
+             /status 不可达时 repair=None（2026-12-14 autoplan Eng F2：
+             空闲挂播零语音时的 EP 事故告警数据源）。
         """
         from utils.realface_realtime.runtime import _runtime_file, read_runtime
         rt = {}
@@ -1030,6 +1029,7 @@ class AutoliveApp:
         seg_chunk_total = None
         degrade_state = None
         underruns = None
+        repair = None
         try:
             import requests as _rq
             r = _rq.get(f'http://127.0.0.1:{port}/status', timeout=3)
@@ -1039,9 +1039,16 @@ class AutoliveApp:
                 seg_chunk_total = data.get('seg_chunk_total')
                 degrade_state = data.get('degrade_state')
                 underruns = data.get('underruns')
+                repair = {
+                    'capable': bool(data.get('repair_capable', False)),
+                    'provider': data.get('repair_provider'),
+                    'available': bool(data.get('repair_available', False)),
+                    'cuda_available': bool(data.get('cuda_available', False)),
+                    'ep_state': data.get('repair_ep_state', 'off'),
+                }
         except Exception:
-            pass  # fail-safe：探测失败视为不可判
-        return alive, seg_chunk_total, runtime_s, degrade_state, underruns
+            pass  # fail-safe：探测失败视为不可判（repair=None 不触发告警）
+        return alive, seg_chunk_total, runtime_s, degrade_state, underruns, repair
 
     def _realface_last_push_age(self):
         """主系统 /realface_status → last_push_time 距今秒数（E2 在途保护窗）。
@@ -1218,6 +1225,45 @@ class AutoliveApp:
         except (TypeError, ValueError):
             return None
 
+    def _realface_check_repair_ep(self, alive, repair, state):
+        """GPEN CUDA EP 事故边沿告警（2026-12-14 autoplan Eng F2[High]）。
+
+        常驻 15s tick 调用，覆盖空闲挂播零语音（推送飞行期健康消费的盲区）。
+        事故判据唯一：服务活着 & 修复本应可用（repair_capable）& torch 看得到
+        CUDA 设备（cuda_available）但 ORT CUDA EP 未激活（not repair_available）。
+        - /status 不可达（repair=None）或服务不活：不判定、不清零（防误报）；
+        - 首次进入事故边沿：alarm_error 一次并置旗标；
+        - 恢复（repair_available=True）：清旗标，允许服务重启后再次报警。
+        """
+        try:
+            if not alive or not repair:
+                return  # 不可判，保持原旗标
+            accident = bool(
+                repair.get('capable') and repair.get('cuda_available')
+                and not repair.get('available'))
+            flagged = bool(state.get('repair_ep_alarm'))
+            if accident and not flagged:
+                state['repair_ep_alarm'] = True
+                logger.error(
+                    "[realface-repair] CUDA 设备可见但 GPEN ORT CUDA EP 未激活"
+                    f"（ep_state={repair.get('ep_state')}, "
+                    f"provider={repair.get('provider')}）——人脸修复已停用，"
+                    "直播不卡但无锐化；常见原因：CPU 版 onnxruntime 覆盖了 "
+                    "onnxruntime-gpu，请检查 runtime312 安装")
+                try:
+                    from utils import alarm_notifier
+                    alarm_notifier.alarm_error(
+                        alarm_notifier.MODULE_DIGITAL_HUMAN,
+                        "RealFace 人脸修复 GPU 未生效：检测到 CUDA 设备但 "
+                        "onnxruntime CUDA EP 未激活（可能误装 CPU 版 "
+                        "onnxruntime），修复已停用，请检查推理环境")
+                except Exception:
+                    pass
+            elif (not accident) and flagged:
+                state['repair_ep_alarm'] = False  # 恢复，允许再报
+        except Exception:
+            pass  # 告警判定本身永不影响 R4 主链
+
     def _realface_persistent_tick(self):
         """R4 60s tick：探测 degrade_state→决策→执行→退避记账。全捕获。
 
@@ -1255,9 +1301,14 @@ class AutoliveApp:
                     enabled = False
             except Exception:
                 pass
-            alive, _seg, _runtime_s, degrade_state, underruns = \
+            alive, _seg, _runtime_s, degrade_state, underruns, repair_health = \
                 self._realface_probe_service()
             now_s = time.time()
+            # GPEN CUDA EP 事故边沿告警（Eng F2[High]）：本 tick 无条件常驻，
+            # 覆盖空闲挂播零语音（_consume_service_health 仅在推送飞行期跑的
+            # 盲区）。唯一事故判据=服务活着 & 修复本应可用 & torch 看得到 GPU
+            # 但 ORT CUDA EP 没激活。/status 不可达（repair=None）不判定，防误报。
+            self._realface_check_repair_ep(alive, repair_health, state)
             # underrun 30min 窗采样+增速判定（渲染线程死→underrun 风暴——
             # 前端唯一能看见的画面定格实证）。重启后新进程 underruns 归零，
             # 跨重启样本差为负 → max(0,·) 归零 → 自愈不误触。
@@ -1414,7 +1465,8 @@ class AutoliveApp:
                     interval = 0.0  # C1：值损坏按禁用处理（fail-safe 与 0=禁用一致）
                 if interval <= 0:
                     continue  # 禁用路径（0=禁用；2026-12-10 四层方案 d1a 翻转：F2 忙直播无空闲窗口自愈永不触发+F1 设备独占，T3 退役为手动兜底）
-                alive, seg_total, runtime_s, _deg, _und = self._realface_probe_service()
+                alive, seg_total, runtime_s, _deg, _und, _repair = \
+                    self._realface_probe_service()
                 if not alive:
                     continue  # 服务不在跑：无自愈对象
                 decision = self._realface_restart_decision(

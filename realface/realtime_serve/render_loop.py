@@ -2848,8 +2848,12 @@ class RenderLoop:
         # （GPEN 为保结构修复网——legacy rendered 模式数周生产验证纠正方向
         # 经修复保留。）
         t_repair_0 = time.perf_counter()
+        # repair_available=构造期一次性只读锁存（CUDA EP 真激活才 True）；
+        # getattr 默认 True 兼容嵌入方替身。EP 失效时此处真正短路，配合
+        # FaceRepair 内部锁存使修复帧路径完全不可达（不再逐帧 CPU/重试）。
         if (self.face_repair is not None and rendered_gpu_chw is not None
-                and self._repair_allowed()):
+                and self._repair_allowed()
+                and getattr(self.face_repair, 'repair_available', True)):
             # GPU-inline: tensor in, tensor out; no numpy round trip.
             # GPU 渲染互斥（挂死根修实验）：repair ORT run 段
             with self._gpu_render_lock:

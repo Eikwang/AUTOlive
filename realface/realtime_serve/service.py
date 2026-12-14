@@ -570,6 +570,17 @@ class RealtimeService:
 
         status['repair_mode'] = rl.face_repair_mode if rl is not None else 'off'
         status['repair_capable'] = self.face_repair is not None
+        # GPEN CUDA EP 健康四字段（2026-12-14 autoplan Eng F7）：主进程 15s
+        # 常驻 tick 用 (alive & repair_capable & cuda_available & !repair_available)
+        # 判事故并告警/webui 亮红横幅。face_repair=None（修复关闭）时固定输出
+        # None/False/False/False，让报警判据无缺席分支。
+        fr = self.face_repair
+        status['repair_provider'] = getattr(fr, 'provider_active', None)
+        status['repair_available'] = bool(getattr(fr, 'repair_available', False))
+        status['gpu_inline_ready'] = bool(getattr(fr, 'gpu_inline_ready', False))
+        status['cuda_available'] = bool(getattr(fr, 'cuda_available', False))
+        status['repair_ep_state'] = getattr(fr, 'ep_state', 'off')
+        status['gpu_inline_failed'] = int(getattr(fr, '_inline_fail_count', 0))
         status['lip_mode'] = rl.lip_mode if rl is not None else 'on'
         # 统一画布合成层计数回显（2026-10-27 画面输出分叉，R-eng11④ 可观测面）
         comp = getattr(rl, 'canvas_compositor', None)

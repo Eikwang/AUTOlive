@@ -117,6 +117,35 @@ def test_render_loop_missing_graceful():
     assert status.get('degrade_state') == 'off'
 
 
+def test_repair_ep_fields_present_and_typed():
+    """GPEN CUDA EP 健康字段 additive + 类型契约（2026-12-14 autoplan Eng F7）。"""
+    svc, _ = _make_service()  # face_repair=None
+    status = svc.get_status()
+    for key in ('repair_mode', 'repair_capable', 'repair_provider',
+                'repair_available', 'gpu_inline_ready', 'cuda_available',
+                'repair_ep_state', 'gpu_inline_failed'):
+        assert key in status, f"repair 契约键缺失: {key}"
+    assert isinstance(status['repair_capable'], bool)
+    assert isinstance(status['repair_available'], bool)
+    assert isinstance(status['gpu_inline_ready'], bool)
+    assert isinstance(status['cuda_available'], bool)
+    assert isinstance(status['gpu_inline_failed'], int)
+    assert status['repair_provider'] is None  # str | None
+
+
+def test_repair_ep_fields_fixed_shape_when_face_repair_none():
+    """face_repair=None（修复关闭）时固定 None/False/False/False（报警判据无
+    缺席分支——主进程不会因缺键误判）。"""
+    svc, _ = _make_service()
+    status = svc.get_status()
+    assert status['repair_capable'] is False
+    assert status['repair_provider'] is None
+    assert status['repair_available'] is False
+    assert status['gpu_inline_ready'] is False
+    assert status['cuda_available'] is False
+    assert status['repair_ep_state'] == 'off'
+
+
 def test_fps_line_extends_not_rewrites():
     """FPS 统计行扩展为追加式（buffer 后插 underruns/cuda/degrade，
     原有 FPS/frame/mode/buffer 字段与 timing 尾部保持）——源码级契约。"""

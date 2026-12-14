@@ -502,3 +502,44 @@ batch4 + 4080S：50k iter 计划约 5-6h；D 饱和后（~15-20k）进入平台�
 - 排查：ori 模式下眼色不对 → 先查 pristine 通道序（单测 U10）；接缝可见 →
   `eye_source=rendered` 复测分流定位；均不达标 → 回退 D（rendered）或 off。
 - 质量验收协议：对比视频必须在生产混合域出片（T6），不得用离线 probe 域替代批准。
+
+## 人脸修复 GPU EP 健康（GPEN / onnxruntime，2026-12-14 autoplan 七轮终审）
+
+**背景**：providers 误传裸 dict 会被 onnxruntime **静默拒回 CPU**（不抛异常），
+GPEN 单帧从 ~6ms 退化到 ~59ms，在 adaptive 门下周期性吃穿 40ms 帧预算，表现为
+启动即卡 / CPU 90% / 帧率不达标。修复后任何"GPU 没生效"都不应再以卡顿显形。
+
+- **启动机读哨兵**（stdout，三处于此共用同一数据源）：
+  `[FACE_REPAIR_SELFCHECK] {...JSON...}`，字段 `ort_version / torch_cuda /
+  ort_ep_offered / gpu_mem_limit / provider / ep_state / repair_available /
+  iobinding_active / gpu_inline_failed`。
+  - 正常：`provider=CUDAExecutionProvider, ep_state=ok, repair_available=true,
+    iobinding_active=true`，且全日志 **0 条** `EP Error` / `GPU inline failed` /
+    `GPU-inline 瞬态失败`。
+  - 事故（有 GPU 却回退）：`ep_state=inactive_accident` → 主进程 15s 常驻
+    tick 发一次 ERROR + webui 画面页红色横幅；修复自动停用（**不卡、仅不锐化**）。
+  - 预期（本机无 GPU）：`ep_state=unavailable_expected`，仅 info。
+- **环境变量**：`REALFACE_REPAIR_STRICT=1` —— 有 CUDA 但 EP 未激活时构造期硬
+  失败（交 readiness/死亡重拉链）；默认 0=不中断直播。
+- **/status 字段**：`repair_mode / repair_capable / repair_provider /
+  repair_available / gpu_inline_ready / cuda_available / repair_ep_state /
+  gpu_inline_failed`（additive，旧客户端不受影响）。
+- **装机/升级强制冒烟**（用服务同款解释器 runtime312，模型路径已自动锚定）：
+  `runtime312\python.exe Scripts\check_gpen_gpu_ep.py` → 期望 `RESULT: PASS`、
+  `repair_gpu ≈ 6-7ms/帧`、形态矩阵 `tuple→CUDA`、`bare_dict→CPU!!`。
+  装机批处理/他机验收必须执行并留存该输出。
+- **运行期自愈**：IOBinding 瞬态失败→本帧直出未修复 GPU 帧，10s 限速重试，
+  连续 3 次本进程永久停用修复（`GPU-inline 连续 3 次失败`，交看门狗/自动重拉），
+  绝不回退 CPU 推理；`gpu_inline_failed` 计数观测，不单独触发事故告警。
+
+**量化验收（取稳态 ≥10min，排除启动预热前 2min）**
+- 硬门：`underruns` 不爬升；缓冲 `buffer depth` 稳定 ≥5；显示节拍稳 25fps；
+  快速手动切段+连推语音时 `fmis` 不成簇爬升；`repair` 行 **p95 ≈ 7-8ms**
+  （直接证明 EP 生效，事故态为 ~66ms）。
+- 记录项（非硬门）：`total` p95 在修复后尾部叠加合理值 **42-48ms**——稳态由
+  "均值 ~29-31ms < 40 + adaptive 深度门吸收单帧尾部"保证，**不要**把
+  total p95≤40 当硬门（会造成假阴性误判）。
+- **≥4h 零人工干预仅代表本次 GPU 回归修复通过**，不等于长播（5h+ 累积劣化
+  G10）根治；G10 的 C 层 CUDA 上下文热重建仍在 TODOS。
+- 若 T0 后快速切段 fmis 仍成簇（连续 miss≈0.3-0.5s 定格），是独立的解码窗口
+  问题（与 GPEN 无关），另立批次评估 decode workers/段预取，本链不调解码参数。

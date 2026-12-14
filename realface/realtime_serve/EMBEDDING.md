@@ -77,6 +77,12 @@ svc.stop()                         # 幂等，join 渲染线程
 v0.5 additive：`lip_mode`（on|off）、`segment_details{seg:{total_frames,
 resolution,face_ratio,face_frames,is_current}}`（逐段元信息；素材管理与
 画外音标注数据源，单段加载失败时该项为 `{segment, error}` 降级形态）。
+v0.6 additive（2026-12-14 GPEN CUDA EP 健康）：`repair_provider`(str|null)、
+`repair_available`(bool)、`gpu_inline_ready`(bool)、`cuda_available`(bool)、
+`repair_ep_state`(ok|inactive_accident|unavailable_expected|explicit_cpu|off)、
+`gpu_inline_failed`(int)。`face_repair=None`（修复关闭）时固定
+`repair_provider=null / *_available=False / repair_ep_state=off`，无缺席分支。
+事故判据（嵌入方/主进程）：`repair_capable && cuda_available && !repair_available`。
 **条件性字段（v0.4 注记）**：`pending_switch` 与 `prefetch` 仅在存在挂起切换/
 预取活动时出现，缺席=无该状态，前端按缺省处理。
 
