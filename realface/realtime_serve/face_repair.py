@@ -51,10 +51,15 @@ class FaceRepair:
         # 逐帧扩张——warmup 单帧不足以稳态，扩张期 cudaMalloc 与推理线程
         # 的 torch cudaMalloc 并发=WDDM 下挂起的已知问题类别）：
         # arena 固定上限+kSameAsRequested 策略，扩张幅度受控。
+        # 2026-12-14 修正（CPU 90% 实拍定案）：provider options dict 的
+        # key 必须是 'device'（原误写 'provider' → CUDA EP 加载失败 →
+        # session 整体落到 CPUExecutionProvider → GPEN 每帧全 CPU 推理
+        # = CPU 90%/FPS 波动的直接根因）+ 启动自检（CUDA EP 未生效即
+        # ERROR 告警——防再犯静默降级）。
         if use_cuda:
             providers = [
                 {
-                    'provider': 'CUDAExecutionProvider',
+                    'device': 'CUDAExecutionProvider',
                     'arena_extend_strategy': 'kSameAsRequested',
                     'gpu_mem_limit': 512 * 1024 * 1024,
                 },
@@ -75,6 +80,13 @@ class FaceRepair:
         active_provider = self._session.get_providers()[0]
         print(f"[FaceRepair] Model loaded: {model_path}")
         print(f"[FaceRepair] Provider: {active_provider}")
+        if use_cuda and active_provider != 'CUDAExecutionProvider':
+            # 2026-12-14 CPU 90% 实拍定案后的防再犯自检：CUDA EP 未生效
+            # =GPEN 全 CPU 推理（CPU 90%/FPS 波动的直接根因形态）——ERROR
+            # 级告警（主进程消费桥升级 alarm_notifier），绝不静默降级。
+            print(f"[FaceRepair] ERROR: CUDA EP 未生效（实际 {active_provider}）"
+                  "——GPEN 将全程 CPU 推理（CPU 占用暴涨/帧时拉长）。"
+                  "检查 onnxruntime-gpu 安装与 CUDA/cuDNN 环境。")
         print(f"[FaceRepair] Alpha (repair strength): {alpha}")
 
     # ------------------------------------------------------------------
