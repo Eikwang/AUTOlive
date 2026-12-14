@@ -1412,6 +1412,15 @@ class RenderLoop:
             cd = self._character_data
             if align and cd is not None and sequence[0] != cd.current_segment:
                 self.switch_segment(sequence[0], source='startup')
+            # R7' 预热补全（2026-12-14 卡顿根修）：schedule 安装后自动异步
+            # 预取首段 batch 0——startup/restore 切换原无预热源（实拍 fmis
+            # 每次 restore +11=0.4s 定格）；首次仍可能冷启动（异步竞速），
+            # 同段重复 restore 起即零冷启动窗口。
+            try:
+                if cd is not None:
+                    cd.prefetch_segment(sequence[0])
+            except Exception:
+                pass  # 预热尽力而为（M15——就绪与否边界时再取）
 
     # ------------------------------------------------------------------
     # Queued segment_end switch (M16)
@@ -1758,6 +1767,13 @@ class RenderLoop:
                 try:
                     extra += (f" fmis:{self._frame_miss_resends}"
                               f"/{self._frame_miss_consecutive}")
+                except Exception:
+                    pass
+                # 挂死护栏观测位（2026-12-14 五案终审批）：pbd=音频预缓冲
+                # 满载丢弃/fbd=帧缓冲满载丢弃（持续增长=显示侧消费停滞链）
+                try:
+                    extra += (f" pbd:{self._audio_prebuf_drops}"
+                              f" fbd:{self._frame_put_drops}")
                 except Exception:
                     pass
                 if cuda_mb is not None:

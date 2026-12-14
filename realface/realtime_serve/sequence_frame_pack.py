@@ -96,10 +96,14 @@ class BatchPreloader:
     NUM_BATCHES = 2    # window = current + next
 
     # R2' decode pool 并行度（2026-12-12 run2 批次）：env REALFACE_DECODE_WORKERS
+    # 2026-12-14 卡顿根修：默认 2→4——R7' 切换预热（prefetch batch 0=100 帧）
+    # 与句长窗口竞速（2-4s 句长 vs 2 线程解码 1.5-3s）临界失败=每 ~3 句一次
+    # 切换后素材 miss 窗口（0.4s 画面定格=用户感知卡顿，22min 实拍 fmis
+    # 每次切换 +8~11 实证）；4 线程解码耗时减半（峰值暂存 4×11MB=44MB 可接受）
     # 可调（N=1/2/4 峰值内存实测表——单帧 1440x2560 BGR ≈11MB/帧暂存；
     # 默认 N=2 起步——8 worker 峰值 ~88MB 暂存在磁盘慢/内存压力场景与文件缓存
     # 争抢，N=2 =22MB 换批次加载时间换内存余量；实施期实测后可回调）。
-    _DECODE_WORKERS = int(str(os.environ.get('REALFACE_DECODE_WORKERS', '2')).strip() or '2') or 2
+    _DECODE_WORKERS = int(str(os.environ.get('REALFACE_DECODE_WORKERS', '4')).strip() or '4') or 4
     # Max frames per CPU->GPU transfer. Small chunks (~8MB) interleave with
     # render-loop kernels instead of one 79MB burst monopolizing PCIe/L2 —
     # measured as a contributor to gen p99 spikes (60-120ms).
