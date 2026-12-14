@@ -250,6 +250,7 @@ N/A 显式留空=合法降级）+`age_s`（缓存时效）+`last_error`。轮询
 | `REALFACE_RENDER_WATCHDOG` | 1 | 0=禁用 | 2026-12-14 挂死双案（T1 渲染心跳看门狗） | C 层热重建定案后复核 |
 | `REALFACE_UNDERRUN_RESTART` | 1 | 0=禁用 | 同上（T2 前端死亡重拉+熔断） | 同上 |
 | `REALFACE_FORCE_EAGER` | 0 | 1=跳过 graph 捕获 | 同上（T3 graph 挂起嫌疑回退开关） | 根因实锤后定去留 |
+| `REALFACE_GPU_SERIALIZE` | 1 | 0=退役互斥 | 2026-12-14 四案并发挂死（GPU 渲染互斥——渲染与推线 GPU 段串行化） | 挂死治愈后长期 |
 
 **验收注记（native F-12/F-8）**：degraded 触发提前（buffer 缓降占比 ≥0.9
 即告警）**≠验收失败**——buffer 5-6 区间=已 degraded 被管理（维护浅门 ≥3
@@ -336,7 +337,28 @@ underrun 风暴（`+106~118/50s`，画面定格）→ **进程内全部检测（
 - `REALFACE_FORCE_EAGER=1`：跳过 Generator 与 gaze 的 CUDA graph 捕获（退
   eager 推理）——WDDM 下 graph replay 与并发推理线程存在驱动级挂起嫌疑；
   若开启后看门狗不再触发 = graph replay 挂起实锤根治；代价 = gen 耗时上升
-  （启动日志 `Generator CUDA Graph captured` 缺失即生效）
+  （启动日志 `Generator CUDA Graph captured` 缺失即生效；**历史实测 eager
+  gen p50 21-34ms/p99 120ms——25fps 不可承受，仅诊断用**）
+
+**GPU 渲染互斥（2026-12-14 四案并发挂死根修实验）**：
+- `_gpu_render_lock`：渲染线程（Generator graph replay/gaze graph replay/
+  repair ORT run）与推线（infer_lip）的 GPU 段**串行化**——四案挂死全部
+  发生在「语音激活+双线程 GPU 并发」期（idle 期 GPU 单线程从未挂过）；
+  WDDM 下跨线程并发 kernel/显存分配的驱动级竞态=挂起已知类别
+- 推线全部 infer_lip 汇聚 `_infer_lip_chunk` 单点包锁；渲染线程 gen/gaze/
+  repair 三段细粒度包锁（每帧 ~23ms 持锁）；锁序：推线 `_infer_lock→本锁`
+  （渲染线程只取本锁）——无环
+- 代价：推线吞吐减半（500fps→~250fps，余量巨大）；渲染帧偶发 +20ms
+  （推线持锁窗口）——FPS ~22-25 可接受
+- kill switch：`REALFACE_GPU_SERIALIZE=0` 退役（no-op 上下文）
+- 伴生诊断强化：watchdog 自杀前 `sys._current_frames()` 抓全线程 Python 栈
+  （print+flush 强制落盘——渲染线程挂死时栈顶帧=C 扩展调用点直接定案）；
+  faulthandler 双路保留（异常不吞）
+
+**ORT arena 固定（2026-12-14 三轮实拍削弱后保留）**：
+- `arena_extend_strategy=kSameAsRequested`+`gpu_mem_limit=512MB`+warmup
+  3 次稳态——启动期 arena 扩张的 cudaMalloc 与推线并发分配窗口收敛；
+  80s 挂死案（arena 已稳态期）削弱本假说但配置无害保留
 
 **验收要点**：下次实播若发生挂死，日志应出现 `[RenderLoop] WATCHDOG:`（含
 线程栈）→ webui 日志 `[realface-restart] 服务进程已死——跳过终止直接重拉`

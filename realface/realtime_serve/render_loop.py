@@ -1191,6 +1191,19 @@ class RenderLoop:
         # 幸存的检测层。os._exit 自杀 → L3 守护重发（零观感）→ 前端重拉。
         self._produced_cycles = 0           # 产帧循环计数（含 miss 帧，活着必增）
         self._watchdog_thread = None
+        # GPU 渲染互斥（2026-12-14 挂死根修实验）：渲染线程（Generator/gaze
+        # graph replay+repair ORT）与推线（infer_lip eager）的 GPU 段串行化。
+        # 依据：四案挂死全部发生在「语音激活+双线程 GPU 并发」期（idle 期
+        # GPU 单线程从未挂过）——WDDM 下跨线程并发 kernel/显存分配的驱动级
+        # 竞态=挂起已知类别。推线吞吐降但 500fps 余量巨大；渲染线程主导
+        # （推线单块 ~20ms 快取即放）。锁序：推线 _infer_lock→本锁，渲染
+        # 线程只取本锁——无环。kill switch：REALFACE_GPU_SERIALIZE=0 退役
+        # （若锁方案引入新问题可回退）。
+        if os.environ.get('REALFACE_GPU_SERIALIZE', '1') == '0':
+            import contextlib as _ctx
+            self._gpu_render_lock = _ctx.nullcontext()  # 退役开关：no-op 上下文
+        else:
+            self._gpu_render_lock = threading.Lock()
         # R6' 最小降帧机制（native F1 升格，2026-12-12 run2 批次）：低 buffer
         # 降视觉产帧档位——贴线零余量下「平滑降质」而非「卡顿」。迟滞（native
         # F7）：进入 <4 持续 ≥2s、恢复 ≥6 持续 ≥5s（防 4-5 震荡高频翻转）。
@@ -1558,10 +1571,15 @@ class RenderLoop:
 
     def _watchdog_kill(self, cycles: int) -> None:
         """判定挂死后的自杀自救。os._exit 立即终止（不做任何清理——清理
-        路径同样会触碰挂死的 CUDA 状态）。faulthandler 全线程栈=挂死点的
-        唯一指纹（C 扩展层挂死 Python 层无异常无日志）。"""
-        import faulthandler
+        路径同样会触碰挂死的 CUDA 状态）。
+
+        诊断面（2026-12-14 三轮实拍迭代）：faulthandler 栈两轮未落盘
+        （stderr 不进收集面/stdout 路径存疑）——改用 Python 层
+        sys._current_frames() 抓全线程栈（print+flush 强制落盘——渲染线程
+        挂死时其 Python 栈顶帧=C 扩展调用点，直接定案 gen/gaze/repair）；
+        faulthandler 双路保留（异常不再吞——打印进日志）。"""
         import sys
+        import traceback as _tb
         try:
             depth = (self.frame_buffer.depth
                      if self.frame_buffer is not None else -1)
@@ -1584,13 +1602,38 @@ class RenderLoop:
               f"webui 死亡重拉（~30s 就绪）")
         try:
             sys.stdout.flush()
-            # 2026-12-14 实播修正：栈打印显式落 stdout（默认 stderr——日志
-            # 收集面只收 stdout，首轮实拍指纹缺失实证）+ stderr 双保险
+        except Exception:
+            pass
+        # Python 层全线程栈（挂死点定位主证据——逐段 flush 保证落盘）
+        try:
+            frames = sys._current_frames()
+            import threading as _th
+            for t in _th.enumerate():
+                f = frames.get(getattr(t, 'ident', None))
+                if f is None:
+                    continue
+                print(f"\n=== 线程 {t.name} (ident={t.ident}) 栈 ===")
+                sys.stdout.flush()
+                _tb.print_stack(f, limit=40)
+                sys.stdout.flush()
+        except Exception as e:
+            print(f"[RenderLoop] WATCHDOG: Python 栈抓取失败: {e}")
+            try:
+                sys.stdout.flush()
+            except Exception:
+                pass
+        # faulthandler 双路（异常不吞——打印进日志）
+        try:
+            import faulthandler
             faulthandler.dump_traceback(limit=40, file=sys.stdout)
             sys.stdout.flush()
             faulthandler.dump_traceback(limit=40)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[RenderLoop] WATCHDOG: faulthandler 栈失败: {e}")
+            try:
+                sys.stdout.flush()
+            except Exception:
+                pass
         os._exit(self.RENDER_WATCHDOG_EXIT_CODE)
 
     def _run(self):
@@ -1878,8 +1921,11 @@ class RenderLoop:
         hs, he = max(0, s - 1), min(T, e + 1)
         mel_chunk = mel_input[0, hs:he]
         mel_chunk = self._pad_mel_chunk(mel_chunk)
-        lip = self.model_manager.infer_lip(
-            mel_chunk.reshape(-1, 1, 80, 16), 1, mel_chunk.shape[0])
+        # GPU 渲染互斥（2026-12-14 挂死根修实验——推线全部 infer_lip 汇聚
+        # 此处：_infer_segment 整段/immediate 首块/stream-fill 续推共用）
+        with self._gpu_render_lock:
+            lip = self.model_manager.infer_lip(
+                mel_chunk.reshape(-1, 1, 80, 16), 1, mel_chunk.shape[0])
         keep = lip[s - hs: s - hs + (e - s)]
         return keep.detach().to(torch.float32)
 
@@ -2362,8 +2408,11 @@ class RenderLoop:
             if mel_input is not None:
                 mel_input_flat = self._pad_mel_chunk(
                     mel_input.view(-1, 1, 80, 16))
-                lip_coeffs = self.model_manager.infer_lip(
-                    mel_input_flat, 1, mel_input_flat.shape[0])
+                # GPU 渲染互斥：idle 口型缓存构建（渲染线程，启动期一次——
+                # 与推线首句推理可能并发）
+                with self._gpu_render_lock:
+                    lip_coeffs = self.model_manager.infer_lip(
+                        mel_input_flat, 1, mel_input_flat.shape[0])
                 lip_coeffs = lip_coeffs[:1]
                 self._idle_lip_cache = lip_coeffs.detach().clone()
                 self._idle_lip_cache_valid = True
@@ -2689,7 +2738,9 @@ class RenderLoop:
         t_gen_0 = time.perf_counter()
         rendered_c = None
         if self.model_manager is not None and cropped is not None and alpha_D_lip is not None:
-            rendered = self.model_manager.infer_frame(cropped, alpha_D_lip, cropped)
+            # GPU 渲染互斥（挂死根修实验）：gen graph replay 段
+            with self._gpu_render_lock:
+                rendered = self.model_manager.infer_frame(cropped, alpha_D_lip, cropped)
             rendered_c = rendered.clamp(-1, 1)
 
             # Gaze correction — 单调用点，repair 之前（GAZE_TIMING_PLAN 最终门
@@ -2704,8 +2755,10 @@ class RenderLoop:
                 if self.gaze_corrector.eye_source_mode == 'rendered':
                     if self._gaze_allowed():
                         t_gaze_0 = time.perf_counter()
-                        rendered_c = self.gaze_corrector.correct(
-                            rendered_c[0], rendered_c[0], facemark, gaze_frame).unsqueeze(0)
+                        # GPU 渲染互斥：gaze graph replay 段
+                        with self._gpu_render_lock:
+                            rendered_c = self.gaze_corrector.correct(
+                                rendered_c[0], rendered_c[0], facemark, gaze_frame).unsqueeze(0)
                         timings['gaze'] = (time.perf_counter() - t_gaze_0) * 1000.0
                 elif pristine is not None:
                     t_gaze_0 = time.perf_counter()
@@ -2717,10 +2770,14 @@ class RenderLoop:
                                 .astype(np.float32).transpose(2, 0, 1)
                             ) / 127.5 - 1.0
                         ).to(self.model_manager.device)
-                        corrected = self.gaze_corrector.correct(
-                            eye_source, rendered_c[0], facemark, gaze_frame,
-                            generate=self._gaze_allowed())
-                        rendered_c = corrected.unsqueeze(0)
+                        # GPU 渲染互斥：ori-mode gaze graph replay 段
+                        # （H2D 上传+correct 一起入锁——保证 eye_source 生产
+                        # 与消费在 GPU 串行段内连续完成）
+                        with self._gpu_render_lock:
+                            corrected = self.gaze_corrector.correct(
+                                eye_source, rendered_c[0], facemark, gaze_frame,
+                                generate=self._gaze_allowed())
+                            rendered_c = corrected.unsqueeze(0)
                     except Exception as e:
                         # 降级链：该帧维持 Generator 眼（corrector 内部异常
                         # 由其自计数，此处只计转换/上传侧，首帧打栈）。
@@ -2760,7 +2817,9 @@ class RenderLoop:
         if (self.face_repair is not None and rendered_gpu_chw is not None
                 and self._repair_allowed()):
             # GPU-inline: tensor in, tensor out; no numpy round trip.
-            rendered_gpu_chw = self.face_repair.repair_gpu(rendered_gpu_chw)
+            # GPU 渲染互斥（挂死根修实验）：repair ORT run 段
+            with self._gpu_render_lock:
+                rendered_gpu_chw = self.face_repair.repair_gpu(rendered_gpu_chw)
         timings['repair'] = (time.perf_counter() - t_repair_0) * 1000.0
 
         # Single GPU->CPU download of the (optionally repaired) render.
