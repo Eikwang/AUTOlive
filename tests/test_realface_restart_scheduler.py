@@ -158,8 +158,8 @@ def test_r4_garbage_inputs_failsafe():
 
 _decide_circuit = AutoliveApp._realface_circuit_decision
 
-# 判定通过基线：曾活+已死+句柄在场+未 halt+无冷却
-_CIR_OK = dict(enabled=True, was_alive=True, service_alive=False,
+# 判定通过基线：句柄在场+已死+未 halt+无冷却
+_CIR_OK = dict(enabled=True, service_alive=False,
                has_handle=True, underrun_rate_high=False,
                now_s=1000.0, last_success_at=None, last_fail_at=None,
                fail_streak=0, halted=False,
@@ -168,20 +168,16 @@ _CIR_OK = dict(enabled=True, was_alive=True, service_alive=False,
 
 
 def test_circuit_death_flip_triggers():
-    """死亡翻转触发：曾活→死+句柄在场（本 webui 拉起的意外死亡——看门狗
+    """死亡翻转触发：句柄在场+服务已死（本 webui 拉起的意外死亡——看门狗
     自杀 os._exit 52/崩溃形态）。"""
     assert _decide_circuit(**_CIR_OK) == 'restart'
 
 
-def test_circuit_never_alive_no_trigger():
-    """从未活过（用户未开数字人）→ 不触发（was_alive=False——启动以来从未
-    探测到 alive，不存在「意外死亡」语义）。"""
-    assert _decide_circuit(**{**_CIR_OK, 'was_alive': False}) is None
-
-
 def test_circuit_no_handle_no_trigger():
     """句柄缺失（用户前端停止——stop_program 终止+清句柄）→ 不触发
-    （防误拉）。"""
+    （防误拉）。2026-12-14 实播修正：判据=句柄在场（was_alive 观察历史判据
+    已退役——60s tick 在 55s 短命进程的活窗内可能零观察=死亡重拉静默失效
+    实锤）。"""
     assert _decide_circuit(**{**_CIR_OK, 'has_handle': False}) is None
 
 

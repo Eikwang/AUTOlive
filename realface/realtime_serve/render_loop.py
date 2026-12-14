@@ -1584,8 +1584,11 @@ class RenderLoop:
               f"webui 死亡重拉（~30s 就绪）")
         try:
             sys.stdout.flush()
-            faulthandler.dump_traceback(limit=40)  # 全线程栈——挂死点指纹
+            # 2026-12-14 实播修正：栈打印显式落 stdout（默认 stderr——日志
+            # 收集面只收 stdout，首轮实拍指纹缺失实证）+ stderr 双保险
+            faulthandler.dump_traceback(limit=40, file=sys.stdout)
             sys.stdout.flush()
+            faulthandler.dump_traceback(limit=40)
         except Exception:
             pass
         os._exit(self.RENDER_WATCHDOG_EXIT_CODE)

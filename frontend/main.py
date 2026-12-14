@@ -1166,7 +1166,7 @@ class AutoliveApp:
     DEATH_MAX_STREAK = 3             # 死亡连击达限 → halted 转人工（防无限拉起循环）
 
     @staticmethod
-    def _realface_circuit_decision(*, enabled, was_alive, service_alive,
+    def _realface_circuit_decision(*, enabled, service_alive,
                                    has_handle, underrun_rate_high, now_s,
                                    last_success_at, last_fail_at, fail_streak,
                                    halted, success_cooldown_s, fail_cooldown_s,
@@ -1176,12 +1176,14 @@ class AutoliveApp:
         """死亡重拉+underrun 熔断决策（纯函数；T2 单测面）。
 
         触发源（渲染线程挂死根修批——服务端检测全盲的补盲层）：
-        - death_flip：曾活→死（看门狗自杀 os._exit 52/崩溃）。句柄在场
-          （=本 webui 拉起）才触发——用户前端停止走 stop_program 会终止
-          句柄，不误拉。**跳过成功冷却**（死亡=硬故障，进程已不存在无杀/拉
-          风暴；成功冷却只约束 underrun 源防正常期误重启）——但受独立死亡
-          节流（120s，防「拉起成功→秒死」循环）与死亡连击上限（3 次→
-          halted 转人工——拉起成功不计 fail_streak，无独立上限=无限循环）。
+        - death_flip：句柄在场+服务已死（看门狗自杀 os._exit 52/崩溃）。
+          **句柄在场=本 webui 拉起且预期存活**（2026-12-14 实播修正：原
+          was_alive 判据依赖 60s tick 曾观察到 alive——55s 短命进程高概率
+          错过整个活窗 → 永不触发=死亡重拉静默失效实锤；用户前端停止走
+          stop_program 会终止+清句柄 → has_handle=False 不误拉）。
+          **跳过成功冷却**（死亡=硬故障，进程已不存在无杀/拉风暴）——但受
+          独立死亡节流（120s，防「拉起成功→秒死」循环）与死亡连击上限
+          （3 次→halted 转人工）。
         - underrun_rate_high：30min 窗 underrun 增速 ≥500/h（画面定格的
           显示侧实证——渲染线程死→buffer 空→显示线程 underrun 风暴；
           /status 仍可达，只有前端能看见）。
@@ -1203,7 +1205,7 @@ class AutoliveApp:
                 return None  # 死亡连击达限（拉起成功不进 fail_streak——独立上限）
             if last_fail_at is not None and now_f - float(last_fail_at) < float(fail_cooldown_s):
                 return None  # 失败冷却内（native F-2：防杀/拉风暴）
-            if (was_alive and not service_alive and has_handle
+            if (has_handle and not service_alive
                     and (last_death_restart_at is None
                          or now_f - float(last_death_restart_at)
                          >= float(death_cooldown_s))):
@@ -1233,7 +1235,6 @@ class AutoliveApp:
             state = {'last_success_at': None, 'last_fail_at': None,
                      'fail_streak': 0, 'halted': False}
             self._realface_r4_state = state
-        state.setdefault('was_alive', False)
         state.setdefault('underrun_samples', [])
         state.setdefault('last_death_restart_at', None)
         state.setdefault('death_streak', 0)
@@ -1290,8 +1291,7 @@ class AutoliveApp:
             # 触发源 2/3：死亡重拉+underrun 熔断（新增——服务端检测全盲补盲层）
             if decision != 'restart':
                 decision = self._realface_circuit_decision(
-                    enabled=enabled,
-                    was_alive=state['was_alive'], service_alive=alive,
+                    enabled=enabled, service_alive=alive,
                     has_handle=self.my_subprocesses.get('realface_realtime')
                     is not None,
                     underrun_rate_high=underrun_rate_high, now_s=now_s,
@@ -1306,15 +1306,12 @@ class AutoliveApp:
                     death_streak=state['death_streak'],
                     max_death_streak=self.DEATH_MAX_STREAK)
             # 死亡连击记账（防「拉起成功→秒死」无限循环——拉起成功不进
-            # fail_streak，halted 永不可达）：死亡且非冷却等待时递增，
+            # fail_streak，halted 永不可达）：句柄在场且死亡时递增，
             # 服务恢复存活时清零；达限转人工+告警。
-            if not alive:
-                if (state['was_alive']
-                        and self.my_subprocesses.get('realface_realtime')
-                        is not None
-                        and (state['last_death_restart_at'] is None
-                             or now_s - state['last_death_restart_at']
-                             >= self.DEATH_RESTART_COOLDOWN_S)):
+            if not alive and self.my_subprocesses.get('realface_realtime') is not None:
+                if (state['last_death_restart_at'] is None
+                        or now_s - state['last_death_restart_at']
+                        >= self.DEATH_RESTART_COOLDOWN_S):
                     state['death_streak'] = int(state['death_streak']) + 1
                     if (int(state['death_streak'])
                             >= self.DEATH_MAX_STREAK
@@ -1335,12 +1332,8 @@ class AutoliveApp:
                                          "FORCE_EAGER=1 验证 graph 挂起")
                         except Exception:
                             pass
-            else:
+            elif alive:
                 state['death_streak'] = 0
-            # was_alive 更新（death_flip 仅在「曾活→死」边沿触发；重启成功后
-            # 新进程 alive=True 自然重臂）
-            if alive:
-                state['was_alive'] = True
             if decision != 'restart':
                 return
             # 死亡重拉节流锚（所有 circuit 触发统一记录——120s 内不再拉起）
@@ -1398,11 +1391,13 @@ class AutoliveApp:
             logger.error(f"[realface-r4] persistent tick 异常（fail-safe 跳过）: {e}")
 
     def _realface_restart_scheduler_loop(self):
-        """调度线程目标：60s tick（R4 persistent 恢复先行，独立于 restart_interval_s；
-        T3 空闲自愈判定+执行，完成/失败均 alarm_notifier）。"""
+        """调度线程目标：15s tick（2026-12-14 死亡重拉提速——60s 周期下 55s
+        短命进程的死亡检出延迟最坏 60s+，用户感知=推送失败告警持续刷屏；
+        R4 persistent 恢复先行，独立于 restart_interval_s；T3 空闲自愈判定+
+        执行，完成/失败均 alarm_notifier）。"""
         import requests as _rq  # noqa: F401（探测函数内部各自导入）
         while True:
-            time.sleep(60)
+            time.sleep(15)
             try:
                 # R4 persistent 自动恢复（2026-12-12 批次；**先于 T3 禁用路径**
                 # ——决策独立于 restart_interval_s，native F-11：T3 默认 0 禁用

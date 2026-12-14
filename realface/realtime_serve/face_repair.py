@@ -46,6 +46,21 @@ class FaceRepair:
         sess_options = ort.SessionOptions()
         sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
+        # 2026-12-14 挂死加固（实播三案：启动 ~1 分钟渲染线程无声挂死于
+        # C 扩展，fmis=0 窗口全命中指向 GPU 分配路径；ORT arena 在启动期
+        # 逐帧扩张——warmup 单帧不足以稳态，扩张期 cudaMalloc 与推理线程
+        # 的 torch cudaMalloc 并发=WDDM 下挂起的已知问题类别）：
+        # arena 固定上限+kSameAsRequested 策略，扩张幅度受控。
+        if use_cuda:
+            providers = [
+                {
+                    'provider': 'CUDAExecutionProvider',
+                    'arena_extend_strategy': 'kSameAsRequested',
+                    'gpu_mem_limit': 512 * 1024 * 1024,
+                },
+                'CPUExecutionProvider',
+            ]
+
         self._session = ort.InferenceSession(
             model_path, sess_options=sess_options, providers=providers
         )
@@ -67,14 +82,20 @@ class FaceRepair:
     # ------------------------------------------------------------------
 
     def warmup(self):
-        """Burn lazy CUDA init on both call paths."""
+        """Burn lazy CUDA init on both call paths.
+
+        2026-12-14 挂死加固：3 次推理——arena 在恒定推理尺寸下尽快到达
+        稳态（首次分配的 cudaMalloc 全部收敛在启动期，之后 run_with_iobinding
+        复用已分配块——消除启动期与推理线程并发分配的挂起窗口）。"""
         dummy = np.zeros((256, 256, 3), dtype=np.uint8)
-        _ = self.repair(dummy)
+        for _ in range(3):
+            _ = self.repair(dummy)
         if torch.cuda.is_available():
             try:
                 dummy_gpu = torch.zeros(3, 256, 256, dtype=torch.uint8,
                                         device='cuda')
-                _ = self.repair_gpu(dummy_gpu)
+                for _ in range(3):
+                    _ = self.repair_gpu(dummy_gpu)
                 print(f"[FaceRepair] GPU-inline IOBinding: "
                       f"{'active' if self.gpu_inline_ready else 'unavailable (CPU fallback)'}")
             except Exception as e:
