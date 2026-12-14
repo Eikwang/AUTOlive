@@ -109,6 +109,12 @@ class BatchPreloader:
     # measured as a contributor to gen p99 spikes (60-120ms).
     _TRANSFER_CHUNK = 10
 
+    # 2026-12-14 周期性卡碟调查：批次预取在线计时遥测（默认关，零行为影响）。
+    # REALFACE_BATCH_TIMING=1 时每个后台批次打印三阶段耗时 + 边界未就绪计数，
+    # 用于定位"离线解码 ~0.34s/批≪4s 预算、在线却每 ~4-5s 边界 miss 7 帧"的
+    # 真因（加载被在线竞争拖慢 / 预取被跳过 / 段切换 reset / swap 空洞）。
+    _BATCH_TIMING = (os.environ.get('REALFACE_BATCH_TIMING', '0') == '1')
+
     def __init__(self, segment_cache: dict, device: str = 'cuda',
                  compositor=None):
         """Initialize BatchPreloader.
@@ -165,6 +171,13 @@ class BatchPreloader:
         # were generated under the OLD setting.
         self._mask_epoch = 0
 
+        # 批次预取在线计时（REALFACE_BATCH_TIMING，诊断用）：最近一次完成批次
+        # 的三阶段毫秒；以及 ensure_loaded 在批次边界遇到"下批仍在加载"的
+        # 次数（=产线该边界被迫 miss 的根因计数）。
+        self._last_batch_timing = None
+        self._boundary_not_ready = 0
+        self._preload_discarded = 0
+
         # Persistent decode pool (cv2.imread releases the GIL)
         self._decode_pool = ThreadPoolExecutor(
             max_workers=min(self._DECODE_WORKERS, os.cpu_count() or 4)
@@ -216,18 +229,35 @@ class BatchPreloader:
             if self._is_in_batch(frame_idx, other):
                 if self._is_preloading():
                     # Still loading — get_frame uses disk fallback
+                    if self._BATCH_TIMING:
+                        self._boundary_not_ready += 1
+                        bt = self._last_batch_timing
+                        print(f"[BatchTiming] 边界未就绪 frame={frame_idx} "
+                              f"下批start={self._batch_starts[other]} 仍在加载"
+                              f"（本次=第{self._boundary_not_ready}次边界miss）"
+                              f"{(' 上批total='+str(bt['total_ms'])+'ms') if bt else ''}")
                     return
                 # Preload done — swap to it
                 self._current_slot = other
                 self._maybe_preload_next(segment, total)
                 return
 
-            # frame_idx not in any batch (jump or cold start)
+            # frame_idx not in any batch (jump / cold start / 短段循环 wrap 落空)
             if self._is_preloading():
+                if self._BATCH_TIMING:
+                    self._boundary_not_ready += 1
+                    print(f"[BatchTiming] 窗口外且在预取 frame={frame_idx} "
+                          f"cur={self._batch_starts[cur]} other={self._batch_starts[other]}"
+                          f"（第{self._boundary_not_ready}次）")
                 return
 
             target_slot = other if self._batch_starts[cur] >= 0 else cur
             start = (frame_idx // self.BATCH_SIZE) * self.BATCH_SIZE
+            if self._BATCH_TIMING:
+                self._boundary_not_ready += 1
+                print(f"[BatchTiming] 窗口外冷启动预取 frame={frame_idx} "
+                      f"→slot{target_slot} start={start} cur={self._batch_starts[cur]} "
+                      f"other={self._batch_starts[other]}（第{self._boundary_not_ready}次）")
             self._start_preload(target_slot, start, segment)
 
     def load_initial(self, segment: str):
@@ -421,6 +451,17 @@ class BatchPreloader:
         """Background thread: load next batch."""
         try:
             self._load_batch_sync(slot, start_idx, segment, gen)
+            if self._BATCH_TIMING and self._last_batch_timing \
+                    and self._last_batch_timing.get("start") == start_idx:
+                t = self._last_batch_timing
+                # 预算=批次窗口 100帧/25fps=4000ms；超 3000ms 即临界。
+                warn = "  <<< 临界/超窗口" if t["total_ms"] >= 3000 else ""
+                print(f"[BatchTiming] seg={t['seg']} start={t['start']:5d} "
+                      f"n={t['n']} decode={t['decode_ms']}ms "
+                      f"mask={t['mask_ms']}ms h2d={t['h2d_ms']}ms "
+                      f"total={t['total_ms']}ms/4000 "
+                      f"边界miss累计={self._boundary_not_ready} "
+                      f"中断累计={self._preload_discarded}{warn}")
         except Exception as e:
             print(f"[BatchPreloader] Preload error: {e}")
         finally:
@@ -476,6 +517,7 @@ class BatchPreloader:
 
         facemark_data = data.get('facemark')  # (total_frames, 68, 2)
 
+        _t0 = time.perf_counter()
         # Phase 1: parallel JPEG decode (cv2 releases the GIL)
         jobs = []
         for i in range(count):
@@ -484,8 +526,14 @@ class BatchPreloader:
                          data['metadata'][idx]))
         pool = self._get_decode_pool()
         decoded = list(pool.map(self._decode_frame, jobs))
+        _t1 = time.perf_counter()
 
         if gen != self._gen:
+            if self._BATCH_TIMING:
+                self._preload_discarded += 1
+                print(f"[BatchTiming] DISCARD after phase1 seg={segment} "
+                      f"start={start_idx} gen={gen}!={self._gen} "
+                      f"(段切换中断批次加载)")
             return  # reset happened while loading — discard
 
         orifra_list = [d[0] for d in decoded]
@@ -503,6 +551,7 @@ class BatchPreloader:
                 mask_list.append(self._compositor.generate_mask(fm))
             else:
                 mask_list.append(None)
+        _t2 = time.perf_counter()
 
         # Phase 3: move to GPU in bounded chunks (each ~79MB, ~10ms) so a
         # large transfer cannot monopolize the CUDA context and stall the
@@ -512,9 +561,23 @@ class BatchPreloader:
         del crop_np_list, decoded
         crop_batch = _transfer_crops_to_device(
             crop_tensor, self._device, self._TRANSFER_CHUNK)
+        _t3 = time.perf_counter()
 
         if gen != self._gen:
+            if self._BATCH_TIMING:
+                self._preload_discarded += 1
+                print(f"[BatchTiming] DISCARD after phase3 seg={segment} "
+                      f"start={start_idx} gen={gen}!={self._gen}")
             return  # reset happened while loading — discard
+
+        if self._BATCH_TIMING:
+            p1 = (_t1 - _t0) * 1000
+            p2 = (_t2 - _t1) * 1000
+            p3 = (_t3 - _t2) * 1000
+            self._last_batch_timing = {
+                "seg": segment, "start": start_idx, "n": count,
+                "decode_ms": round(p1), "mask_ms": round(p2),
+                "h2d_ms": round(p3), "total_ms": round(p1 + p2 + p3)}
 
         if mask_epoch != self._mask_epoch:
             # Paste-back setting changed mid-load (M18): the orifra/crop
@@ -1202,6 +1265,15 @@ class CharacterDataPack:
                 return True  # 已就绪（零等待）
             if preloader._is_preloading():
                 preloader._preload_done.wait(timeout_s)  # 可提前唤醒
+            # 2026-12-14 周期性卡碟根修：等待期间批可能已发布到 **other 槽**，
+            # 但 get_orifra/get_crop 只读 current_slot——若不在此补一次
+            # ensure_loaded 触发换槽，本帧即使批已就绪仍被判 miss（白等
+            # 60ms + 重发），在非整数批段（如 total=288≠100 倍数）循环 wrap
+            # 接缝处周期性成洞（画面定格+帧锁音频撕裂，~每段循环一次）。
+            # ensure_loaded 幂等：批已发布→swap 到 other 使本帧命中；仍在
+            # 加载→不换槽、返回 False 走既有重发兜底。正常帧首次 ensure 即
+            # 命中、根本不进等待分支，故零稳态开销。
+            self.ensure_loaded(idx)
             return (preloader.get_orifra(actual) is not None
                     and preloader.get_crop(actual) is not None)
         except Exception:
@@ -1222,6 +1294,33 @@ class CharacterDataPack:
                     and preloader.get_crop(actual) is not None)
         except Exception:
             return False  # fail-open：判定失败按 miss 处理（调用方重发）
+
+    def miss_reason(self, idx: int) -> dict:
+        """REALFACE_BATCH_TIMING 诊断：解析某帧为何未就绪（不改变状态）。
+
+        返回当前段/双槽/预取状态与该帧的命中判定，供渲染线程 miss 点一次性
+        打印，定位周期性缺帧的真因（wrap 落空 / 换槽竞态 / 仅 crop 未发布 /
+        段不匹配）。"""
+        try:
+            seg = self.current_segment
+            data = self._segment_cache[seg]
+            total = data['total_frames']
+            actual = idx % total
+            pl = self._preloader
+            cur, other = pl._current_slot, 1 - pl._current_slot
+            return {
+                "seg": seg, "idx": idx, "actual": actual, "total": total,
+                "cur_slot": cur, "cur_start": pl._batch_starts[cur],
+                "other_start": pl._batch_starts[other],
+                "preloading": pl._is_preloading(),
+                "preload_target": pl._preload_target_start,
+                "in_cur": pl._is_in_batch(actual, cur),
+                "in_other": pl._is_in_batch(actual, other),
+                "orifra_ready": pl.get_orifra(actual) is not None,
+                "crop_ready": pl.get_crop(actual) is not None,
+            }
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
 
     def get_frame(self, idx: int) -> Tuple:
         """Get frame at index from current segment (batch-preloaded).

@@ -2675,6 +2675,15 @@ class RenderLoop:
             with self._miss_lock:
                 self._frame_miss_consecutive += 1
                 miss_n = self._frame_miss_consecutive
+            # REALFACE_BATCH_TIMING：每次连续 miss 簇的首帧打印一次原因（节流，
+            # 不刷屏），定位周期性缺帧真因。
+            if (os.environ.get('REALFACE_BATCH_TIMING', '0') == '1'
+                    and miss_n == 1):
+                try:
+                    rsn = character_data.miss_reason(video_idx)
+                    print(f"[MissReason] {rsn}")
+                except Exception:
+                    pass
             # 静音保活 meta（与 hold 帧同构——音频等口型；无 seg 标不计完成度）
             silent_meta = {'audio': np.zeros(16000 // self.target_fps,
                                             dtype=np.float32),
