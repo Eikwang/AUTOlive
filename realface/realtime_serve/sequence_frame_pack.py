@@ -27,6 +27,7 @@ Directory structure:
         ├── audio2lip.pt          # Audio2Lip model weights
         └── new.pt               # Generator model weights
 """
+import collections
 import os
 import threading
 import time
@@ -868,6 +869,11 @@ class CharacterDataPack:
         # Batch preloader (replaces LRU cache)
         BatchPreloader.BATCH_SIZE = batch_size
         self._preloader = BatchPreloader(self._segment_cache, device)
+        # 稳态 miss 原因分桶（2026-12-15 长音频卡顿调查）：常驻、轻量，每次
+        # peek miss 归类累计，供 FPS 行 fmiswhy 直接显示——长音频持续 fmis
+        # 但纯预取器离线复现 0 miss，需在真机区分：cur/other 槽竞态、wrap
+        # 落空、预取在途超时、段不匹配等。
+        self._miss_buckets = collections.Counter()
 
         # Seamless-switch prefetcher (M15): independent single-flight loader
         # whose results are published into the preloader's slot 0 on switch.
@@ -1294,6 +1300,39 @@ class CharacterDataPack:
                     and preloader.get_crop(actual) is not None)
         except Exception:
             return False  # fail-open：判定失败按 miss 处理（调用方重发）
+
+    def record_miss(self, idx: int) -> None:
+        """渲染线程确认一次素材 miss 后调用（与零副作用的 peek 分离）：
+        常驻累计 miss 原因分桶，供 FPS 行 fmiswhy 定位长音频稳态 miss。"""
+        try:
+            data = self._segment_cache[self.current_segment]
+            actual = idx % data['total_frames']
+            self._classify_miss(actual, self._preloader)
+        except Exception:
+            self._miss_buckets['exception'] += 1
+
+    def _classify_miss(self, actual, preloader):
+        """常驻 miss 原因分桶（轻量、无字符串构造）。"""
+        b = self._miss_buckets
+        cur, other = preloader._current_slot, 1 - preloader._current_slot
+        in_cur = preloader._is_in_batch(actual, cur)
+        in_other = preloader._is_in_batch(actual, other)
+        o_ready = preloader.get_orifra(actual) is not None
+        c_ready = preloader.get_crop(actual) is not None
+        if in_cur and (not o_ready or not c_ready):
+            b['cur_slot_data_missing'] += 1
+        elif in_other and preloader._is_preloading():
+            b['other_loading'] += 1
+        elif in_other and not preloader._is_preloading():
+            b['other_loaded_not_swapped'] += 1
+        elif (not in_cur and not in_other) and preloader._is_preloading():
+            b['outside_loading'] += 1
+        else:
+            b['outside_no_load'] += 1
+
+    def miss_buckets(self) -> dict:
+        """稳态 miss 原因分桶快照（FPS 行 fmiswhy 用）。"""
+        return dict(self._miss_buckets)
 
     def miss_reason(self, idx: int) -> dict:
         """REALFACE_BATCH_TIMING 诊断：解析某帧为何未就绪（不改变状态）。

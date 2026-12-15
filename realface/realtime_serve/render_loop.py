@@ -1796,6 +1796,18 @@ class RenderLoop:
                         extra += f" afifo:{len(self.audio_prebuffer)}"
                 except Exception:
                     pass
+                # 稳态素材 miss 原因分桶（2026-12-15 长音频卡顿，常驻）：
+                # curmiss=当前槽数据缺失 / otherload=下批在加载(边界) /
+                # outside=越窗在加载 / 等。长音频持续 fmis 的真因归类。
+                try:
+                    mb = self._character_data.miss_buckets()
+                    if mb:
+                        compact = ",".join(f"{k.split('_')[0]}:{v}"
+                                          for k, v in sorted(mb.items())
+                                          if v)
+                        extra += f" fmiswhy[{compact}]"
+                except Exception:
+                    pass
                 if cuda_mb is not None:
                     extra += f" cuda:{cuda_mb:.0f}MB"
                 # R5 GPU 物理量（2026-12-12 批次）：只读 GpuTelemetry 缓存值
@@ -2695,6 +2707,11 @@ class RenderLoop:
             with self._miss_lock:
                 self._frame_miss_consecutive += 1
                 miss_n = self._frame_miss_consecutive
+            # 常驻 miss 原因分桶（与零副作用 peek 分离；FPS 行 fmiswhy 读）。
+            try:
+                character_data.record_miss(video_idx)
+            except Exception:
+                pass
             # REALFACE_BATCH_TIMING：每次连续 miss 簇的首帧打印一次原因（节流，
             # 不刷屏），定位周期性缺帧真因。
             if (os.environ.get('REALFACE_BATCH_TIMING', '0') == '1'
@@ -2738,6 +2755,10 @@ class RenderLoop:
             with self._miss_lock:
                 self._frame_miss_resends += 1
                 self._frame_miss_consecutive += 1
+            try:
+                character_data.record_miss(video_idx)
+            except Exception:
+                pass
             silent_meta = {'audio': np.zeros(16000 // self.target_fps,
                                             dtype=np.float32),
                            'audio_start': False}
