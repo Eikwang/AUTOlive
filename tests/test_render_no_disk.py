@@ -69,15 +69,32 @@ def test_window_hit_serves_frame(monkeypatch):
 
 
 def test_window_miss_returns_none_pixels(monkeypatch):
-    """窗口 miss（去磁盘化启用）：None 像素组件+meta/facemark 有效。"""
+    """窗口 miss（桥接关闭 REALFACE_MISS_DISK_BRIDGE=0）：None 像素组件+
+    meta/facemark 有效（R1' 原语义保留为 kill 路径）。"""
+    monkeypatch.setenv('REALFACE_MISS_DISK_BRIDGE', '0')
     pack = _make_pack(monkeypatch, hits=set())
     orifra, cropped, meta, facemark, mask = pack.get_frame(5)
     assert orifra is None and cropped is None  # miss 判定=orifra|cropped
     assert meta == 'meta5' and facemark is not None  # 元数据始终有效
 
 
+def test_disk_bridge_reads_single_frame_on_miss(monkeypatch):
+    """磁盘桥接（2026-12-15 默认开）：miss→单帧读盘垫住节拍（WaitStall 实锤
+    的 600ms 停顿替代），返回有效像素而非 None。"""
+    pack = _make_pack(monkeypatch, hits=set())
+    monkeypatch.setattr(pack, '_read_orifra_frame',
+                        lambda p: np.zeros((2, 2, 3), dtype=np.uint8))
+    monkeypatch.setattr('realface.realtime_serve.sequence_frame_pack.cv2.imread',
+                        lambda p: np.zeros((2, 2, 3), dtype=np.uint8))
+    orifra, cropped, meta, facemark, mask = pack.get_frame(5)
+    assert orifra is not None and cropped is not None  # 桥接=有效像素
+    assert meta == 'meta5' and facemark is not None
+
+
 def test_disk_fallback_never_touched_on_miss(monkeypatch):
-    """核心守卫：miss→重发路径全程零磁盘访问（disk fallback 触达即失败）。"""
+    """桥接关闭态守卫：miss→重发路径全程零磁盘访问（disk fallback 触达即
+    失败）。默认桥接开——本测试显式关桥验证 R1' kill 语义。"""
+    monkeypatch.setenv('REALFACE_MISS_DISK_BRIDGE', '0')
     pack = _make_pack(monkeypatch, hits=set())
     with mock.patch('builtins.open') as mo, \
             mock.patch('cv2.imread') as mi:
@@ -116,16 +133,23 @@ def test_mask_none_legal_frame_no_resend_trigger():
 
 
 def test_miss_resend_default_enabled():
-    """R1'' 根修启用守护（2026-12-13）：默认 1=去磁盘化启用（机制根修已
-    实施——前置判定+静音 meta）；kill switch 保留 =0 显式回退。"""
+    """R1'' 根修启用守护（2026-12-13）：默认 1=去磁盘化启用；2026-12-15 升级
+    为磁盘桥接（默认开）——本测试关桥验证 None 路径仍受 kill 链控制。"""
     assert CharacterDataPack.MISS_RESEND_DEFAULT == 1
     pack = _make_pack(mock.Mock(), hits=set())  # miss_resend 默认 '1'
-    with mock.patch('builtins.open') as mo, \
-            mock.patch('cv2.imread') as mi:
-        orifra, cropped, meta, facemark, mask = pack.get_frame(5)
-    mo.assert_not_called()
-    mi.assert_not_called()
-    assert orifra is None and cropped is None  # 去磁盘化路径（非 disk fallback）
+    monkeypatch = mock.Mock()
+    monkeypatch.setenv = lambda *a, **k: None
+    import os as _os
+    _os.environ['REALFACE_MISS_DISK_BRIDGE'] = '0'
+    try:
+        with mock.patch('builtins.open') as mo, \
+                mock.patch('cv2.imread') as mi:
+            orifra, cropped, meta, facemark, mask = pack.get_frame(5)
+        mo.assert_not_called()
+        mi.assert_not_called()
+        assert orifra is None and cropped is None  # 关桥=去磁盘化路径
+    finally:
+        _os.environ.pop('REALFACE_MISS_DISK_BRIDGE', None)
 
 # ---------------- R1'' 前置判定语义守卫（2026-12-12 深夜根修批）——
 # miss 判定前置到音频消费之前：chunk 留队列不消费（音频指针不动）、静音

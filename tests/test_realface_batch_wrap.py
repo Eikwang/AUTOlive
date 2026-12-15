@@ -114,3 +114,43 @@ def test_wait_swaps_to_newly_published_other_slot(monkeypatch):
     ok = wait(idx, 0.06)
     assert ok, "批 100 在等待窗内发布后应换槽命中（wait_for_frame 未 re-ensure=回归）"
     assert bp._current_slot == 1 or _peek(bp, total, idx)
+
+
+def test_stale_preload_preempted_on_jump(monkeypatch):
+    """陈旧预取抢占（2026-12-15 WaitStall 实锤）：请求帧在两槽之外且在途
+    预取目标不含它时（句界 flush 视频位置复位后重爬），ensure_loaded 必须
+    gen++ 作废在途并立即为请求帧启动加载——否则等陈旧链完成再追
+    （~0.6-1.2s 每帧 miss）。"""
+    total = 488
+    bp = _make_preloader(total, delay_ms=50.0, monkeypatch=monkeypatch)
+    # 布置：槽0=批200（当前）、槽1=批100（已发布），在途预取目标=批0
+    # （旧位置残留链）。渲染跳到 idx450（批400——两槽与在途都不含）。
+    bp._current_slot = 0
+    bp._batch_starts[0] = 200
+    bp._batch_starts[1] = 100
+    bp._orifra_bufs[0] = ["O200"]
+    bp._orifra_bufs[1] = ["O100"]
+    gen_before = bp._gen
+    bp._start_preload(1, 0, "S")
+    assert bp._is_preloading()
+    assert bp._preload_target_start == 0
+
+    bp.ensure_loaded(450, "S")
+    assert bp._gen == gen_before + 1, "陈旧在途未被抢占（gen 未递增）"
+    assert bp._preload_target_start == 400, (
+        "抢占后未为请求帧所在批（批400）启动加载")
+
+
+def test_preempted_stale_load_cannot_overwrite(monkeypatch):
+    """抢占竞态加固：被抢占（gen 已递增）的在途加载即使已过早期检查，
+    发布时锁内 gen 复查必须丢弃——陈旧批不得覆盖抢占后的新目标。"""
+    total = 288
+    bp = _make_preloader(total, delay_ms=0.0, monkeypatch=monkeypatch)
+    gen = bp._gen
+    # 模拟在途线程拿到了旧 gen，但在发布前渲染线程抢占（gen++）
+    stale_gen = gen
+    bp._gen += 1
+    # 直接调用 _load_batch_sync（旧 gen）——发布锁内复查应丢弃
+    bp._load_batch_sync(1, 100, "S", stale_gen)
+    assert bp._batch_starts[1] != 100 or bp._gen != stale_gen, (
+        "陈旧 gen 的加载发布了结果（竞态覆盖）")

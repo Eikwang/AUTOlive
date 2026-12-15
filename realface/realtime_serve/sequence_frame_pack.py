@@ -245,11 +245,25 @@ class BatchPreloader:
 
             # frame_idx not in any batch (jump / cold start / 短段循环 wrap 落空)
             if self._is_preloading():
+                # 2026-12-15 陈旧预取抢占（WaitStall 实锤）：视频位置跳变（段
+                # 切换/调度推进复位 _video_base）后，在途预取往往还是旧位置的
+                # 批——若不抢占，请求批要等陈旧链加载完再被 kick，~0.6-1.2s 内
+                # 每帧 miss。目标批包含请求帧则正常等待；否则立即作废在途
+                # （gen++，发布在锁内复查 gen 安全）并为请求帧启动加载。
+                tgt = self._preload_target_start
+                if tgt is None or not (
+                        tgt <= frame_idx < tgt + self.BATCH_SIZE):
+                    self._gen += 1
+                    target_slot = other if self._batch_starts[cur] >= 0 else cur
+                    self._start_preload(
+                        target_slot,
+                        (frame_idx // self.BATCH_SIZE) * self.BATCH_SIZE,
+                        segment)
                 if self._BATCH_TIMING:
                     self._boundary_not_ready += 1
                     print(f"[BatchTiming] 窗口外且在预取 frame={frame_idx} "
                           f"cur={self._batch_starts[cur]} other={self._batch_starts[other]}"
-                          f"（第{self._boundary_not_ready}次）")
+                          f" target={tgt}（第{self._boundary_not_ready}次）")
                 return
 
             target_slot = other if self._batch_starts[cur] >= 0 else cur
@@ -588,6 +602,11 @@ class BatchPreloader:
             mask_list = [None] * len(mask_list)
 
         with self._preload_lock:
+            # 2026-12-15 抢占竞态加固：gen 复查移入发布锁内——ensure_loaded
+            # 抢占（gen++）发生在渲染线程，若在途线程已过早期检查、正待发布，
+            # 锁内复查保证陈旧批绝不覆盖抢占后的新目标批。
+            if gen != self._gen:
+                return
             self._orifra_bufs[slot] = orifra_list
             self._crop_bufs[slot] = crop_batch
             self._mask_bufs[slot] = mask_list
@@ -1401,13 +1420,17 @@ class CharacterDataPack:
         cropped = self._preloader.get_crop(actual)
         mask = self._preloader.get_mask(actual)
 
-        # R1' 去磁盘化：窗口 miss → None 像素组件（渲染线程零同步读盘）。
-        # miss 判定口径（native F4）=orifra is None or cropped is None——
-        # mask/pristine 不参与（pristine miss 由 get_pristine_crop 既有
-        # extract 路径消化；mask=None 为合法空值不触发重发）。
+        # R1' 去磁盘化 → 2026-12-15 磁盘桥接升级（WaitStall 实锤）：两类停顿
+        # 现场——段切换后批0异步加载(~600ms)远超 60ms 等待窗 / 视频位置跳变后
+        # 陈旧在途预取阻塞请求批——都产生 15-30 帧连续 miss（随机卡顿+帧锁音
+        # 频撕裂+gaze/repair 深度门关闭）。单帧磁盘读 ~6ms（帧预算 15%）垫住
+        # 生产节拍，后台批加载完成后自动回快路径。REALFACE_MISS_DISK_BRIDGE=0
+        # 退役回 None+产线侧重发（R1' 原语义）。
         if (orifra is None or cropped is None) and self._miss_resend_enabled():
-            return (None, None, data['metadata'][actual],
-                    data['facemark'][actual], None)
+            if os.environ.get('REALFACE_MISS_DISK_BRIDGE', '1') == '0':
+                return (None, None, data['metadata'][actual],
+                        data['facemark'][actual], None)
+            # 桥接：落到底部单帧磁盘读（orifra/crop 各一张 ~6ms）
 
         # kill switch 关闭态：旧 disk fallback（排障回退专用——开关启用态
         # 绝不走这里）
