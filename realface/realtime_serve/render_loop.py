@@ -2737,10 +2737,25 @@ class RenderLoop:
         character_data.ensure_loaded(video_idx)
         # R7' 未就绪有限等待（2026-12-12 run2 批次，native F3：≤60ms 可中断——
         # 帧不在窗口且后台加载在途时等待加载完成；期间显示侧欠载重发兜底）
+        _t_wait_0 = time.perf_counter()
         try:
             character_data.wait_for_frame(video_idx, timeout_s=0.06)
         except Exception:
             pass  # fail-open：等待失败走 get_frame 判定
+        _wait_ms = (time.perf_counter() - _t_wait_0) * 1000.0
+        timings['wait'] = _wait_ms
+        # wait>10ms=本帧实际等了素材（系统性慢帧的直接现场）。限频打一条，
+        # 带等待后的窗口/预取状态，定位素材供给为何没跟上 25fps。
+        if _wait_ms > 10.0:
+            now = time.perf_counter()
+            if now - getattr(self, '_last_wait_log', 0.0) > 2.0:
+                self._last_wait_log = now
+                try:
+                    rsn = character_data.miss_reason(video_idx)
+                except Exception:
+                    rsn = {}
+                print(f"[WaitStall] {now - t_total_0:.0f}ms@帧头 wait={_wait_ms:.0f}ms "
+                      f"state={rsn}", flush=True)
 
         # R1'' miss 判定前置（2026-12-12 深夜根修批）：**在音频消费之前**判定
         # 窗口命中——miss 则 chunk 留在 lip 队列不消费（音频指针不动=音频等
@@ -3175,7 +3190,7 @@ class RenderLoop:
             if not self._timings['total']:
                 return ""
             parts = []
-            for key in ['gen', 'gaze', 'comp', 'repair', 'put', 'total']:
+            for key in ['gen', 'wait', 'gaze', 'comp', 'repair', 'put', 'total']:
                 vals = self._timings[key]
                 if not vals:
                     continue
