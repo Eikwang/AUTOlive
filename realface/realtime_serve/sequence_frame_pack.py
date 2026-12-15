@@ -893,6 +893,11 @@ class CharacterDataPack:
         # 但纯预取器离线复现 0 miss，需在真机区分：cur/other 槽竞态、wrap
         # 落空、预取在途超时、段不匹配等。
         self._miss_buckets = collections.Counter()
+        # 单帧磁盘桥缓存（2026-12-15 随机卡顿终局修复）：wait_for_frame 等待
+        # 失败后单帧读盘放入此缓存，peek/get_frame 命中——前置 miss 路径不再
+        # 产"静音块+重发"（每帧 miss 曾向帧锁音频 FIFO 插 40ms 静音=撕裂）。
+        self._bridge_lock = threading.Lock()
+        self._bridge_cache = None  # (seg, actual, orifra, cropped, mask)
 
         # Seamless-switch prefetcher (M15): independent single-flight loader
         # whose results are published into the preloader's slot 0 on switch.
@@ -1299,8 +1304,21 @@ class CharacterDataPack:
             # 加载→不换槽、返回 False 走既有重发兜底。正常帧首次 ensure 即
             # 命中、根本不进等待分支，故零稳态开销。
             self.ensure_loaded(idx)
-            return (preloader.get_orifra(actual) is not None
-                    and preloader.get_crop(actual) is not None)
+            ready = (preloader.get_orifra(actual) is not None
+                     and preloader.get_crop(actual) is not None)
+            if not ready:
+                # 2026-12-15 终局桥接：前置判定（peek）即将判 miss——若让调用
+                # 方走重发+静音块路径，每帧 miss 向帧锁音频 FIFO 插 40ms 静音
+                # （=撕裂）且画面定格。单帧磁盘读 ~6ms 入桥缓存，peek/get_frame
+                # 命中，管线按"帧可用"正常渲染（真实 chunk 照常播放）。
+                # REALFACE_MISS_DISK_BRIDGE=0 退役（fail-open 回重发）。
+                if os.environ.get('REALFACE_MISS_DISK_BRIDGE', '1') != '0':
+                    try:
+                        self._bridge_put(self.current_segment, actual)
+                        return True
+                    except Exception:
+                        pass  # 读盘失败 → fail-open 回重发
+            return ready
         except Exception:
             return False  # fail-open：调用方走重发路径
 
@@ -1314,11 +1332,45 @@ class CharacterDataPack:
         try:
             data = self._segment_cache[self.current_segment]
             actual = idx % data['total_frames']
+            if self._bridge_take(self.current_segment, actual) is not None:
+                return True  # 桥缓存命中（wait 阶段单帧读盘垫住）
             preloader = self._preloader
             return (preloader.get_orifra(actual) is not None
                     and preloader.get_crop(actual) is not None)
         except Exception:
             return False  # fail-open：判定失败按 miss 处理（调用方重发）
+
+    def _bridge_enabled(self) -> bool:
+        return os.environ.get('REALFACE_MISS_DISK_BRIDGE', '1') != '0'
+
+    def _bridge_put(self, seg: str, actual: int) -> None:
+        """单帧磁盘读入桥缓存（wait_for_frame 专用；~6ms，含 crop H2D）。"""
+        if not hasattr(self, '_bridge_lock'):
+            self._bridge_lock = threading.Lock()
+            self._bridge_cache = None
+        data = self._segment_cache[seg]
+        orifra = self._read_orifra_frame(data['orifra_files'][actual])
+        img = cv2.imread(data['crop_files'][actual])
+        if img is None:
+            raise ValueError(f"bridge crop read failed: {data['crop_files'][actual]}")
+        img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        tensor = torch.from_numpy(np.ascontiguousarray(
+            img_rgb.astype(np.float32).transpose(2, 0, 1)) / 127.5 - 1.0)
+        cropped = tensor.unsqueeze(0).to(self.device)
+        with self._bridge_lock:
+            self._bridge_cache = (seg, actual, orifra, cropped, None)
+
+    def _bridge_take(self, seg: str, actual: int):
+        """取桥缓存（段+帧号匹配才有效；不匹配=陈旧，返回 None）。"""
+        lock = getattr(self, '_bridge_lock', None)
+        if lock is not None:
+            with lock:
+                c = self._bridge_cache
+        else:
+            c = getattr(self, '_bridge_cache', None)
+        if c is not None and c[0] == seg and c[1] == actual:
+            return c[2], c[3], c[4]
+        return None
 
     def record_miss(self, idx: int) -> None:
         """渲染线程确认一次素材 miss 后调用（与零副作用的 peek 分离）：
@@ -1414,6 +1466,13 @@ class CharacterDataPack:
         """
         data = self._segment_cache[self.current_segment]
         actual = idx % data['total_frames']
+
+        # 桥缓存优先（wait 阶段单帧读盘；2026-12-15 终局桥接）
+        bridged = self._bridge_take(self.current_segment, actual)
+        if bridged is not None:
+            b_orifra, b_cropped, b_mask = bridged
+            return (b_orifra, b_cropped, data['metadata'][actual],
+                    data['facemark'][actual], b_mask)
 
         # Try preloaded buffer first
         orifra = self._preloader.get_orifra(actual)

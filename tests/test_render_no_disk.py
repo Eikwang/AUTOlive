@@ -38,6 +38,19 @@ class _FakePreloader:
     def get_mask(self, idx):
         return None
 
+    def _is_preloading(self):
+        return False
+
+    @property
+    def _preload_done(self):
+        class _E:
+            def wait(self, t=None):
+                return False
+        return _E()
+
+    def ensure_loaded(self, *a, **k):
+        return None
+
 
 def _make_pack(monkeypatch, hits, miss_resend='1'):
     """构造 get_frame 测试态（segment cache 最小面+disk 读拦截）。"""
@@ -53,6 +66,10 @@ def _make_pack(monkeypatch, hits, miss_resend='1'):
     }}
     pack._preloader = _FakePreloader(hits)
     pack.device = 'cpu'
+    # 桥缓存字段（__new__ 跳过 __init__；2026-12-15 终局桥接）
+    import threading as _th
+    pack._bridge_lock = _th.Lock()
+    pack._bridge_cache = None
     # 磁盘读拦截（disk fallback 若被触达立即失败——守卫核心）
     monkeypatch.setattr(pack, '_read_orifra_frame',
                         lambda p: (_ for _ in ()).throw(
@@ -66,6 +83,29 @@ def test_window_hit_serves_frame(monkeypatch):
     orifra, cropped, meta, facemark, mask = pack.get_frame(3)
     assert orifra is not None and cropped is not None
     assert meta == 'meta3'
+
+
+def test_wait_bridge_caches_single_frame(monkeypatch):
+    """终局桥接（2026-12-15）：wait_for_frame 等待失败→单帧读盘入桥缓存→
+    peek/get_frame 命中——前置 miss 不再产"静音块+重发"（撕裂根）。"""
+    import threading as _th
+    monkeypatch.delenv('REALFACE_MISS_DISK_BRIDGE', raising=False)
+    pack = _make_pack(monkeypatch, hits=set())  # 全 miss
+    pack._bridge_lock = _th.Lock()
+    pack._bridge_cache = None
+    # 覆盖必失败磁盘桩：桥接读盘返回合法帧
+    monkeypatch.setattr(pack, '_read_orifra_frame',
+                        lambda p: np.zeros((2, 2, 3), dtype=np.uint8))
+    monkeypatch.setattr('realface.realtime_serve.sequence_frame_pack.cv2.imread',
+                        lambda p: np.zeros((2, 2, 3), dtype=np.uint8))
+    ok = pack.wait_for_frame(5, timeout_s=0.01)
+    assert ok is True, "桥接应垫住 miss 帧（wait 返回 True）"
+    assert pack.peek_frame_ready(5) is True, "peek 应命中桥缓存"
+    orifra, cropped, meta, facemark, mask = pack.get_frame(5)
+    assert orifra is not None and cropped is not None
+    assert meta == 'meta5' and facemark is not None
+    # 陈旧缓存不误命中：换帧号后 peek 恢复 False
+    assert pack.peek_frame_ready(6) is False
 
 
 def test_window_miss_returns_none_pixels(monkeypatch):
