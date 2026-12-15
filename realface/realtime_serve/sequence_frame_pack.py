@@ -1329,6 +1329,15 @@ class CharacterDataPack:
             b['outside_loading'] += 1
         else:
             b['outside_no_load'] += 1
+            # 常驻详细诊断（节流：每 25 次打一条）——帧不在任何槽且无预取，
+            # 直接暴露 actual/total/双槽 start/preload，定位为何预取器没追。
+            if b['outside_no_load'] % 25 == 1:
+                print(f"[MissOutside] seg={self.current_segment} req={actual}"
+                      f" total={preloader._segment_cache[self.current_segment]['total_frames']}"
+                      f" cur_slot={cur} starts=({preloader._batch_starts[cur]},"
+                      f"{preloader._batch_starts[other]}) preloading="
+                      f"{preloader._is_preloading()} target="
+                      f"{preloader._preload_target_start} gen={preloader._gen}")
 
     def miss_buckets(self) -> dict:
         """稳态 miss 原因分桶快照（FPS 行 fmiswhy 用）。"""
