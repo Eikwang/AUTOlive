@@ -1784,7 +1784,16 @@ class RenderLoop:
                     ah = ap.audio_health() if ap is not None else None
                     if ah:
                         extra += (f" aund:{ah['underrun_callbacks']}"
-                                  f" a0ms:{ah['min_buffered_ms']:.0f}")
+                                  f" a0ms:{ah['min_buffered_ms']:.0f}"
+                                  f" apb:{ah['buffered_ms']:.0f}")
+                except Exception:
+                    pass
+                # 音频预缓冲 FIFO 实时深度（真音频 chunk 供给平衡直接证据）：
+                # afifo 长期为 0/1 而 apb 也低=生产没喂上（根在装载/激活）；
+                # afifo 深但 apb 低=显示侧 _topup 没填（根在消费）。
+                try:
+                    if self.audio_prebuffer is not None:
+                        extra += f" afifo:{len(self.audio_prebuffer)}"
                 except Exception:
                     pass
                 if cuda_mb is not None:

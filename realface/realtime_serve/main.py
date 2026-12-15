@@ -440,6 +440,19 @@ def setup_service(config: Config, no_unitycapture: bool = False,
     render_loop = RenderLoop(target_fps=config.target_fps)
     render_loop.set_character_data(character_data)
 
+    # REALFACE_AUDIO_PREBUF_FRAMES：声卡垫底帧数（每帧40ms）。2026-12-14
+    # 随机声音撕裂：默认 3=120ms 太薄，句首/streaming fill/生产间隙 >120ms
+    # 声卡即补零撕裂。env 可覆盖（夹到 config 校验域 0-12），便于 A/B 调
+    # 大垫底（如 6=240ms / 8=320ms）吸收生产抖动，不改默认值。
+    _env_prebuf = os.environ.get('REALFACE_AUDIO_PREBUF_FRAMES')
+    if _env_prebuf is not None:
+        try:
+            config.audio_prebuf_frames = max(0, min(12, int(_env_prebuf)))
+            print(f"[Config] audio_prebuf_frames env 覆盖 -> "
+                  f"{config.audio_prebuf_frames}")
+        except ValueError:
+            pass
+
     # Create output streamer (frame-locked audio sink wired by the facade)
     output_streamer = OutputStreamer(
         frame_buffer=frame_buffer,
