@@ -26,6 +26,16 @@ class _FakeConfig:
         return r
 
 
+class _FakeFeatureHandler:
+    """积分入口 stub（T7-R1）：integral_score_entry 仅记录，不计分。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def integral_score_entry(self, timer_flag, data):
+        self.calls.append((timer_flag, data))
+
+
 class _FakeHandle:
     """最小 my_handle 替身：config/data_lock/timers/live_data + 处理记录。"""
 
@@ -36,6 +46,10 @@ class _FakeHandle:
         self.live_data = {"comment": [], "gift": [], "entrance": [],
                           "follow": [], "like": [], "room_stats": []}
         self.handled = []
+        # 2026-11-19 积分记录前移批：process_data 直通路径调用
+        # feature_handler.integral_score_entry（timer_handler.py:98）——
+        # harness 补 stub（T7-R1：dedup 测试不涉及积分语义，记录调用即可）
+        self.feature_handler = _FakeFeatureHandler()
         self.utils_handler = UtilsHandler(self)
         self.timer_handler = TimerHandler(self)
 
