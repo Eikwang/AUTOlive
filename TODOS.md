@@ -412,3 +412,8 @@ untime\sox\`(main.py:12-14 的 sys.prefix/sox PATH 约定目录,Eng H-1);探测�
 ## Deferred Items from /autoplan (2026-12-10) — 长直播残留修复批次（main-autoplan-20261210-170104，审查中）
 1. **推理独立 CUDA stream/切片**（P3, L）— T3b 释锁后仍存在 GPU 争抢（串行化靠 `_infer_lock`）；切片/独立 stream 是 M1 欠载的真解。**重启触发器=gen95 每小时漂移率在 T2 修复后不降（≈+4%/h 基线）**，非笼统 persistent 复现。依赖：本批实播漂移数据。
 2. **消除级杠杆：预热输出管线/双缓冲交叉激活**（P3, M）— 「每句激活→缓冲归零」的结构性土壤（CEO 发现 1；视线症状已两次复发）。**触发=第三次复发即立项**。上游关联：97% 冷激活源于客户端推送调度（上句播完才推），同条留痕。依赖：实播复发观察。
+
+## Deferred Items from /autoplan (2026-12-15) — RealFace 音画卡顿终局修复批（main run 20261214-134122 系列后续，验收通过后残余）
+1. **段切换批0冷启动首帧 60ms 等待窗**（P3, S）——桥接已接管后续帧（fmis=0），仅每次切换首帧 wait p99≈66ms=用户余量内"3-4 次轻微卡顿"。彻底消除需调度器切换路径预热下一段批0（PrefetchLoader 对 47 段调度表的定向预热）；注意调度 tick 在渲染线程帧头，禁同步加载。依赖：若用户对轻微卡顿仍敏感再立项。
+2. **诊断探针降档**（P3, S）——`[WaitStall]`（2s 限频）/`[MissOutside]`（25 次限频）/fmiswhy/aund/apb/afifo 已常驻且开销极小；观察 2-4 周无新类别后可将 [WaitStall]/[MissOutside] 打印改 /status 计数（零日志噪声）。依赖：稳定运行期。
+3. **REALFACE_AUDIO_BLOCK_MS 默认值评估**（P3, S）——40ms 块实测回调抖动 std 0.14ms（20ms 块 3.4ms），B 轮体感更稳；若长播验证无副作用，默认值切 40 并写入 RUNBOOK。依赖：一次 ≥4h 长播对照。
