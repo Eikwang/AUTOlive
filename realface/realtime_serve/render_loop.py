@@ -1184,7 +1184,12 @@ class RenderLoop:
         self._last_rendered_frame: Optional[np.ndarray] = None
         self._miss_lock = threading.Lock()
         self._frame_miss_resends = 0        # 独立累计（underruns 口径不变）
-        self._frame_miss_consecutive = 0    # 连续 miss（≥8 纯兜底饱和——native F2）
+        self._frame_miss_consecutive = 0
+        # 慢帧栈采样器（2026-12-15 随机卡顿定位，REALFACE_SLOW_STACK 默认开）
+        self._frame_start = 0.0
+        self._frame_seq = 0
+        self._slow_dumped_seq = 0
+        self._slow_sampler_on = (os.environ.get('REALFACE_SLOW_STACK', '1') == '1')    # 连续 miss（≥8 纯兜底饱和——native F2）
         # 渲染心跳看门狗（2026-12-14 实播五连败根修批 T1）：产帧循环计数+
         # 独立检测线程。渲染线程挂死于 C 扩展（CUDA graph replay/ORT）时
         # Python 层无异常无日志、进程内检测全盲（采样/统计同死）——唯一
@@ -1508,6 +1513,43 @@ class RenderLoop:
             target=self._render_watchdog_loop, daemon=True,
             name="render-watchdog")
         self._watchdog_thread.start()
+        # 慢帧栈采样（与 watchdog 独立，阈值低得多：随机卡顿单帧 >50ms）
+        if self._slow_sampler_on:
+            self._slow_thread = threading.Thread(
+                target=self._slow_frame_sampler_loop, daemon=True,
+                name="render-slowstack")
+            self._slow_thread.start()
+
+    def _slow_frame_sampler_loop(self):
+        """每 10ms 检查渲染线程当前帧是否已持续 >50ms；是则抓它"正在阻塞"
+        的栈（限每 2s 一条）。这是随机卡顿根因的直接证据——栈顶即阻塞点。"""
+        import traceback as _tb
+        threshold = 0.050
+        last_dump = 0.0
+        while getattr(self, "_running", False):
+            time.sleep(0.010)
+            try:
+                t0 = self._frame_start
+                seq = self._frame_seq
+                if t0 <= 0 or seq == self._slow_dumped_seq:
+                    continue
+                elapsed = time.perf_counter() - t0
+                now = time.perf_counter()
+                if elapsed < threshold or now - last_dump < 2.0:
+                    continue
+                # 抓渲染线程（本循环非渲染线程）当前栈
+                rid = getattr(self._thread, "ident", None)
+                frames = sys._current_frames()
+                f = frames.get(rid)
+                if f is None:
+                    continue
+                last_dump = now
+                self._slow_dumped_seq = seq
+                stack = "".join(_tb.format_stack(f, limit=10))
+                print(f"\n[SlowFrame] 单帧已 {elapsed*1000:.0f}ms（seq={seq}）"
+                      f"渲染线程正在：\n{stack}", flush=True)
+            except Exception:
+                pass
 
     def stop(self):
         """Stop the rendering loop.
@@ -1802,7 +1844,7 @@ class RenderLoop:
                 try:
                     mb = self._character_data.miss_buckets()
                     if mb:
-                        compact = ",".join(f"{k.split('_')[0]}:{v}"
+                        compact = ",".join(f"{k}:{v}"
                                           for k, v in sorted(mb.items())
                                           if v)
                         extra += f" fmiswhy[{compact}]"
@@ -2597,6 +2639,8 @@ class RenderLoop:
     def _process_frame(self) -> None:
         """Render one frame and push it into the output buffer."""
         t_total_0 = time.perf_counter()
+        self._frame_start = t_total_0
+        self._frame_seq += 1
         timings = {}
 
         with self._segment_lock:
