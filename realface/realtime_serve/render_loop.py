@@ -1279,6 +1279,7 @@ class RenderLoop:
         self._timing_window = 240
         self._timings = {
             'gen': [],
+            'wait': [],
             'gaze': [],
             'comp': [],
             'repair': [],
