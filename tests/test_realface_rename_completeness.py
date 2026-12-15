@@ -95,6 +95,11 @@ def _protected_line(path, line):
         # T3 迁移区域整域豁免（Eng F13）：edtalk 令牌=迁移输入数据；结构断言
         # 由 test_settings_edtalk_only_in_migration_region 承载（区域外零残留）
         return 'edtalk' in line.lower()
+    if path == 'TODOS.md':
+        # 残余清理核对待办行（12-14 音画卡顿终局批登记）：讨论「清理 edtalk
+        # 残余」的待办本体必然含该词——清理工作项自引用，与迁移脚本文件名
+        # 豁免同语义（更名语义本体）；非命名漂移。
+        return 'edtalk 残余清理核对' in line
     return False
 
 

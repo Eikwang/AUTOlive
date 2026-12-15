@@ -114,10 +114,13 @@ class TestQueueMechanismWiring:
     """审查目标 2/3：优先级逻辑与各机制在系统流程中的接线锚。"""
 
     def test_max_len_consumed(self):
-        """两个最大保留长度键在 data_priority_insert 消费（超长丢弃/插队驱逐）。"""
+        """两个最大保留长度键在 data_priority_insert 消费（超长丢弃/插队驱逐）。
+        T6（2026-12-15 缺键崩溃根修）：voice 队 max_len 读侧改单源防御
+        voice_queue_max_len(self.config)（缺失/None/非法回退 100），直读
+        config.get 的原形态退役。"""
         src = _src("utils/audio/queue_manager.py")
         assert 'self.config.get("filter", "message_queue_max_len")' in src
-        assert 'self.config.get("filter", "voice_tmp_path_queue_max_len")' in src
+        assert "voice_queue_max_len(self.config)" in src
         # 消息队列：满+插队位末尾→丢弃；满+插队位有效→插队驱逐队尾
         assert "高优数据插队并驱逐队尾" in src
 

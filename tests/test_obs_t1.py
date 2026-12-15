@@ -107,24 +107,37 @@ class TestQueueManagerDropWiring(unittest.TestCase):
         return host
 
     def test_message_queue_full_drop_counted(self):
+        """满载低优丢弃观测键（2026-11-28 恒定替换修订）：填充改异 type 同
+        权重（同 type 双条触发恒定替换破坏满载前提）+ w5 无同权重载体。"""
         _reset_stats()
         host = self._make_mixin()
-        for i in range(2):
-            host.data_priority_insert("等待合成消息", {"type": "comment", "content": str(i)})
-        host.data_priority_insert("等待合成消息", {"type": "comment", "content": "第三条低优"})
+        host.config.get.side_effect = lambda *keys, **kw: {
+            ("filter", "priority_mapping"): {"comment": 20, "read_comment": 10,
+                                             "w5": 5},
+            ("filter", "message_queue_max_len"): 2,
+            ("filter", "voice_tmp_path_queue_max_len"): 2,
+            ("filter", "voice_tmp_path_queue_min_start_play"): 0,
+        }[keys]
+        for t in ("comment", "read_comment"):
+            host.data_priority_insert("等待合成消息", {"type": t, "content": t})
+        host.data_priority_insert("等待合成消息", {"type": "w5", "content": "低优"})
         self.assertEqual(snapshot()["drops"].get("message_queue_full"), 1)
 
     def test_rule4_dropped_counted(self):
+        """满载低优接队尾观测（2026-11-28 G4 重写）：规则4 丢弃退役→
+        audio_rule4_dropped 键退役，现行观测键=voice_full_bypass
+        （全量豁免不遗弃，消费回落消化）。"""
         _reset_stats()
         host = self._make_mixin()
-        mapping = {("filter", "priority_mapping"): {"comment": 20, "read_comment": 10},
+        mapping = {("filter", "priority_mapping"): {"comment": 20, "read_comment": 10,
+                                                    "w5": 5},
                    ("filter", "voice_tmp_path_queue_max_len"): 2,
                    ("filter", "voice_tmp_path_queue_min_start_play"): 0}
         host.config.get.side_effect = lambda *keys, **kw: mapping.get(keys, {})
         host.data_priority_insert("待播放音频列表", {"type": "comment", "voice_path": "a.mp3"})
-        host.data_priority_insert("待播放音频列表", {"type": "comment", "voice_path": "b.mp3"})
-        host.data_priority_insert("待播放音频列表", {"type": "read_comment", "voice_path": "c.mp3"})  # 满且更低优→规则4
-        self.assertEqual(snapshot()["drops"].get("audio_rule4_dropped"), 1)
+        host.data_priority_insert("待播放音频列表", {"type": "read_comment", "voice_path": "b.mp3"})
+        host.data_priority_insert("待播放音频列表", {"type": "w5", "voice_path": "c.mp3"})  # 满且更低优→G4 接队尾
+        self.assertEqual(snapshot()["drops"].get("voice_full_bypass"), 1)
 
     def test_enqueued_at_stamp(self):
         import time

@@ -303,8 +303,9 @@ def _pop_pb(entries, anchor):
 
 
 def test_overdue_song_segment_jumps_ahead_of_thanks():
-    """到期优先：due 已到的 song 段跳过其前答谢 pop(i)（答谢留队不丢，
-    skip_count+1）——人声不饿死（R3 主链）。"""
+    """到期优先：due 已到的 song 段跳过其前答谢 pop(i)（答谢留队不丢）——
+    人声不饿死（R3 主链）。2026-11-25 用户裁决：连续跳过强制起播机制与
+    skip_count 记账退役——到期优先无跳过上限，锚不清、无记数键写入。"""
     import time as _t
     pb = _gate_pb()
     pb.voice_tmp_path_queue = [
@@ -315,10 +316,12 @@ def test_overdue_song_segment_jumps_ahead_of_thanks():
     ]
     pb._song_anchor = {"t0": _t.monotonic() - 100.0, "last_end": 0.0}
     with pb.voice_tmp_path_queue_lock:
-        data, gw, _borrowed = pb._pop_next_entry_locked()
+        data, gw, borrowed = pb._pop_next_entry_locked()
     assert gw == 0 and data["type"] == "song"  # song 段被跳前消费
+    assert borrowed is False  # 到期优先直推人声（非窗口借位）
     assert pb.voice_tmp_path_queue[0]["content"] == "thanks1"  # 答谢留队原序
-    assert pb._song_anchor["skip_count"] == 1
+    assert pb._song_anchor is not None  # 锚存续（不清锚）且无 skip 记数键
+    assert "skip_count" not in pb._song_anchor
 
 
 def test_interlude_budget_blocks_thanks_near_window_end():
@@ -396,18 +399,20 @@ def test_overdue_wrapping_free_consume_and_new_song_exit():
 
 
 def test_overdue_resets_on_no_skip_consumption():
-    """song 段已在队首（i==0 无跳过）→ 正常消费+限流复位。"""
+    """song 段已在队首（i==0 无跳过）→ 正常消费。2026-11-25 用户裁决：
+    skip_count 限流复位机制随跳过上限退役——队首消费无记数语义，锚保持。"""
     import time as _t
     pb = _gate_pb()
     pb.voice_tmp_path_queue = [
         {"type": "song", "voice_path": "s1", "content": "s",
          "song_segment": {"seq": 1, "total": 3, "seg_dir": "", "start_s": 10.0}},
     ]
-    pb._song_anchor = {"t0": _t.monotonic() - 100.0, "last_end": 0.0,
-                       "skip_count": 2}
+    pb._song_anchor = {"t0": _t.monotonic() - 100.0, "last_end": 0.0}
     with pb.voice_tmp_path_queue_lock:
-        data, gw, _borrowed = pb._pop_next_entry_locked()
-    assert data["type"] == "song" and pb._song_anchor["skip_count"] == 0
+        data, gw, borrowed = pb._pop_next_entry_locked()
+    assert data["type"] == "song" and gw == 0 and borrowed is False
+    assert pb._song_anchor is not None  # 锚保持（队首直推不清锚）
+    assert "skip_count" not in pb._song_anchor
 
 
 def test_overdue_no_anchor_or_not_due_fail_open():

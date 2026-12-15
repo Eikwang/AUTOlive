@@ -30,10 +30,14 @@ def test_tab_modules_prewarmed_at_startup():
 
 
 def test_llm_template_apply_blocking_off_loop():
-    """llm 模板应用：wmic 停服+health 探测走 to_thread（async 回调）。"""
+    """llm 模板应用：wmic 停服+health 探测走 to_thread（async 回调）。
+    2026-12 发行版批次重构：阻塞闭包 _blocking_restart 提取为
+    AutoliveApp.restart_fastrag/stop_fastrag_server 方法（to_thread 语义
+    不变——停服/重启仍在 worker 线程执行，事件循环零阻塞）。"""
     src = _src("frontend/ui/tabs/llm.py")
     assert "async def _apply_template_and_restart" in src
-    assert "asyncio.to_thread(_blocking_restart)" in src
+    assert "asyncio.to_thread(_app.restart_fastrag)" in src
+    assert "asyncio.to_thread(AutoliveApp.stop_fastrag_server)" in src
     assert "import asyncio" in src
 
 

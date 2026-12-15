@@ -34,6 +34,9 @@ def test_face_repair_cuda_ep_live():
     if not os.path.exists(MODEL):
         _fail_or_skip(f"模型文件不存在：{MODEL}（facefix256.onnx 被 gitignore）")
 
+    # onnxruntime/torch=RealFace 渲染域硬依赖（主环境缺省——环境面 skip，
+    # T7 续批定性；本文件属 RUNBOOK runtime312 守卫域）
+    pytest.importorskip("onnxruntime", reason="RealFace 域需要 onnxruntime（主环境缺省，runtime312 运行）")
     import onnxruntime as ort
     import torch
 

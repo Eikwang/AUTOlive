@@ -358,8 +358,10 @@ def _deploy_sandbox(tmp_path, monkeypatch):
 
 
 def _write_full_ckpt(path, with_gen=True, exotic=False):
-    """合成全量结构件：gen+disc+optimizer 多键（uc2a 语义）。"""
-    import torch
+    """合成全量结构件：gen+disc+optimizer 多键（uc2a 语义）。
+    torch 依赖（torch.save 写真实 ckpt）——主环境无 torch 时跳过
+    （T7 续批定性：环境面非 harness 漂移；runtime312 子集为运行环境）。"""
+    torch = pytest.importorskip("torch")
 
     state = {"iter": 35000, "disc": {"d": [1, 2, 3]}}
     if with_gen:
@@ -377,7 +379,7 @@ def test_full_ckpt_atomic_deploy_byte_equivalent(tmp_path, monkeypatch):
     注意：字节等价=uc2a（字节全量复制）裁决分支断言；uc2 翻转时本断言
     随 T10 重写为「模型权重键全保留+无 optimizer」口径（不变断言集=gen 在且多键）。
     """
-    import torch
+    torch = pytest.importorskip("torch")
 
     _deploy_sandbox(tmp_path, monkeypatch)
     ed = tmp_path / "realface"

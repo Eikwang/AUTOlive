@@ -70,6 +70,9 @@ class TestImmediateDispatchWiring:
         mh.config = make_config()
         mh.db = MagicMock()
         mh.integral_handle.return_value = False
+        # 2026-11-19 积分记录前移批 harness 漂移（同 test_t6_thanks_produce）：
+        # 播报挂载点 MagicMock 真值 → 播报抑制答谢；本文件测答谢分发，固定未播报
+        mh.feature_handler.integral_announce_if_scored.return_value = False
         mh.keyword_recognize.return_value = KeywordResult(source="gift")
         mh.task_data = {"local_qa": {"data": [], "time": 0}}
         eh = EventHandler(mh)

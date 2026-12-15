@@ -29,6 +29,12 @@ def _make_my_handle():
     mh.local_qa_handle.return_value = False
     mh.choose_song_handle.return_value = False
     mh.chat_type_list = ["custom_llm"]
+    # 2026-10-25 识别中枢批次 harness 漂移（同 test_t6_thanks_produce）：
+    # MagicMock rec.integral_sign 真值 + feature_handler.integral_sign_consume
+    # 真值 → talk 链在积分消费点 return，LLM 链不可达——固定空命中 rec
+    from utils.keyword_hub import KeywordResult
+    mh.keyword_recognize.return_value = KeywordResult(source="talk")
+    mh.feature_handler.integral_sign_consume.return_value = False
     return mh
 
 
@@ -76,8 +82,12 @@ class TestDatetimeImport:
         assert hasattr(ch, "datetime"), "chat_handler.py 缺少 datetime 导入（T4 bug 1 未修复）"
 
     def test_talk_handle_survives_db_logging(self, my_handle):
-        """开库（comment_enable=true）时 talk_handle 走过写库点而不抛 NameError。"""
+        """开库（comment_enable=true）时 talk_handle 走过写库点而不抛 NameError。
+        2026-10-27 流式链路引入 harness 漂移：stream_reply_gate 缺省通过会走
+        llm_stream_reply（llm_handle 不再被调）——本文件测全文链，mock gate
+        回退（流式链路行为由专项测试覆盖）。"""
         handler = ChatHandler(my_handle)
+        handler.stream_reply_gate = MagicMock(return_value=False)
         my_handle.db.execute.return_value = None
         # talk_handle 调用 ChatHandler 自身的 llm_handle——mock 到 handler 实例
         handler.llm_handle = MagicMock(return_value=None)
@@ -91,6 +101,8 @@ class TestDbWriteIsolation:
 
     def test_db_failure_does_not_break_reply_chain(self, my_handle):
         handler = ChatHandler(my_handle)
+        # 2026-10-27 流式链路 harness 漂移：mock gate 回退全文链路（同上）
+        handler.stream_reply_gate = MagicMock(return_value=False)
         my_handle.db.execute.side_effect = Exception("database is locked")
         handler.llm_handle = MagicMock(return_value="回复内容")
         result = handler.talk_handle({"username": "tester", "content": "你好"})

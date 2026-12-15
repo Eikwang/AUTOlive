@@ -38,7 +38,10 @@ def gsv_tp():
     import 链 chinese/chinese2 模块级加载 G2PW（onnx+roberta），bert 路径
     相对 cwd——复刻 inproc _patch_shadows 的 bert_path env 注入语义；sys.path
     复刻 inproc gpt_sovits_pythonpath_entries 六条 + eres2net 手动补丁。
+    （torch 为 GSV fork 运行时硬依赖——主环境缺失时整体跳过，T7 续批定性
+    环境面；runtime312 为本文件运行环境。）
     """
+    torch = pytest.importorskip("torch", reason="GSV fork 需要 torch（主环境缺省，runtime312 运行）")
     bert_abs = os.path.join(_GSV_INNER, "pretrained_models",
                             "chinese-roberta-wwm-ext-large")
     assert os.path.isdir(bert_abs), f"G2PW 依赖 roberta 不存在: {bert_abs}"
@@ -53,7 +56,6 @@ def gsv_tp():
     for _p in _entries:
         if os.path.isdir(_p) and _p not in sys.path:
             sys.path.insert(0, _p)
-    import torch  # noqa: E402
     from TTS_infer_pack.TextPreprocessor import TextPreprocessor  # noqa: E402
     return TextPreprocessor(MagicMock(), MagicMock(), torch.device("cpu"))
 
@@ -90,6 +92,9 @@ def test_empty_seg_guard_flag_on_both_import_paths():
                _REPO):
         if os.path.isdir(_p) and _p not in sys.path:
             sys.path.insert(0, _p)
+    # 导入链 TTS_infer_pack/__init__ → TTS.py → torchaudio（GSV 运行时硬依赖，
+    # 主环境缺省——环境面 skip，runtime312 运行）
+    pytest.importorskip("torchaudio", reason="GSV fork 需要 torchaudio（主环境缺省，runtime312 运行）")
     import TTS_infer_pack.TextPreprocessor as _tp_runtime  # noqa: E402
     import GPT_SoVITS.TTS_infer_pack.TextPreprocessor as _tp_repo  # noqa: E402
     assert getattr(_tp_runtime.TextPreprocessor, "_autolive_empty_seg_guard", False), \

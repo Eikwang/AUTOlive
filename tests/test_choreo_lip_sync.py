@@ -134,8 +134,11 @@ class TestPlaybackGuardWiring:
         guard_pos = src.index("in_mute_window()")
         assert guard_pos < push_pos  # 守卫判定先于推送
         assert "_CHOREO_MUTE_MAX_WAIT" in src  # 防呆上限常量在位
-        # 等待循环消费 in_mute_window（窗口结束才放行推送）
-        assert "while _choreo_guard.in_mute_window()" in src
+        # 等待循环消费 in_mute_window（窗口结束才放行推送）。2026-11-29 P2-9
+        # 健全审查批：查询经 _safe_in_mute_window 包装（异常 fail-open 不外泄
+        # ——守卫查询异常曾跳过门放行致伴奏子进程悬挂），断言改包装调用形态。
+        assert "while _safe_in_mute_window() and _waited < _CHOREO_MUTE_MAX_WAIT" in src
+        assert "return _choreo_guard.in_mute_window()" in src  # 包装内核原查询在位
         # W2 finally 化守卫（2026-11-15 批次：999 active 标记退役，改为 RealFace
         # 在飞条目登记 _realface_current_entry 的 finally 清理）
         caller = inspect.getsource(playback_manager.PlaybackMixin.only_play_audio)

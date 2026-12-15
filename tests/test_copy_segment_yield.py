@@ -18,6 +18,7 @@
 """
 import asyncio
 import threading
+import types
 import time
 from types import SimpleNamespace
 
@@ -327,7 +328,10 @@ def test_msg_copy_batch_unaffected():
 # 权重消息都能插队消费。守卫面：无锚态下队首文案段让位第一个非文案条目。
 
 class _PopHost(QueueMixin, PlaybackMixin):
-    """_pop_select_locked 最小宿主（无锚态；_entry_duration_s 走 fail-soft 0）。"""
+    """_pop_select_locked 最小宿主（无锚态；_entry_duration_s 走 fail-soft 0）。
+    config 桩（2026-11-25 裁决#3 起唱歌态预检失败会调 _abandon_song_overflow_locked
+    → voice_queue_max_len(self.config)）——get 恒 None，helper 防御回退 100，
+    测试队列深度 < 100 → 不触发遗弃（与窗口预检返回语义一致）。"""
 
     def __init__(self):
         self.voice_tmp_path_queue = []
@@ -336,6 +340,7 @@ class _PopHost(QueueMixin, PlaybackMixin):
             lock=self.voice_tmp_path_queue_lock)
         self.voice_tmp_path_queue_not_empty_flag = False
         self.audio_player = None
+        self.config = types.SimpleNamespace(get=lambda *keys: None)
 
 
 def _song_slice(seq, total=2):

@@ -107,15 +107,26 @@ def test_hold_cancels_pending_restore_consecutive(monkeypatch):
     assert h._backing_duck["v"] == 1.0
 
 
-def test_release_later_unknown_duration_no_timer():
-    """时长未知（pydub fail-soft=0）不定时——等下一次非借位 pop/停止路径恢复
-    （宁可持续压低不提前放开盖住播报的降级语义）。"""
+def test_release_later_unknown_duration_estimate_fallback(monkeypatch):
+    """时长未知降级链（2026-11-25 用户裁决重写）：pydub 读失败 → 文本长度
+    估算兜底（下限 1s）定时恢复——原「未知不定时」退役（读取失败返回 0
+    放行会让一条长音频吃掉整个间奏窗口压到下段人声）；估算异常 → 不定时
+    （宁可持续压低不提前放开盖住播报的降级语义保留）。"""
     h = _host()
     h._backing_duck = {"v": 1.0}
     h._backing_duck_hold()
-    h._backing_duck_release_later({"voice_path": "missing_no_such.wav"})
-    assert h._backing_duck_restore_timer is None
+    # ① pydub 读失败（missing 文件）→ 文本估算兜底 → 定时恢复挂起
+    h._backing_duck_release_later({"voice_path": "missing_no_such.wav",
+                                   "content": "x"})
+    assert h._backing_duck_restore_timer is not None
     assert h._backing_duck["v"] == 0.5
+    h._backing_duck_cancel_restore()
+    # ② 估算异常 → 不定时（原降级语义：等下一次非借位 pop/停止路径恢复）
+    def _boom(self, e):
+        raise RuntimeError("estimate boom")
+    monkeypatch.setattr(PlaybackMixin, "_entry_duration_s", _boom)
+    h._backing_duck_release_later({"voice_path": "a.wav"})
+    assert h._backing_duck_restore_timer is None
     h._backing_duck_release_now()
     assert h._backing_duck["v"] == 1.0
 
@@ -568,7 +579,10 @@ def test_prelude_borrow_ducks(monkeypatch, tmp_path):
              "backing_path": str(tmp_path / "inst.wav"),
              "backing_volume": 0.8,
              "song_segment": {"seq": 0, "total": 2, "seg_dir": "",
-                              "start_s": 0.6}}
+                              # start_s=2.5（2026-11-27 B 校准预算门：在飞剩余
+                              # 0+preroll 0.5+估时 0.15 ≤ remain 2.0−余量 0.5
+                              # 才放行借位——原 0.6s 窗口在预算式下必拒绝留队）
+                              "start_s": 2.5}}
     asyncio.run(host._consume_realface_entry(entry, "seg.wav"))
     assert backing_calls, "伴奏编排未被调用（前奏场景前提丢失）"
     assert duck_at_push and duck_at_push[0][1] == 1.0, \

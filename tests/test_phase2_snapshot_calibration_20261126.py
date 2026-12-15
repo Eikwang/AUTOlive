@@ -114,7 +114,9 @@ class TestGuardSnapshot:
 
     def test_candidate_filter_uses_snapshot_not_live_query(self):
         """TTL 过期后活查询=False 但快照仍=True：候选保护按快照（保守方向），
-        证明过滤走快照路径而非活查询"""
+        证明过滤走快照路径而非活查询。2026-11-28 设计对齐批 G4：原「无候选
+        →规则4 舍弃」语义退役——新组段超限接队尾（不遗弃）；快照保护语义
+        不变（A 段零驱逐）。"""
         fx = _Fixture(config=_FakeConfig(max_len=2))
         fx.data_priority_insert("待播放音频列表", _seg("A", 1))
         fx.data_priority_insert("待播放音频列表", _seg("A", 2))
@@ -122,10 +124,12 @@ class TestGuardSnapshot:
         # 模拟 TTL 过期：表内时刻已超 300s（活查询 False）
         QueueMixin._split_group_active["A"] = time.monotonic() - 400.0
         assert fx._split_group_protected(fx.voice_tmp_path_queue[0]) is False
-        # 新组 B 段满载入场：候选（A 段）按快照仍保护 → 无候选 → 规则4 舍弃
+        # 新组 B 段满载入场：候选（A 段）按快照仍保护 → 无候选 → G4 超限接队尾
         result = fx.data_priority_insert("待播放音频列表", _seg("B", 1))
-        assert result["code"] == 1
-        assert len(fx.voice_tmp_path_queue) == 2  # 未被驱逐
+        assert result["code"] == 200
+        assert [d["voice_path"] for d in fx.voice_tmp_path_queue][:2] == \
+            ["A-seg1.wav", "A-seg2.wav"]  # 快照保护：A 段未被驱逐
+        assert fx.voice_tmp_path_queue[-1]["voice_path"] == "B-seg1.wav"
 
     def test_mark_on_abandoned_link_grants_no_protection(self):
         """放弃链接的组激活不授予 S1 快照（与活查询 abandoned 优先语义一致）"""
@@ -147,9 +151,11 @@ class TestConfigurableThresholds:
         assert fx._reply_gate_extend_s() == 12.0
 
     def test_reply_gate_defaults_without_config(self):
+        """缺省阈值（2026-12-01 稳定性批 S-3 重校）：基础窗 15s→30s、
+        续等窗 10s→15s（LLM 长尾+背压排队实测装不下，双窗同步放宽）。"""
         fx = _Fixture(config=_FakeConfig())
-        assert fx._reply_gate_timeout_s() == 15.0
-        assert fx._reply_gate_extend_s() == 10.0
+        assert fx._reply_gate_timeout_s() == 30.0
+        assert fx._reply_gate_extend_s() == 15.0
 
     def test_group_ttl_from_config(self):
         fx = _Fixture(config=_FakeConfig(extra={

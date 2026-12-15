@@ -112,15 +112,20 @@ class TestQueueFourRules:
         assert fx.voice_tmp_path_queue[-1]["voice_path"] == "w10-new3.wav"  # 最新 10 存活
 
     def test_design_example_3_mixed(self):
-        """示例3：满——200/150 取代、70 插入驱逐 20、10 舍弃；150old+150new 双存"""
+        """示例3（2026-11-28 设计对齐批 G4 修订）：满——200/150 同权取代组首、
+        70 插入驱逐 20；10 舍弃语义退役（设计原文「播放队列不设遗弃机制」）
+        → 超限接队尾（voice_full_bypass，消费回落消化）；150old+150new 双存"""
         fx = self._fixture(6)
         self._build(fx, ["w999", "w200", "w150", "w150", "w80", "w20"])
         for i, w in enumerate(["w200", "w150", "w70", "w10"]):
             fx.data_priority_insert("待播放音频列表", _item(w, f"new{i}"))
-        assert self._types(fx) == ["w999", "w200", "w150", "w150", "w80", "w70"]
+        # 200new 取代 200 组首 old1；150new1 取代 150 组首 old2（old3 组尾保留）；
+        # 70 驱逐最低优 20；10 无候选 → G4 全量豁免接队尾（超限 1 条合法）
+        assert self._types(fx) == ["w999", "w200", "w150", "w150", "w80", "w70", "w10"]
         labels = [d["voice_path"] for d in fx.voice_tmp_path_queue]
         assert labels == ["w999-old0.wav", "w200-new0.wav", "w150-old3.wav",
-                          "w150-new1.wav", "w80-old4.wav", "w70-new2.wav"]
+                          "w150-new1.wav", "w80-old4.wav", "w70-new2.wav",
+                          "w10-new3.wav"]
 
     def test_design_example_4_double_150(self):
         """示例4：满——双 150 连发后组内全为新（组首 FIFO 取代的区分性用例）；
@@ -146,13 +151,22 @@ class TestQueueFourRules:
                           "w20-new1.wav", "w10-old4.wav", "w10-new0.wav"]
 
     def test_bounded_invariant_under_high_priority_burst(self):
-        """有界不变量：满队持续高优轰炸，队列长度恒 ≤ max_len"""
+        """满载高优轰炸（G4 全量豁免+恒定取代语义）：不设遗弃——首轮高优规则3
+        驱逐低优，此后高优/低优各走规则2 同权重取代轮换（各保留最新 1 条超限
+        存量）；全程权重降序不变量保持，稳态长度 ≤ max_len+2，最低优基组不被蚕食"""
         fx = self._fixture(6)
         self._build(fx, ["w20"] * 6)
         for i in range(30):
-            fx.data_priority_insert("待播放音频列表", _item("w200" if i % 2 else "w10", f"burst{i}"))
-            assert len(fx.voice_tmp_path_queue) <= 6
-        assert len(fx.voice_tmp_path_queue) == 6
+            t = "w200" if i % 2 else "w10"
+            fx.data_priority_insert("待播放音频列表", _item(t, f"burst{i}"))
+            prios = [int(d["type"][1:]) for d in fx.voice_tmp_path_queue
+                     if d["type"].startswith("w")]
+            assert prios == sorted(prios, reverse=True), f"权重降序被破坏 i={i}"
+        # 稳态构成（探针 2026-12-15 实证）：w200 最新×1 + w20 基组×6 + w10 最新×1
+        final_types = self._types(fx)
+        assert len(final_types) <= 8, f"取代窗失控：{final_types}"
+        assert final_types.count("w20") == 6, f"最低优基组被蚕食：{final_types}"
+        assert final_types.count("w200") == 1 and final_types.count("w10") == 1
 
     def test_interrupt_requested_for_higher_priority_insert(self):
         """d12 b 触发（2026-11-15 批次：999 退役）：新音频有效权重严格高于
@@ -911,10 +925,18 @@ class TestMessageQueueOverflowEvict:
     F1（2026-11-21 队列优化批次）：队满同权重堆积 → 顶替同权重组组首最老条目
     （对齐设计预期与待播放队列规则2，开关 filter.
     message_queue_replace_same_priority 缺省开启）；无同权重组的低优/未识别
-    类型队满仍丢弃。扫描/判定/插入锁内化（M2 竞态根修）。"""
+    类型队满仍丢弃。扫描/判定/插入锁内化（M2 竞态根修）。
+    2026-11-28 设计对齐批（恒定替换 G4 修订）：恒定同类型替换先于满载判定
+    （同 type 未处理消息只保留一条，不受队满限制）——满载场景必须用异 type
+    同权重条目构造（type 仅作权重载体，互不触发替换）。"""
 
     def _fixture(self, max_len=3, replace_same=None):
-        mapping = {"w90": 90, "w50": 50, "w10": 10}
+        # w10a/w10b/w10c：异 type 同权重 10——构造满载同权重堆积（恒定替换按
+        # type 聚类不触发）；w50a/w50b：异 type 同权重 50（高优插队驱逐构造）；
+        # w5：严格低于队内全部且无同权重组的低优载体
+        mapping = {"w90": 90, "w50": 50, "w10": 10, "w5": 5,
+                   "w10a": 10, "w10b": 10, "w10c": 10,
+                   "w50a": 50, "w50b": 50}
         extra = {("filter", "message_queue_max_len"): max_len}
         if replace_same is not None:
             extra[("filter", "message_queue_replace_same_priority")] = replace_same
@@ -926,45 +948,47 @@ class TestMessageQueueOverflowEvict:
         return {"type": t, "content": content}
 
     def test_full_same_weight_replaces_oldest(self):
-        """F1：队满+同权重堆积 → 顶替同权重组组首（最老）条目，新条目接组尾
-        （净长度不变，组内 FIFO 保序）。"""
+        """F1：队满+同权重堆积（异 type 同权重，恒定替换不触发）→ 顶替同权重
+        组首（最老）条目，新条目接组尾（净长度不变，组内 FIFO 保序）。"""
+        fx = self._fixture()
+        for i, w in enumerate(("w50", "w10a", "w10b")):
+            fx.data_priority_insert("等待合成消息", self._msg(w, f"old{i}"))
+        r = fx.data_priority_insert("等待合成消息", self._msg("w10c", "new"))
+        assert r["code"] == 200
+        assert len(fx.message_queue) == 3  # 净长度不变
+        # 被顶替的是权重 10 组组首（old1，最老）；新条目接组尾
+        assert [d["content"] for d in fx.message_queue] == ["old0", "old2", "new"]
+
+    def test_full_lower_priority_still_dropped(self):
+        """F1：队满+新权重严格低于队内全部条目且无同权重组 → 丢弃（规则4）。"""
         fx = self._fixture()
         for i, w in enumerate(("w90", "w50", "w10")):
             fx.data_priority_insert("等待合成消息", self._msg(w, f"old{i}"))
-        r = fx.data_priority_insert("等待合成消息", self._msg("w10", "new"))
-        assert r["code"] == 200
-        assert len(fx.message_queue) == 3  # 净长度不变
-        # 被顶替的是 w10 组组首（old2，最老）；新条目接组尾
-        assert [d["content"] for d in fx.message_queue] == ["old0", "old1", "new"]
-
-    def test_full_lower_priority_still_dropped(self):
-        """F1：队满+新权重低于队内全部条目（无同权重组）→ 丢弃（规则4 对齐）。"""
-        fx = self._fixture()
-        for i, w in enumerate(("w90", "w50", "w50")):
-            fx.data_priority_insert("等待合成消息", self._msg(w, f"old{i}"))
-        r = fx.data_priority_insert("等待合成消息", self._msg("w10", "new"))
+        r = fx.data_priority_insert("等待合成消息", self._msg("w5", "new"))
         assert r["code"] == 1
         assert [d["content"] for d in fx.message_queue] == ["old0", "old1", "old2"]
 
     def test_full_low_priority_dropped_when_replace_disabled(self):
-        """F1 开关关闭 → 回退 drop-only 旧语义：队满+同权重堆积 → 丢弃新条目。"""
+        """F1 开关关闭 → 回退 drop-only 旧语义：队满+异 type 同权重堆积
+        （恒定替换不触发）→ 丢弃新条目（开关只控制满载顶替兜底路径）。"""
         fx = self._fixture(replace_same=False)
         for i, w in enumerate(("w90", "w50", "w10")):
             fx.data_priority_insert("等待合成消息", self._msg(w, f"old{i}"))
-        r = fx.data_priority_insert("等待合成消息", self._msg("w10", "new"))
+        r = fx.data_priority_insert("等待合成消息", self._msg("w10b", "new"))
         assert r["code"] == 1
         assert [d["content"] for d in fx.message_queue] == ["old0", "old1", "old2"]
 
     def test_full_high_priority_evicts_tail(self):
-        """M1：队满+高优插队 → 插队（同权组首之后）并驱逐队尾（最低优），净长度不变。"""
+        """M1：队满+高优插入（无同权重组）→ 插队并驱逐队尾（最低优），净长度不变。
+        有同权重组时走 F1 顶替（见 test_full_same_weight_replaces_oldest）。"""
         fx = self._fixture()
-        for i, w in enumerate(("w90", "w50", "w10")):
+        for i, w in enumerate(("w50a", "w50b", "w10")):
             fx.data_priority_insert("等待合成消息", self._msg(w, f"old{i}"))
         r = fx.data_priority_insert("等待合成消息", self._msg("w90", "new"))
         assert r["code"] == 200
         assert len(fx.message_queue) == 3  # 净长度不变（无界超长根修）
-        # 插在 w90 组首（old0）之后；被驱逐的是队尾 w10-old2（最低优组 FIFO 尾）
-        assert [d["content"] for d in fx.message_queue] == ["old0", "new", "old1"]
+        # w90 最高优插队首；被驱逐的是队尾 w10-old2（最低优组 FIFO 尾）
+        assert [d["content"] for d in fx.message_queue] == ["new", "old0", "old1"]
 
     def test_full_unknown_type_dropped(self):
         """队满+未识别类型（插入末尾）→ 丢弃。"""
@@ -1030,10 +1054,12 @@ class TestReplyGroupAbandonProtection:
 
     def test_unprotected_group_segment_still_droppable(self):
         """组未进入消费流程 → 分段维持普通条目语义：队满低优且无同权重组
-        （顶替无候选）→ 丢弃（F1 不豁免未激活组）。"""
+        （顶替无候选）→ 丢弃（F1 不豁免未激活组）。
+        填充用 priority_override（编排音轨豁免恒定替换）构造稳定满载。"""
         fx = self._fixture()
         for _ in range(3):
-            fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "old"})
+            fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "old",
+                                                     "priority_override": 90})
         r = fx.data_priority_insert("等待合成消息", self._seg("rc-idle"))
         assert r["code"] == 1
         assert all(d.get("reply_link") != "rc-idle" for d in fx.message_queue)
@@ -1041,22 +1067,26 @@ class TestReplyGroupAbandonProtection:
     def test_active_group_segment_exempt_from_message_queue_full(self):
         """组活跃（念白出队）时回复分段满载豁免接队尾（不丢，队列暂时超限）。"""
         fx = self._fixture()
-        for _ in range(3):  # 队满 3 条 w90（分段权重 50 更低 → 插入位次在末尾）
-            fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "old"})
+        for _ in range(3):  # 队满 3 条（分段权重 50 更低 → 插入位次在末尾）
+            fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "old",
+                                                     "priority_override": 90})
         QueueMixin._reply_gate_active["rc-A"] = time.monotonic()
         r = fx.data_priority_insert("等待合成消息", self._seg("rc-A"))
         assert r["code"] == 200
         assert len(fx.message_queue) == 4
 
     def test_active_group_segment_not_evicted_in_message_queue(self):
-        """组活跃时队列内受保护分段不被驱逐：满载高优插队驱逐跳过它。"""
+        """组活跃时队列内受保护分段不被驱逐：满载高优插队驱逐跳过它。
+        a/b 用 priority_override（豁免恒定替换+编组候选排除外），保证满载成立。"""
         fx = self._fixture()
-        fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "a"})
+        fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "a",
+                                                 "priority_override": 90})
         QueueMixin._reply_gate_active["rc-A"] = time.monotonic()
         fx.data_priority_insert("等待合成消息", self._seg("rc-A", content="prot"))
         fx.data_priority_insert("等待合成消息", {"type": "w10", "content": "tail"})
         # 队满（w90/受保护 w50 段/w10）+ 新 w90 插队 → 驱逐最低优 w10，保护段保留
-        r = fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "b"})
+        r = fx.data_priority_insert("等待合成消息", {"type": "w90", "content": "b",
+                                                     "priority_override": 90})
         assert r["code"] == 200
         assert [d["content"] for d in fx.message_queue] == ["a", "b", "prot"]
 
@@ -1105,8 +1135,10 @@ class TestPlaybackConsumptionHooks:
         assert src.count("report_consumed(") == 1, \
             "playback_manager 调用点应恰 1（RealFace 主路径；999 重推回执随退役移除）"
         assert "_notify_choreo_complete" in src
-        # 完成回传统一走 helper（既有 mute 守卫/song 直通另有 2 处合法调用点）
-        assert src.count("get_choreographer()") <= 3
+        # 完成回传统一走 helper；其余合法调用点（2026-11-27 编排 B 批次）：
+        # mute 守卫、song 直通、B2 孤儿步门 _choreo_step_orphan、
+        # C3 preempt 令牌门 _choreo_token_alive、组回执结构化事件
+        assert src.count("get_choreographer()") <= 5
 
 
 # ---------------------------------------------------------------------------
@@ -1125,7 +1157,9 @@ class TestT1ConcurrentInsert:
         return _QueueFixture(config=cfg)
 
     def test_concurrent_full_queue_eviction_invariant(self):
-        """满载并发混权重插入——净长度不变 + 定义权重条目降序不变量在任意交错下保持。
+        """满载并发混权重插入（G4 全量豁免语义）——权重降序不变量在任意交错下
+        保持；长度受豁免窗封顶：高优走规则3 驱逐净不变，低优（w30/w20 无同权重）
+        G4 豁免接队尾至多各 +1（同权重互顶替净不变）→ [max_len+2, max_len+4]。
         修复前：规则 2/3 组定位在锁外计算，并发下驱逐索引漂移可破坏序/错删。"""
         max_len = 12
         host = self._fixture(max_len=max_len)
@@ -1147,14 +1181,17 @@ class TestT1ConcurrentInsert:
         from utils.audio.audio_priority import entry_priority
         mapping = host.config.get("filter", "priority_mapping")
         prios = [entry_priority(it, mapping) for it in host.voice_tmp_path_queue]
-        assert len(host.voice_tmp_path_queue) == max_len, "满载并发插入后净长度必须不变"
+        # G4 豁免窗封顶（不再要求净长度不变——低优超限接队尾不遗弃）
+        assert max_len + 2 <= len(host.voice_tmp_path_queue) <= max_len + 4, \
+            "并发插入后长度必须落在高优驱逐/低优豁免的净增长界内"
         defined = [p for p in prios if p is not None]
         assert defined == sorted(defined, reverse=True), "权重降序不变量被并发破坏"
 
     def test_discard_and_interrupt_fire_only_on_insert(self):
-        """锁外收尾语义：插入被拒（规则4：满且新权重更低）时不触发 D-22 舍弃
-        通知与 barge-in/让位裁决；成功插入时触发（插入成功才触发的触发集合
-        不变量。2026-11-15 批次：999 单实例拒绝格退役，改规则4 拒绝）。"""
+        """锁外收尾语义：插入被拒（未识别类型满载丢弃——G4 全量豁免后 voice 队
+        唯一保留的拒绝载体）时不触发 D-22 舍弃通知与 barge-in/让位裁决；
+        成功插入（含 G4 豁免接队尾）时触发（插入成功才触发的触发集合不变量）。
+        2026-11-15 批次：999 单实例拒绝格退役。"""
         mapping = {"w200": 200, "w50": 50, "w10": 10}
         mapping["talk"] = 60
         cfg = _FakeConfig(priority_mapping=mapping, min_start_play=1, max_len=3,
@@ -1169,12 +1206,17 @@ class TestT1ConcurrentInsert:
         assert r1["code"] == 200
         assert calls["interrupt"] == ["w200"] and calls["discard"] == []
 
-        # 2) 满载后更低权重被规则4 拒绝 → 两者都不触发
+        # 2) 满载后拒绝路径（未识别类型满载丢弃）→ 两者都不触发
         host.voice_tmp_path_queue.append(_item("w50", "seed-low1"))
         host.voice_tmp_path_queue.append(_item("w50", "seed-low2"))
-        r2 = host.data_priority_insert("待播放音频列表", _item("w10", "lower"))
+        r2 = host.data_priority_insert("待播放音频列表", {"type": "unknown_type", "voice_path": "lower.wav"})
         assert r2["code"] == 1
         assert calls["interrupt"] == ["w200"] and calls["discard"] == []
+
+        # 2b) 满载低优无同权重 → G4 豁免接队尾=插入成功 → interrupt 触发
+        r2b = host.data_priority_insert("待播放音频列表", _item("w10", "low-bypass"))
+        assert r2b["code"] == 200
+        assert calls["interrupt"] == ["w200", "w10"] and calls["discard"] == []
 
         # 3) talk 条目成功插入且待播 ≥2 → discard 触发（连续对话语义保留）
         r3 = host.data_priority_insert("待播放音频列表", {"type": "talk", "voice_path": "talk.wav"})
@@ -1452,11 +1494,13 @@ class TestTrendsSliceAccounting:
 
     def test_message_queue_slice_exempt_from_full_drop(self):
         """待合成队列普通容量满载：动态文案分段豁免丢弃，队尾追加 seq 保序
-        （旧语义=第 1 段起整组丢弃——百段长文案不可消费）。"""
+        （旧语义=第 1 段起整组丢弃——百段长文案不可消费）。
+        填充普通条目用异 type（同 type 双条触发恒定替换破坏满载前提）。"""
         fx = self._fixture(2)
-        for i in range(2):
-            assert fx.data_priority_insert("等待合成消息", {
-                "type": "comment", "content": f"普通{i}"})["code"] == 200
+        assert fx.data_priority_insert("等待合成消息", {
+            "type": "comment", "content": "普通0"})["code"] == 200
+        assert fx.data_priority_insert("等待合成消息", {
+            "type": "idle_time_task", "content": "普通1"})["code"] == 200
         for seq in range(5):
             r = fx.data_priority_insert("等待合成消息", _trends_slice(f"s{seq}", seq, 5))
             assert r["code"] == 200, f"分段满载豁免失败 seq={seq}"

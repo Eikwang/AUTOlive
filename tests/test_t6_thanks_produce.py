@@ -78,6 +78,10 @@ def handler():
     # （MagicMock 默认返回真值 MagicMock，会被误判为编排接管/礼物命中而短路答谢）
     from utils.keyword_hub import KeywordResult
     mh.keyword_recognize.return_value = KeywordResult(source="gift")
+    # 2026-11-19 积分记录前移批 harness 漂移：gift/entrance/follow 链在答谢门槛
+    # 前消费 integral_announce_if_scored（MagicMock 默认真值 → 播报抑制答谢）
+    # ——本文件全链测答谢生产，固定为未记分未播报（答谢照旧语义）
+    mh.feature_handler.integral_announce_if_scored.return_value = False
     # task_data 与生产端一致：thanks 缓冲已退役（2026-10-31 答谢审查批次，
     # 即时分发不依赖缓冲），仅保留 local_qa（周期触发仍在）
     mh.task_data = {
@@ -164,13 +168,15 @@ class TestRateLimit:
 
 class TestRobustness:
     def test_thanks_failure_does_not_break_main_flow(self, handler):
-        """答谢链异常（如文案空）不中断积分/写库等主流程。"""
+        """答谢链异常（如文案空）不中断主流程。2026-11-19 积分记录前移批：
+        积分记分移到消息入口，gift 链内主流程锚=积分播报挂载点消费
+        （integral_announce_if_scored）照常执行。"""
         eh, mh = handler
         mh.config._cfg["thanks"]["gift_copy"] = []  # 文案空 → _thanks_copy 返回 ""
-        # 主流程继续：integral 与 db 不受影响
+        # 主流程继续：积分播报挂载点不受答谢异常影响
         assert eh.gift_handle({"username": "u", "gift_name": "g", "gift_num": 1,
                                "unit_price": 1, "total_price": 10}) is None
-        mh.integral_handle.assert_called_once()
+        mh.feature_handler.integral_announce_if_scored.assert_called_once()
 
     def test_gift_disabled_no_thanks(self, handler):
         eh, mh = handler

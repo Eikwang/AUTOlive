@@ -687,11 +687,14 @@ class TestTask12SplitGroupTrace:
     丢段可见面恢复（UI-16 R7 免责段删除后失效模式失去用户可见面的欠账）。"""
 
     def test_split_group_injected(self):
-        """切分循环注入组绑定（id/seq/total）+容量预检。"""
+        """切分循环注入组绑定（id/seq/total）+容量背压。2026-11-27 编组占位
+        重构：内联产段循环段载体 message_copy→seg（组绑定注入形态同步）；
+        原「[长回复切分] 容量预检 warning」被 2026-11-28 G3 滞回背压替代
+        （停产线/复产线双线+60s 保险丝，观测键 segment_backpressure_timeout）。"""
         src = _src("utils/audio/synthesis_manager.py")
-        assert 'message_copy["split_group"] = {"id": _group_id, "seq": _seq, "total": _total}' in src
-        assert "[长回复切分]" in src  # 容量预检 warning
-        assert "message_queue_max_len" in src
+        assert 'seg["split_group"] = {"id": _group_id, "seq": _seq, "total": _total}' in src
+        assert "segment_backpressure_timeout" in src  # 背压保险丝观测
+        assert "voice_queue_max_len" in src  # 容量读侧单源（T2c 分账口径）
         # 音频条目组绑定透传（put_to_queue）
         assert 'data_json["split_group"] = message["split_group"]' in src
 

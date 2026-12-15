@@ -116,15 +116,20 @@ class TestPlayQueueGroupIntegrity:
             assert f"rc-g2-seg{seq}.wav" in self._paths(fx)
 
     def test_active_group_protected_from_other_group_eviction(self):
-        """非点歌态：活跃组段不被其它同权重组段驱逐（无候选→新组段按规则4舍弃）"""
+        """非点歌态：活跃组段不被其它同权重组段驱逐（候选排除保护）。
+        2026-11-28 设计对齐批 G4：原「无候选→规则4 丢弃」语义退役（设计原文
+        不设遗弃）——新组段改超限接队尾（voice_full_bypass，消费回落消化）；
+        活跃旧组 4 段零损失的保护语义不变。"""
         fx = self._fixture(max_len=4)
         for seq in range(0, 4):
             fx.data_priority_insert("待播放音频列表", _seg("rc-old", seq))
         fx.reply_gate_track_popped(_seg("rc-old", 0))  # 旧组消费中
         r = fx.data_priority_insert("待播放音频列表", _seg("rc-new", 0))
-        # 活跃旧组受保护：新组段无同权重候选、无更低优候选 → 规则4丢弃
-        assert r["code"] == 1
-        assert self._paths(fx) == [f"rc-old-seg{s}.wav" for s in range(0, 4)]
+        # 活跃旧组受保护：无同权重候选、无更低优候选 → G4 豁免接队尾（不遗弃）
+        assert r["code"] == 200
+        assert self._paths(fx)[:4] == [f"rc-old-seg{s}.wav" for s in range(0, 4)]
+        assert self._paths(fx)[-1] == "rc-new-seg0.wav"
+        assert len(self._paths(fx)) == 5  # 超限 1 条，消费后回落
 
     def test_song_hold_old_group_yields_to_new_group(self):
         """点歌 hold 期（歌切片在队）：活跃旧组让位新组（顶替-保留最新语义）"""
@@ -171,21 +176,50 @@ class TestMessageQueueGroupIntegrity:
         }
 
     def test_same_group_tail_append_when_full(self):
-        fx = _QueueFixture(config=_FakeConfig(mq_max_len=4))
-        for seq in range(0, 4):
-            assert fx.data_priority_insert("等待合成消息", self._msg("rc-m1", seq))["code"] == 200
-        # 队满：同组新段不被顶替/丢弃 → 保序接组尾
-        r = fx.data_priority_insert("等待合成消息", self._msg("rc-m1", 4))
-        assert r["code"] == 200
+        """message_queue 侧组段保护面（2026-11-28 恒定替换语义重写）：
+        真实链路中 message_queue 的 split_group 条目=动态文案分段
+        （type=trends_copywriting，恒定替换豁免表）——满载保序接组尾不丢；
+        链成员（reply_link）不触发链替换（1419 链成员守卫）；同 type 无 link
+        条目经恒定替换（设计时间4 口径，非 S2 范畴）。"""
+        fx = _QueueFixture(config=_FakeConfig(mq_max_len=2))
+        # 真实形态 A：trends 分段（豁免表）满载保序接组尾
+        for seq in range(0, 2):
+            assert fx.data_priority_insert("等待合成消息", {
+                "type": "trends_copywriting", "content": f"段{seq}",
+                "voice_path": f"tg-{seq}.wav",
+                "split_group": {"id": "tg-m1", "seq": seq, "total": 4},
+            })["code"] == 200
+        for seq in range(2, 4):
+            r = fx.data_priority_insert("等待合成消息", {
+                "type": "trends_copywriting", "content": f"段{seq}",
+                "voice_path": f"tg-{seq}.wav",
+                "split_group": {"id": "tg-m1", "seq": seq, "total": 4},
+            })
+            assert r["code"] == 200, f"分段满载豁免失败 seq={seq}"
         contents = [d["content"] for d in fx.message_queue]
-        assert contents == [f"段{s}" for s in range(0, 5)]
+        assert contents == [f"段{s}" for s in range(0, 4)]  # 全部存活且 seq 保序
+        # 真实形态 B：链成员（reply_link 回复分句）不触发链替换——新链成员
+        # 入队不清其它链/不破坏既有链段
+        QueueMixin._reply_gate_pending.clear()
+        QueueMixin._reply_gate_abandoned.clear()
+        QueueMixin._reply_gate_active.clear()
+        fx.message_queue.clear()
+        fx.message_queue.extend([
+            {"type": "comment", "content": "旧链回复", "reply_link": "rc-old-link"},
+        ])
+        fx.data_priority_insert("等待合成消息", {
+            "type": "comment", "content": "新链分句", "reply_link": "rc-old-link",
+            "split_group": {"id": "rc-old-link", "seq": 1, "total": 3}})
+        assert [d["content"] for d in fx.message_queue] == ["旧链回复", "新链分句"]
 
     def test_ungrouped_still_replaced_when_full(self):
+        """无组条目语义（2026-11-28 恒定替换重写）：同 type 未处理消息同时只
+        保留一条——新条目入队即清除全部未处理旧同类型条目（设计时间4；
+        原 F1 队满同权重顶替退化为满载兜底，被恒定替换前置覆盖）。"""
         fx = _QueueFixture(config=_FakeConfig(mq_max_len=4))
         for i in range(4):
             fx.data_priority_insert("等待合成消息", {"type": "w100", "content": f"old{i}"})
         fx.data_priority_insert("等待合成消息", {"type": "w100", "content": "new"})
         contents = [d["content"] for d in fx.message_queue]
-        assert "old0" not in contents
+        assert contents == ["new"]  # 旧同 type 全部被恒定替换清除
         assert "new" in contents
-        assert len(contents) == 4
