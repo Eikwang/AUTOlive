@@ -64,6 +64,10 @@ class ModelManager:
         self._gen_static_lip = None
         self._gen_static_pose = None
         self._gen_static_out = None
+        # T2（2026-12-15 审查批）：graph 状态显式化——captured/eager/failed/
+        # disabled（G7 教训「静默降级必须可观测」：捕获失败仅 print 的盲区
+        # 收口，/status 经 service.generator_graph 映射消费）
+        self._gen_graph_state = 'not-loaded'
 
     @property
     def _fp16_active(self) -> bool:
@@ -151,6 +155,7 @@ class ModelManager:
         （渲染线程无声挂死双案），eager 是根治验证/回退双用途开关。"""
         import os as _os
         if _os.environ.get('REALFACE_FORCE_EAGER') == '1':
+            self._gen_graph_state = 'disabled'
             print('==> REALFACE_FORCE_EAGER=1: 跳过 CUDA Graph 捕获——'
                   'eager 路径（挂死回退开关）')
             return
@@ -192,6 +197,7 @@ class ModelManager:
                         self._gen_static_pose)
             self._gen_graph = g
             self._gen_static_out = out
+            self._gen_graph_state = 'captured'
             # Sanity check: the graph must produce a real tensor of the
             # expected shape (guards against mocked/dry-run models).
             if not isinstance(out, torch.Tensor) or out.shape != (1, 3, 256, 256):
@@ -200,6 +206,7 @@ class ModelManager:
                   f'({"fp16" if self._fp16_active else "fp32"})')
         except Exception as e:
             self._gen_graph = None
+            self._gen_graph_state = 'failed'
             print(f'==> Generator CUDA Graph capture failed ({e}); using eager path')
 
     def _warmup(self):

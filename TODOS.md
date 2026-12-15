@@ -1,3 +1,11 @@
+## Deferred Items from /autoplan (2026-12-15) — 三模块深度交叉审查批（main-autoplan-20261215-161358，Eng 收尾自动写入）
+
+1. **WebUI 前端交互层观测消费审计**（P3, M）— 本批 §7 排除项：数字人/编排/音频播放三页的交互层未审（无 UI scope 信号）；观测面消费只核对了数据字段。触发条件：下次触碰三页 UI 或用户报 UI 层问题时随批核对。依赖：无。
+2. **TTS 合成上游消费边界核对**（P3, S）— 本批 §7 排除项：synthesis_manager 合成质量/参数链未审（fastrag/S-1 批次已覆盖主链）。触发条件：推送侧排障指向「音频到达播放队列之前」时补审。依赖：无。
+3. **RealFace 训练链运行时衔接审计**（P3, S）— 本批 §7 排除项：训练链非运行时路径未审；训练收尾→推理热装载的衔接面（ckpt_models 轮换）未核对。触发条件：训练后首次推理异常时随批核对。依赖：无。
+4. **UnityCapture 接口契约文档化**（P3, S）— 本批 §7 排除项：C++ 驱动内部未审，仅核对了 backend 选择逻辑；frame_ring→UnityCapture 的接口契约（分辨率/格式/锁步）无独立文档。触发条件：摄像头输出异常排障或 OBS 侧变更时补建。依赖：无。
+5. **edtalk 残余清理核对**（P2, S）— 本批产出物 3 预置候选（P9 实测定案无残树后的收尾）：frontend/config/settings.py 与 Scripts/build_dist.py 两处引用清零；tests/test_realface_rename_completeness.py（守卫）与 Scripts/migrate_edtalk_to_realface.py（迁移工具）标注保留理由；data/edtalk_materials 素材目录归属核对。依赖：审查执行批（本计划批准后随批完成）。
+
 ## Deferred Items from /autoplan (2026-12-12) — 长直播数字人卡顿根修批次（main-autoplan-20261212-092432，Eng 阶段挂账）
 
 1. **遥测回放夹具（native Eng F7，P1, M）**——12-11 夜 8601 行真实 FPS 曲线喂 R1-R3 门控/检测决策，提交前断言「本批若在场，11h 时会触发」：验证从「赌下一场直播」变为「提交前可证」，且天然防阈值回归；三次同症状批次未收敛的直接原因即验证回路成本（每轮烧一场 ≥12h 直播）。本批实施期评估最小版（夹具文件+决策回放断言），完整版独立批次。依赖：T1-T3 实施完成。

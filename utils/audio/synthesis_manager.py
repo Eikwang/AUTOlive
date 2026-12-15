@@ -463,7 +463,8 @@ class SynthesisMixin:
                 # 触发记观测（segment_backpressure_timeout）。压力值 ≤0
                 #（禁用）退回无滞回单线（<max_len 即复产）。
                 try:
-                    _vmax = max(2, int(self.config.get("filter", "voice_tmp_path_queue_max_len")))
+                    from utils.audio.audio_priority import voice_queue_max_len
+                    _vmax = max(2, voice_queue_max_len(self.config))
                     try:
                         _resume = int(self.config.get("play_audio", "synth_gate_depth"))
                     except Exception:

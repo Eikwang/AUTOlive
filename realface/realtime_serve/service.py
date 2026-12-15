@@ -502,13 +502,18 @@ class RealtimeService:
                 status['gc_counts'] = list(_gc.get_count())
             except Exception:
                 pass
-            # graph 捕获状态（c4'：A 层 expandable_segments 兼容性校验数据面——
-            # captured=正常；eager=捕获失败，主进程消费桥告警+评估 eager 代价）
+            # graph 捕获状态（c4'：A 层 expandable_segments 兼容性校验数据面；
+            # T2 2026-12-15 审查批：状态显式化——captured/eager/failed/disabled
+            # 四态（原实现把失败/禁用/未加载全坍缩为 'eager'，静默降级不可辨）
             try:
                 mm = getattr(self, 'model_manager', None)
-                status['generator_graph'] = (
-                    'captured' if getattr(mm, '_gen_graph', None) is not None
-                    else 'eager')
+                state = getattr(mm, '_gen_graph_state', None)
+                if state is not None and state != 'not-loaded':
+                    status['generator_graph'] = state
+                else:
+                    status['generator_graph'] = (
+                        'captured' if getattr(mm, '_gen_graph', None) is not None
+                        else 'eager')
             except Exception:
                 pass
             sched = getattr(rl, '_scheduler', None)

@@ -1604,6 +1604,13 @@ class RenderLoop:
             grace_until = time.perf_counter() + self.RENDER_WATCHDOG_GRACE_S
             last_cycles = None
             stall = 0
+            # T3（2026-12-15 审查批）：显示线程活性同窗采样——渲染活着但
+            # output_frames 冻结 = OutputStreamer 线程卡死/消亡（其致命错误
+            # 仅 print 后线程退出，原恢复链=underrun 增速门分钟级）。同
+            # STALL_CHECKS 判定自杀（L3 重发+死亡重拉兜底，秒级）。paused
+            # （F-A/uc2b 任意点暂停）为合法冻结面，豁免。
+            last_out_frames = None
+            display_stall = 0
             while self._running:
                 time.sleep(self.RENDER_WATCHDOG_INTERVAL_S)
                 if not self._running:
@@ -1615,20 +1622,43 @@ class RenderLoop:
                 if last_cycles is None:
                     last_cycles = cur
                     continue
-                if cur > last_cycles:
+                render_alive = cur > last_cycles
+                if render_alive:
                     stall = 0
                 else:
                     stall += 1
                     if stall >= self.RENDER_WATCHDOG_STALL_CHECKS:
-                        self._watchdog_kill(cur)
+                        self._watchdog_kill(cur, reason='render')
                         return  # os._exit 不返回；此行仅防御
                 last_cycles = cur
+                # 显示线程心跳采样（仅渲染活着时有意义——渲染死由上一分支处理）
+                streamer = getattr(self, 'output_streamer', None)
+                if streamer is not None and render_alive:
+                    try:
+                        out_frames = int(streamer.output_frames)
+                        paused = bool(streamer.is_paused)
+                    except Exception:
+                        out_frames, paused = None, True  # 采样失败保守豁免
+                    if out_frames is not None and not paused:
+                        if last_out_frames is None:
+                            last_out_frames = out_frames
+                        elif out_frames > last_out_frames:
+                            display_stall = 0
+                            last_out_frames = out_frames
+                        else:
+                            display_stall += 1
+                            last_out_frames = out_frames
+                            if display_stall >= self.RENDER_WATCHDOG_STALL_CHECKS:
+                                self._watchdog_kill(cur, reason='display')
+                                return
         except Exception:
             pass  # 看门狗自守（E1）：任何异常不影响主链
 
-    def _watchdog_kill(self, cycles: int) -> None:
+    def _watchdog_kill(self, cycles: int, reason: str = 'render') -> None:
         """判定挂死后的自杀自救。os._exit 立即终止（不做任何清理——清理
-        路径同样会触碰挂死的 CUDA 状态）。
+        路径同样会触碰挂死的 CUDA 状态）。reason：'render'=渲染线程挂死；
+        'display'=显示线程冻结而渲染活着（T3 2026-12-15 审查批——看门狗
+        同窗采样 output_frames 增量）。
 
         诊断面（2026-12-14 三轮实拍迭代）：faulthandler 栈两轮未落盘
         （stderr 不进收集面/stdout 路径存疑）——改用 Python 层
@@ -1647,8 +1677,9 @@ class RenderLoop:
                    if self.output_streamer is not None else -1)
         except Exception:
             und = -1
-        print(f"\n[RenderLoop] WATCHDOG: 产帧计数 {cycles} ≥10s 无增量——渲染"
-              f"线程判定挂死于 C 扩展（CUDA/ORT）调用，进程自杀自救"
+        print(f"\n[RenderLoop] WATCHDOG({reason}): 产帧计数 {cycles} 判定挂死——"
+              f"{'渲染线程挂死于 C 扩展（CUDA/ORT）调用' if reason == 'render' else '显示线程冻结（渲染活着，T3 同窗采样）'}"
+              f"，进程自杀自救"
               f"（os._exit {self.RENDER_WATCHDOG_EXIT_CODE}）"
               f"\n  快照: depth={depth} underruns={und} "
               f"fmis={self._frame_miss_resends}/"

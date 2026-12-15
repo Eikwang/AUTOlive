@@ -543,3 +543,26 @@ GPEN 单帧从 ~6ms 退化到 ~59ms，在 adaptive 门下周期性吃穿 40ms �
   G10）根治；G10 的 C 层 CUDA 上下文热重建仍在 TODOS。
 - 若 T0 后快速切段 fmis 仍成簇（连续 miss≈0.3-0.5s 定格），是独立的解码窗口
   问题（与 GPEN 无关），另立批次评估 decode workers/段预取，本链不调解码参数。
+
+## 守卫测试基线（2026-12-15 审查批 T4——分段命令，主环境/runtime312 双段）
+
+**背景**：RealFace 守卫子集（7 文件）依赖 cv2 等 runtime312 依赖，主 anaconda
+环境收集即错（ModuleNotFoundError）；且 pytest.ini 含中文注释，GBK 默认环境
+裸跑 `python -m pytest` 直接 UnicodeDecodeError 崩溃。基线必须按下述两段执行
+（实测口径：主环境 3162 passed + 91 known-failed 家族见审查报告；
+runtime312 子集 99 passed 全绿）。
+
+```bash
+# 段1：主环境全量（PYTHONUTF8=1 必须——pytest.ini 中文注释 GBK 裸跑即崩；
+# --continue-on-collection-errors 跳过 7 个 runtime312-only 文件的收集错误）
+PYTHONUTF8=1 python -m pytest -q --continue-on-collection-errors
+
+# 段2：RealFace 守卫子集（runtime312 解释器；99 passed 全绿口径）
+PYTHONUTF8=1 runtime312/python.exe -m pytest tests/test_render_no_disk.py tests/test_realface_repair_failsafe.py tests/test_realface_batch_wrap.py tests/test_realface_degrade_detector.py tests/test_realface_gpu_telemetry.py tests/test_realface_maintenance.py tests/test_render_watchdog.py tests/test_realface_gaze_gate.py -q
+```
+
+**注意**：
+- 全量失败数受测试间顺序污染影响（±5 波动；单跑全绿的家族清单见
+  docs/三模块底层审查报告-2026-12-15.md §3.5 T7）——回归判定以**隔离单跑**
+  为准，全量口径仅作参考。
+- 段2 文件清单追加新守卫时同步本节（当前含 gaze_gate 共 8 文件）。

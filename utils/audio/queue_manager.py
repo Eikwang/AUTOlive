@@ -1915,7 +1915,8 @@ class QueueMixin:
             # _maybe_priority_yield_for 涉及播放器 yield 事件（锁外调用，
             # 锁内禁外部 IO）。
             queue = self.voice_tmp_path_queue
-            max_len = int(self.config.get("filter", "voice_tmp_path_queue_max_len"))
+            from utils.audio.audio_priority import voice_queue_max_len
+            max_len = voice_queue_max_len(self.config)
 
             def _insert_and_notify(pos, item):
                 """锁内插入并执行首次播放阈值/唤醒逻辑（原语义保真；调用方须持锁）"""

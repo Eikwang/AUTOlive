@@ -558,7 +558,8 @@ class PlaybackMixin:
         # 组段之间（log16 用户实测：临时缺货放行导致入场欢迎插进礼物答谢
         # 组段之间、礼物答谢插进弹幕答复组段之间）。
         try:
-            _vmax = max(2, int(self.config.get("filter", "voice_tmp_path_queue_max_len")))
+            from utils.audio.audio_priority import voice_queue_max_len
+            _vmax = max(2, voice_queue_max_len(self.config))
             # T2c（2026-11-30 差距#5 根修）：voice 满判定改分账口径单源
             # normal_queue_len——song 切片段不占普通容量（分账豁免），唱歌期
             # 总长度被 song 段撑高时不再误判满载放行隔断组原子（E11 口径统一）。
@@ -1308,7 +1309,8 @@ class PlaybackMixin:
         anchor = getattr(self, "_song_anchor", None)
         if not anchor or anchor.get("t0") is None or anchor.get("wrapping"):
             return False
-        max_len = int(self.config.get("filter", "voice_tmp_path_queue_max_len"))
+        from utils.audio.audio_priority import voice_queue_max_len
+        max_len = voice_queue_max_len(self.config)
         queue = self.voice_tmp_path_queue
         if normal_queue_len(queue) < max_len:
             return False

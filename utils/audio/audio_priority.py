@@ -73,3 +73,26 @@ def entry_priority(item, priority_mapping):
         return int(p)
     except (TypeError, ValueError):
         return None
+
+
+def voice_queue_max_len(config) -> int:
+    """voice_tmp_path_queue 普通容量上限的单一防御读侧（2026-12-15 审查批 T6）。
+
+    键缺失/None/非法值一律回退默认 100（对齐 config.example.json）；字符串
+    数值按字面解析（config_auto_save 不做类型转换、本仓库存在字符串落盘惯例，
+    与 queue_manager._mq_replace_same_priority 同族防御）。历史缺陷：四处读侧
+    直接 int(config.get(...))，键缺失（旧版/手写配置、测试 harness _FakeConfig）
+    即 int(None) TypeError 崩溃——_abandon_song_overflow_locked 崩溃链隔离实
+    证见 docs/三模块底层审查报告-2026-12-15.md F7-1。各调用点的 max(2, ...)等
+    本地下限语义保持不变（本函数只负责"取到合法整数"）。
+    """
+    try:
+        v = config.get("filter", "voice_tmp_path_queue_max_len")
+    except Exception:
+        return 100
+    if v is None:
+        return 100
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 100
