@@ -34,6 +34,23 @@ def _env_float(key: str, default: float) -> float:
         return default
 
 
+class _NullLock:
+    """恒成功假锁（退役态——与 threading.Lock 同 acquire(timeout)/release
+    接口，使调用面无需按开关分支）。"""
+
+    def acquire(self, timeout=None):
+        return True
+
+    def release(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 class GpuTelemetry:
     """nvidia-smi 物理量轮询（2026-12-12 根修批次 R5，autoplan rec 批准）。
 
@@ -1208,17 +1225,30 @@ class RenderLoop:
         # 18→41.7ms → 25fps 节拍 buffer 持续漏损（underrun 240→840/h
         # 加速）→ 声音撕裂（player 断粮）/画面卡顿（重发）/眼神修正失效
         # （gzoff 门恒拒）三症状同根。默认 no-op；=1 可重启互斥。
-        # 2026-12-16 5h 实拍终审：默认退役（1→0）。依据——①G4 并发挂死
-        # 假说被案 5 全线程栈证伪（真凶=音频预缓冲死锁，见 8ff06379）；
-        # ②锁的实测代价=渲染帧时 p95 尾部 18→41.7ms（推线持锁窗口排队）
-        # →25fps 节拍下 buffer 持续漏损（underrun 540/h 加速）→三症状
-        # 同根：声音撕裂（player 断粮）/画面卡顿（重发）/眼神修正失效
-        # （gzoff 门恒拒 buffer 贴线）。开关保留可逆（=1 重启互斥）。
+        # 2026-12-16 5h 实拍终审：默认退役（1→0）。
+        # 2026-12-16 傍晚终审二次反转（本案 18:26 挂死栈定案）：锁退役后
+        # 渲染线程挂死复发——全线程栈顶=**face_repair run_with_iobinding
+        # （ORT CUDA 推理内部 C 层永不返回）**，与推线 infer_lip（torch）
+        # 并发竞态=G4 精化实锤（独立于已根治的音频死锁——两个挂死形态
+        # 并存；锁在位期 12H 场零挂死佐证）。粒度精化：**锁只保 repair
+        # （ORT）段与推线段**（gen/gaze 是 torch↔torch 并发无挂死实证，
+        # 摘锁恢复帧时余量）；渲染线程取锁带 0.06s 超时——超时跳过 repair
+        # 降级直出（该帧无修复，画质轻微损失），产线永不因锁停摆。
+        # REALFACE_GPU_SERIALIZE=0 仍可完全退役（ORT 并发挂死回归时启用）。
         if os.environ.get('REALFACE_GPU_SERIALIZE', '0') == '1':
             self._gpu_render_lock = threading.Lock()
         else:
             import contextlib as _ctx
             self._gpu_render_lock = _ctx.nullcontext()  # 退役默认：no-op 上下文
+        # repair（ORT）专用串行锁：与推线 infer_lip 互斥（G4 精化——挂死
+        # 点=run_with_iobinding 与 torch 并发）；渲染线程 acquire 带 0.06s
+        # 超时，超时跳过 repair 降级直出（_repair_lock_skips 观测）。
+        # REALFACE_REPAIR_SERIALIZE=0 退役（默认启用）。
+        self._repair_lock_skips = 0
+        if os.environ.get('REALFACE_REPAIR_SERIALIZE', '1') == '1':
+            self._ort_lock = threading.Lock()
+        else:
+            self._ort_lock = _NullLock()
         # R6' 最小降帧机制（native F1 升格，2026-12-12 run2 批次）：低 buffer
         # 降视觉产帧档位——贴线零余量下「平滑降质」而非「卡顿」。迟滞（native
         # F7）：进入 <4 持续 ≥2s、恢复 ≥6 持续 ≥5s（防 4-5 震荡高频翻转）。
@@ -1862,6 +1892,12 @@ class RenderLoop:
                               f" fbd:{self._frame_put_drops}")
                 except Exception:
                     pass
+                # ORT 锁忙跳过观测（2026-12-16 傍晚 G4 精化：repair 超时
+                # 直出计数——持续增长=推线持锁密集，评估粒度再调）
+                try:
+                    extra += f" ors:{self._repair_lock_skips}"
+                except Exception:
+                    pass
                 # 声卡供给健康（2026-12-14 随机声音撕裂）：aund=声卡回调补零
                 # 次数累计（每次≈一个可听缺口）；a0ms=回调取数时最低缓冲水位
                 # （<20ms 即濒临补零）。持续增长=显示侧喂不饱声卡。
@@ -2060,9 +2096,11 @@ class RenderLoop:
         hs, he = max(0, s - 1), min(T, e + 1)
         mel_chunk = mel_input[0, hs:he]
         mel_chunk = self._pad_mel_chunk(mel_chunk)
-        # GPU 渲染互斥（2026-12-14 挂死根修实验——推线全部 infer_lip 汇聚
-        # 此处：_infer_segment 整段/immediate 首块/stream-fill 续推共用）
-        with self._gpu_render_lock:
+        # ORT 串行锁（2026-12-16 傍晚 G4 精化——推线全部 infer_lip 汇聚
+        # 此处：_infer_segment 整段/immediate 首块/stream-fill 续推共用；
+        # 与渲染线程 repair 的 run_with_iobinding 互斥——18:26 挂死栈顶
+        # 实证两者并发竞态）
+        with self._ort_lock:
             lip = self.model_manager.infer_lip(
                 mel_chunk.reshape(-1, 1, 80, 16), 1, mel_chunk.shape[0])
         keep = lip[s - hs: s - hs + (e - s)]
@@ -2547,9 +2585,9 @@ class RenderLoop:
             if mel_input is not None:
                 mel_input_flat = self._pad_mel_chunk(
                     mel_input.view(-1, 1, 80, 16))
-                # GPU 渲染互斥：idle 口型缓存构建（渲染线程，启动期一次——
-                # 与推线首句推理可能并发）
-                with self._gpu_render_lock:
+                # ORT 串行锁：idle 口型缓存构建（渲染线程，启动期一次——
+                # 与推线首句推理并发）
+                with self._ort_lock:
                     lip_coeffs = self.model_manager.infer_lip(
                         mel_input_flat, 1, mel_input_flat.shape[0])
                 lip_coeffs = lip_coeffs[:1]
@@ -3010,9 +3048,18 @@ class RenderLoop:
                 and self._repair_allowed()
                 and getattr(self.face_repair, 'repair_available', True)):
             # GPU-inline: tensor in, tensor out; no numpy round trip.
-            # GPU 渲染互斥（挂死根修实验）：repair ORT run 段
-            with self._gpu_render_lock:
-                rendered_gpu_chw = self.face_repair.repair_gpu(rendered_gpu_chw)
+            # ORT 串行锁（2026-12-16 傍晚 G4 精化——18:26 挂死栈顶=
+            # run_with_iobinding 与推线 torch 并发竞态）：acquire 带 0.06s
+            # 超时——推线 infer_lip 持锁窗口排队有界；超时跳过 repair 该帧
+            # 直出（无修复，画质轻微损失）——产线永不因锁停摆（挂死/尾部
+            # 双防；超时计数 ors 观测面）。
+            if self._ort_lock.acquire(timeout=0.06):
+                try:
+                    rendered_gpu_chw = self.face_repair.repair_gpu(rendered_gpu_chw)
+                finally:
+                    self._ort_lock.release()
+            else:
+                self._repair_lock_skips += 1  # 锁忙超时——该帧无修复直出
         timings['repair'] = (time.perf_counter() - t_repair_0) * 1000.0
 
         # Single GPU->CPU download of the (optionally repaired) render.
