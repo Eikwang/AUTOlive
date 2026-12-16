@@ -131,9 +131,12 @@ def test_push_full_rate_limit_blocks(monkeypatch):
     """单飞行句：上一句未完成（飞行窗口内）时下一句被阻塞等待。"""
     client = RealFaceClient({"api_ip_port": "http://127.0.0.1:8000"})
     import time as _time
-    # 模拟上一句刚推送（5 秒音频 → 飞行窗口 6 秒）
+    # 模拟上一句刚推送（5 秒音频 → 飞行窗口 6 秒）。T7b（2026-12-15）加固：
+    # _flight_until 前移 0.2s 余量——实测全量负载下测试体自身开销（构造/
+    # wav 写盘）可达 ~30ms，直接 =monotonic() 时背压窗尾擦线（实测 2.969
+    # < 3.0 偶发红，时序脆弱非逻辑缺陷）。
     client.last_duration_s = 5.0
-    client._flight_until = _time.monotonic()
+    client._flight_until = _time.monotonic() + 0.2
 
     sleep_calls = []
 

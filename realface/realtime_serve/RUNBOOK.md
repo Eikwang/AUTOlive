@@ -554,11 +554,14 @@ runtime312 子集 99 passed 全绿）。
 
 ```bash
 # 段1：主环境全量（PYTHONUTF8=1 必须——pytest.ini 中文注释 GBK 裸跑即崩；
-# --continue-on-collection-errors 跳过 7 个 runtime312-only 文件的收集错误）
+# --continue-on-collection-errors 跳过 runtime312-only 文件的收集错误。
+# T7b（2026-12-15）后主环境全量口径：真红=0，残余 failed 仅为顺序污染
+# 待治理项+importorskip 前的收集错误）
 PYTHONUTF8=1 python -m pytest -q --continue-on-collection-errors
 
-# 段2：RealFace 守卫子集（runtime312 解释器；99 passed 全绿口径）
-PYTHONUTF8=1 runtime312/python.exe -m pytest tests/test_render_no_disk.py tests/test_realface_repair_failsafe.py tests/test_realface_batch_wrap.py tests/test_realface_degrade_detector.py tests/test_realface_gpu_telemetry.py tests/test_realface_maintenance.py tests/test_render_watchdog.py tests/test_realface_gaze_gate.py -q
+# 段2：RealFace 守卫子集（runtime312 解释器；T7b 扩 status_contract/
+# train_streamer/gsv_empty_segment_guard 后全绿口径）
+PYTHONUTF8=1 runtime312/python.exe -m pytest tests/test_render_no_disk.py tests/test_realface_repair_failsafe.py tests/test_realface_batch_wrap.py tests/test_realface_degrade_detector.py tests/test_realface_gpu_telemetry.py tests/test_realface_maintenance.py tests/test_render_watchdog.py tests/test_realface_gaze_gate.py tests/test_realface_status_contract.py -q
 ```
 
 **注意**：

@@ -202,15 +202,17 @@ def test_spike_service_endpoints_toggle():
 # ------------------------------------------------- 第三批：撕裂+视线修复（2026-11-21）
 
 def _render_loop_cls():
-    """导入 RenderLoop：模块顶层依赖 cv2/torch（测试环境未装）——桩替换。"""
+    """导入 RenderLoop：模块顶层依赖 cv2/torch（测试环境未装）——桩替换。
+    T7b（2026-12-15）收口：stub 构造统一走 conftest 完备工厂（各文件私有
+    stub 形态不一 → render_loop 模块缓存绑定先到的不完备 stub → 产品代码
+    torch.zeros AttributeError 偶发红的根治）。"""
     import sys
     import types
+    from tests.conftest import make_torch_stub
     if 'cv2' not in sys.modules:
         sys.modules['cv2'] = types.ModuleType('cv2')
     if 'torch' not in sys.modules:
-        torch_stub = types.ModuleType('torch')
-        torch_stub.Tensor = object  # 方法签名注解在 def 时求值
-        sys.modules['torch'] = torch_stub
+        sys.modules['torch'] = make_torch_stub()
     from realtime_serve.render_loop import RenderLoop
     return RenderLoop
 

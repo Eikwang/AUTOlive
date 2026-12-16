@@ -10,6 +10,7 @@ import os
 import json
 import tempfile
 import shutil
+import types
 from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 from datetime import datetime, timedelta
@@ -224,6 +225,120 @@ def _isolate_choreo_config_writer(tmp_path, monkeypatch):
     from utils.orchestration import api as choreo_api
     monkeypatch.setattr(choreo_api, "_config_path",
                         lambda: str(tmp_path / "config.json"))
+    yield
+
+
+_MISSING = object()
+_STUB_RISK_MODULES = ("torch", "cv2")
+
+
+def make_torch_stub():
+    """T7b（2026-12-15）完备 torch stub 工厂（单源）——供无 torch 主环境
+    测试经 stub import realface 渲染域模块使用。
+
+    收口背景：choreo_t6_yield/gaze_gate 各自塞的 stub 形态不一（前者只有
+    Tensor，后者 else 分支按测试序补属性）——全量序中 render_loop 模块缓存
+    绑定先到的不完备 stub，产品代码 torch.zeros（render_loop.py:2297 immediate
+    路径）AttributeError 偶发红（epoch 测试三轮递进才定位）。
+    工厂给出 render_loop 常见 API 面（zeros/Tensor/float32/cat/from_numpy/
+    cuda 系）——多余键无害（测试专用 stub）；真 torch 在场（runtime312）时
+    不经此工厂（sys.modules 已有真模块，注入守卫分支不触发）。"""
+    stub = types.ModuleType("torch")
+    stub.Tensor = object
+    stub.float32 = "float32"
+    # zeros 返回 list（支持切片赋值 lip_all[0:_first]=lip0——gaze immediate
+    # 路径断言链的形态依赖；_FakeTensor 同语义）
+    stub.zeros = lambda *a, **k: [0.0] * (a[0] if a else 0)
+    stub.cat = lambda seq, dim=0: list(seq)
+    stub.from_numpy = lambda arr: list(arr)
+    stub.is_available = lambda: False
+    stub.cuda = types.SimpleNamespace(
+        is_available=lambda: False, empty_cache=lambda: None,
+        synchronize=lambda: None, memory_stats=lambda: {},
+        memory_reserved=lambda: 0)
+    return stub
+
+
+@pytest.fixture(autouse=True)
+def _restore_stub_risk_modules():
+    """T7b 污染治理（2026-12-15）：sys.modules 窄域快照恢复。
+
+    现存裸注入（无恢复）5 处：test_choreo_t6_yield.py:209/213、
+    test_realface_gaze_gate.py:41/48、test_rvc_realtime_service.py:28——
+    torch/cv2 stub 进程级留存击穿后续测试的 pytest.importorskip
+    （实证：gaze_gate 先跑→train_streamer 7 项 FAILED 化——stub 被当作
+    真 torch 导入，torch.save 报 AttributeError；全量 41 failed 中 7 项
+    即此泄漏次生）。
+
+    本 fixture 每测试 teardown 恢复两键原状（快照无则删、有则还原）：
+    - 单跑行为不变（同文件后续测试重新走「not in sys.modules」注入守卫
+      分支；render_loop 等已 import 模块走模块缓存，绑定不重算）；
+    - runtime312 真模块场景恢复为真模块键映射（else 补属性分支在真 torch
+      场景因属性已存在实际零注入，无对象级污染需要撤销）。
+    新增 stub 注入一律优先 monkeypatch.setitem（自动恢复）；本 fixture
+    为裸注入兜底。"""
+    saved = {m: sys.modules.get(m, _MISSING) for m in _STUB_RISK_MODULES}
+    yield
+    for m in _STUB_RISK_MODULES:
+        cur = saved[m]
+        if cur is _MISSING:
+            sys.modules.pop(m, None)
+        else:
+            sys.modules[m] = cur
+
+
+def pytest_collection_finish(session):
+    """T7b 污染治理（2026-12-15）：收集期注入兜底清理。
+
+    test_rvc_realtime_service.py 顶层 `try import torch except: 塞 stub` 在
+    pytest **收集阶段**（import 测试模块时）即入 sys.modules——per-test
+    恢复 fixture 管不到收集期，全量序中后续文件的 pytest.importorskip
+    被 stub 击穿（四文件合并实证：gaze_gate+rvc 先收集→train_streamer
+    7 项 FAILED 化；两文件无 rvc 时同序 SKIP ✓）。
+
+    仅清除动态 stub（types.ModuleType 动态创建=无 __file__）；真模块
+    （runtime312 的 torch/cv2）不动。删除键映射不影响已 import 模块的
+    绑定（rvc 自身引用不受损），后续 importorskip 恢复真实探测语义。"""
+    for m in _STUB_RISK_MODULES:
+        mod = sys.modules.get(m)
+        if mod is not None and getattr(mod, "__file__", None) is None:
+            del sys.modules[m]
+
+
+# T7b 第二刀（2026-12-15）：QueueMixin/PlaybackMixin 类级登记表 autouse 清理。
+# 单跑绿全量红的机制之一：跨文件残留的类态（_reply_gate_active/_abandoned/
+# _split_group_active/消费回执环形窗等）改变后续文件的判定输入（12-05
+# deferred#3 先例的延续）。clear() 而非重新赋值（保留对象身份——实例方法
+# 可能持有类 dict 直接引用）；锁对象不清理（不可换）；TTL/常量不动。
+# 二分实证补录：song_reply 3 项全量红的键源=_reply_gate_consume_active
+# （R-A 消费侧活表，723 行 _discard_stale_replies_for_song 豁免单源）——
+# 首版清单漏收；_llm_inflight/_inline_produce_waiters/_synth_inflight/
+# 两个 *_alarm_last 冷却戳同步补齐。
+_QUEUE_CLASS_STATE_DICTS = (
+    "_consumed_receipts", "_consumed_by_type", "_consumed_mono_by_type",
+    "_cancelled_choreo_steps", "_reply_gate_pending", "_reply_gate_abandoned",
+    "_reply_gate_active", "_split_group_active", "_reply_gate_extended",
+    "_reply_gate_abandoned_long", "_reply_group_preregistered",
+    "_reply_gate_consume_active", "_llm_inflight",
+    "_inline_groups_inflight", "_inline_produce_beat",
+)
+_QUEUE_CLASS_STATE_RESETS = {
+    "_consumed_total": 0, "_inline_produce_slot": None,
+    "_inline_produce_waiters": 0, "_synth_inflight": 0,
+}
+
+
+@pytest.fixture(autouse=True)
+def _reset_queue_class_state():
+    """每个测试从干净类态开始（与隔离单跑语义一致）。"""
+    from utils.audio.queue_manager import QueueMixin
+    from utils.audio.playback_manager import PlaybackMixin
+    for attr in _QUEUE_CLASS_STATE_DICTS:
+        getattr(QueueMixin, attr).clear()
+    for attr, val in _QUEUE_CLASS_STATE_RESETS.items():
+        setattr(QueueMixin, attr, val)
+    PlaybackMixin._song_timing_alarm_last.clear()
+    PlaybackMixin._gate_timeout_alarm_last = 0.0
     yield
 
 

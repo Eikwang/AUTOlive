@@ -16,16 +16,29 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # 主进程无 torch（RVC runtime 专用依赖）——stub 注入仅支撑模块加载与纯逻辑测试；
 # 真实张量路径的测试用 pytest.importorskip("torch") 条件执行。
+# T7b（2026-12-15 污染治理）：顶层裸注入退役（收集期即入 sys.modules 且
+# 无恢复——全量序中击穿后续文件 importorskip，train_streamer 7 项 FAILED
+# 化实证）→ 改 autouse fixture 内 monkeypatch.setitem 注入（自动恢复，
+# 收集期零污染；svc 源文件经 importlib exec 重执行时命中 fixture 注入的
+# sys.modules 缓存，语义与原顶层注入一致）。
 try:
     import torch  # noqa: F401
     HAS_TORCH = True
 except ImportError:
     HAS_TORCH = False
-    if "torch" not in sys.modules:
-        _torch_stub = types.ModuleType("torch")
-        _torch_stub.cuda = types.SimpleNamespace(
-            is_available=lambda: False, empty_cache=lambda: None)
-        sys.modules["torch"] = _torch_stub
+
+
+@pytest.fixture(autouse=True)
+def _torch_stub_for_module_load(monkeypatch):
+    """HAS_TORCH=False 时按测试注入 torch stub（svc 模块 exec 的 import 依赖）。"""
+    if HAS_TORCH:
+        yield
+        return
+    stub = types.ModuleType("torch")
+    stub.cuda = types.SimpleNamespace(
+        is_available=lambda: False, empty_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "torch", stub)
+    yield
 
 
 def _make_svc(tmp_path, monkeypatch, params_over=None, stream=None):

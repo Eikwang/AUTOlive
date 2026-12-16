@@ -14,6 +14,12 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# T7b（2026-12-15）收集期豁免：RealFace 渲染域硬依赖 cv2/torch（render_loop
+# 模块顶层 import 面）——主环境缺省收集错误 → importorskip 整体跳过；
+# RUNBOOK 守卫基线 runtime312 段为运行环境。
+pytest.importorskip("cv2", reason="RealFace 域需要 cv2（主环境缺省，runtime312 运行）")
+pytest.importorskip("torch", reason="RealFace 域需要 torch（主环境缺省，runtime312 运行）")
+
 from realface.realtime_serve.render_loop import DegradationDetector  # noqa: E402
 
 

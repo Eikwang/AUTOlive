@@ -25,8 +25,16 @@ REALFACE = os.path.join(BASE, "realface")
 if REALFACE not in sys.path:
     sys.path.insert(0, REALFACE)
 
+# T7b（2026-12-15）收集期豁免：本文件裸 import torch/onnxruntime + face_repair
+# 链的 cv2 依赖——主环境缺省收集错误 → importorskip 整体跳过（须先于裸
+# import）；RUNBOOK 守卫基线 runtime312 段为运行环境。
+pytest.importorskip("cv2", reason="RealFace 域需要 cv2（主环境缺省，runtime312 运行）")
+pytest.importorskip("torch", reason="RealFace 域需要 torch（主环境缺省，runtime312 运行）")
+pytest.importorskip("onnxruntime", reason="RealFace 域需要 onnxruntime（主环境缺省，runtime312 运行）")
+
 import torch  # noqa: E402
 import onnxruntime as ort  # noqa: E402
+
 from realtime_serve import face_repair as fr_mod  # noqa: E402
 from realtime_serve.face_repair import FaceRepair  # noqa: E402
 

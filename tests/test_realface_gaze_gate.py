@@ -11,6 +11,7 @@ T3b：`process_full_audio` 推理段释放 `_push_lock`（纪元守卫五条钉�
 import os
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -33,27 +34,18 @@ class _FakeTensor(list):
 
 def _render_loop_cls():
     """导入 RenderLoop：模块顶层依赖 cv2/torch——桩替换（t6_yield 同款）。
-    若 t6_yield 的精简桩已先行入 sys.modules（同会话先跑 t6_yield），此处
-    补齐本批 immediate 路径所需的 float32/zeros（桩污染跨文件持久）。"""
+    T7b（2026-12-15）收口：stub 构造统一走 conftest 完备工厂（zeros 返回
+    list 支持切片赋值=原 _FakeTensor 语义）——各文件私有 stub 形态不一
+    （t6_yield 精简桩先行入 sys.modules → render_loop 缓存绑定不完备对象
+    → 产品代码 torch.zeros AttributeError 偶发红）的根治；真 torch 在场
+    （runtime312）时注入守卫不触发，无需 else 补属性分支。"""
     import sys
     import types
+    from tests.conftest import make_torch_stub
     if 'cv2' not in sys.modules:
         sys.modules['cv2'] = types.ModuleType('cv2')
     if 'torch' not in sys.modules:
-        torch_stub = types.ModuleType('torch')
-        torch_stub.Tensor = object
-        torch_stub.zeros = lambda *a, **k: _FakeTensor()
-        torch_stub.float32 = 'float32'
-        torch_stub.is_available = lambda: False
-        sys.modules['torch'] = torch_stub
-    else:
-        t = sys.modules['torch']
-        if not hasattr(t, 'float32'):
-            t.float32 = 'float32'
-        if not hasattr(t, 'zeros'):
-            t.zeros = lambda *a, **k: _FakeTensor()
-        if not hasattr(t, 'is_available'):
-            t.is_available = lambda: False
+        sys.modules['torch'] = make_torch_stub()
     from realtime_serve.render_loop import RenderLoop
     return RenderLoop
 
@@ -230,10 +222,26 @@ def test_immediate_epoch_mismatch_discards(monkeypatch):
     # 真实 torch 在场时 lip_all 为 (T,20) FloatTensor——fake 返回经现行 torch
     # 模块构造的同形状张量（桩形态 zeros→FakeTensor / 真形态 FloatTensor，
     # 两种形态下切片赋值均可；Eng F6：守卫不得依赖桩形态）。
-    monkeypatch.setattr(rl, '_infer_lip_chunk',
-                        lambda mel, s, e, T: sys.modules['torch'].zeros(e - s, 20))
+    # T7b（2026-12-15）加固：torch 引用取时防御——conftest 收集期清理后
+    # 主环境 sys.modules 可能无 torch 键（真实时序下 lambda 被调用时
+    # KeyError=全量偶发红路径），缺失时回退 list 形态（fake_prepare 同款
+    # ['c']*10 list 形态消费端已兼容）。
+    def _fake_infer_lip(mel, s, e, T):
+        _t = sys.modules.get("torch")
+        if _t is not None and hasattr(_t, "zeros"):
+            return _t.zeros(e - s, 20)
+        return [[0.0] * 20 for _ in range(e - s)]
+    monkeypatch.setattr(rl, '_infer_lip_chunk', _fake_infer_lip)
     rl.process_full_audio(np.zeros(8, dtype='float32'), immediate=True)
     assert entered.is_set()
+    # T7b（2026-12-15）加固：epoch 不匹配的处置（先断清 _lip_coeffs/staged
+    # flush/_abandoned_pushes 递增，render_loop.py:2250-2254）整体运行在
+    # 后台推理线程——主线程此前的裸断言链=全量大序负载下竞速偶发红（单跑
+    # 稳定绿）。有界等待弃置路径落地后再断全部三项（2s 上限，事件驱动
+    # 同款先例=release.wait(2.0)），杜绝调度漂移。
+    _gzab_deadline = time.monotonic() + 2.0
+    while rl._abandoned_pushes < 1 and time.monotonic() < _gzab_deadline:
+        time.sleep(0.01)
     assert rl._lip_coeffs is None            # 先断已发生（不受作废影响）
     assert rl._pending_frame_flush is True   # staged flush 已 stage
     assert rl._abandoned_pushes == 1

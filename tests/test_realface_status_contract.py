@@ -17,6 +17,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "realface"))
 
+# cv2/torch=render_loop 模块顶层硬依赖（2026-12-09 劣化探针批次起 import 面）——
+# 主环境缺省 → 环境面整体跳过（T7b 定案：本文件 2026-12-05 世代「单跑绿」
+# 记录系 render_loop 尚无 cv2 依赖的旧状态，非顺序污染）；RUNBOOK 守卫基线
+# runtime312 段为运行环境（312 实测 9 passed 全绿）。
+pytest.importorskip("cv2", reason="render_loop 需要 cv2（主环境缺省，runtime312 运行）")
+pytest.importorskip("torch", reason="render_loop 需要 torch（主环境缺省，runtime312 运行）")
+
 from realface.realtime_serve.service import RealtimeService  # noqa: E402
 
 # 既有契约键（2026-11-21 起的客户端依赖面）——本批不得移除或改语义
