@@ -1013,16 +1013,6 @@ class QueueMixin:
         link = message.get("reply_link")
         return bool(link and str(link) in QueueMixin._reply_gate_pending)
 
-    def _synth_gate_budget_s(self):
-        """S3 门限读侧（play_audio.synth_gate_budget_s，秒数预算口径；缺省/≤0=
-        回退条数门限模式）。预算>0 时优先于条数门限：待播放普通条目预估播放
-        秒数总和 ≥ 预算才门控——对不同长度消息更精准（2026-11-21 队列优化批次）。"""
-        try:
-            v = float(self.config.get("play_audio", "synth_gate_budget_s"))
-        except (TypeError, ValueError):
-            return 0.0
-        return v if v > 0 else 0.0
-
     def _gate_normal_entries(self):
         """门控口径条目快照（2026-11-21 队列优化批次 E2）：待播放队列普通条目
         + builtin 播放器内部队列普通条目——本地路径 play() 提前移交，播放器
@@ -1045,51 +1035,25 @@ class QueueMixin:
                 pass  # 快照失败退待播放队列口径
         return entries
 
-    def _entry_play_seconds(self, entry) -> float:
-        """单条目预估播放秒数（S3）：voice_path 实际时长优先（soundfile 读头，
-        与 web_captions keep_time 同源思路）；读失败降级文本长度估算（中文
-        TTS ≈4 字/秒，下限 1s）。异常兜底 1.0。"""
-        if not isinstance(entry, dict):
-            return 1.0
-        path = entry.get("voice_path")
-        if path:
-            try:
-                import os as _os
-                if _os.path.isfile(path):
-                    import soundfile as _sf
-                    d = float(_sf.info(path).duration)
-                    if d > 0:
-                        return d
-            except Exception:
-                pass  # 时长读取失败降级文本估算
-        try:
-            return max(1.0, len(str(entry.get("content", "") or "")) / 4.0)
-        except Exception:
-            return 1.0
-
     def synth_gate_wait_s(self, message) -> float:
         """合成背压门判定（须在 message_queue_lock 之外调用）。条目口径=待播放
         队列普通条目+播放器内部队列普通条目（E2 本地路径盲区修复；song 段=
-        背景流不占容量，与满载分账同口径）。S3：synth_gate_budget_s>0 时改按
-        预估播放秒数预算判定（积压 ≥ 预算秒数才门控），0=条数门限模式。
-        0=放行；>0=门控等待秒数（调用方等消费出队回执唤醒，超时轮询重查——
-        队首可能已变为豁免条目，每轮重 peek 重判）。"""
+        背景流不占容量，与满载分账同口径）。0=放行；>0=门控等待秒数（调用方
+        等消费出队回执唤醒，超时轮询重查——队首可能已变为豁免条目，每轮重
+        peek 重判）。
+
+        压力口径（2026-12-16 用户设计澄清，取代 uc1a 2026-11-30 <= 口径）：
+        待播放普通条目数 >= 门限即暂停合成（积压封顶在门限值），消费降到
+        < 门限再继续——暂停期间新消息照常进待合成队列（优先级插队/同权重
+        顶替/恒定同类型替换照常工作，同类只留最新）。"""
         if self.synth_gate_exempt(message):
             return 0.0
         entries = self._gate_normal_entries()
-        budget = self._synth_gate_budget_s()
-        if budget > 0:
-            backlog_s = sum(self._entry_play_seconds(e) for e in entries)
-            # uc1a（2026-11-30 终门裁决）：压力口径=<=（用户示例「剩 2 个=达到
-            # 设定值，再继续处理」）——积压 ≤ 预算即放行，与条数模式对称。
-            return 0.0 if backlog_s <= budget else QueueMixin._SYNTH_GATE_POLL_S
         limit = self._synth_gate_depth_limit()
         if limit <= 0:
             return 0.0
-        # uc1a（2026-11-30 终门裁决）：条数模式口径=<=——待播放普通条目数
-        # ≤ 压力设定值即继续处理（用户示例「剩 2 个=达到设定值，再继续处理」
-        # 优先于规则文本「小于此值」字面）。
-        return 0.0 if len(entries) <= limit else QueueMixin._SYNTH_GATE_POLL_S
+        return (QueueMixin._SYNTH_GATE_POLL_S
+                if len(entries) >= limit else 0.0)
 
     def synth_gate_sleep(self, wait_s):
         """门控等待：消费出队回执（notify_synth_gate）提前唤醒；超时轮询兜底

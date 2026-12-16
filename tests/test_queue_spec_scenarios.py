@@ -16,7 +16,7 @@ test_post_song_ordering_integration.py（真实 data_priority_insert 入队 +
 
 先红后绿记录（义务 1 验收口径）：T2d/T2c/uc1a 的断言在修复实施前为红
 （修复前组供给超时宣告不清 S2/不 abandon——迟到段按普通条目乱序插播；
-synth_gate 条数模式为 < 口径——剩 2 个即门控；组供给判定用总长度——song
+synth_gate 条数口径随 2026-12-16 设计澄清改 >=（== 门限即门控）；组供给判定用总长度——song
 段撑高即误放行隔断组原子），随 T2/T2c/T2d 实施转绿。
 """
 import ast
@@ -38,7 +38,7 @@ class _QueueCfg:
                               "voice_tmp_path_queue_min_start_play": 1,
                               "message_queue_max_len": 10},
                    "play_audio": {"synth_gate_depth": 2,
-                                  "synth_gate_budget_s": 0}}
+                                 }}
         self._m["filter"]["message_queue_replace_same_priority"] = True
 
     def get(self, *keys):
@@ -443,18 +443,20 @@ def test_t2c_song_slices_no_longer_trigger_supply_release():
     assert result is None and pb._atomic_group_ctx is None
 
 
-def test_uc1a_depth_gate_leq_releases_at_threshold():
-    """uc1a 终门裁决：压力口径=<=——待播放普通条目数 == 压力设定值(2) 时
-    继续处理（放行），用户示例「剩 2 个=达到设定值，再继续处理」。"""
+def test_gate_depth_geq_pauses_at_threshold():
+    """2026-12-16 用户设计澄清（取代 uc1a 2026-11-30 <= 口径）：压力口径=
+    >=——待播放普通条目数 == 压力设定值(2) 时即暂停合成（积压封顶在门限），
+    消费降到 < 门限再继续；暂停期间新消息照常进待合成队列（插队/同权重
+    顶替/恒定替换照常工作，同类只留最新）。"""
     pb = _make_host()
     for i in range(2):  # 恰好 2 条普通条目=压力值
         pb.voice_tmp_path_queue.append(_entry("comment", f"c{i}"))
     wait = pb.synth_gate_wait_s(_entry("read_comment", "新消息"))
-    assert wait == 0.0, f"条目数==压力值应放行（<= 口径），实际 wait={wait}"
-    # 超过压力值仍门控
-    pb.voice_tmp_path_queue.append(_entry("comment", "c3"))
+    assert wait > 0.0, f"条目数==压力值应门控（>= 口径），实际 wait={wait}"
+    # 消费降到 < 压力值放行
+    pb.voice_tmp_path_queue.pop()
     wait2 = pb.synth_gate_wait_s(_entry("read_comment", "新消息2"))
-    assert wait2 > 0.0, f"条目数>压力值应门控，实际 wait={wait2}"
+    assert wait2 == 0.0, f"条目数<压力值应放行，实际 wait={wait2}"
 
 
 # ==================================================================

@@ -117,12 +117,15 @@ def test_exempt_non_dict_defensive():
 # ------------------------------------------------- 门控判定
 
 def test_gate_closed_at_depth_limit():
-    """uc1a 终门裁决（2026-11-30 用户 rec 批准）：压力口径=<=——条目数
-    == 门限(2) 时放行（用户示例「剩 2 个=达到设定值，再继续处理」），
-    超过门限(3) 才门控等待。（旧口径 <：== 门限即等待——反向改写。）"""
+    """2026-12-16 用户设计澄清（取代 uc1a 2026-11-30 <= 口径）：压力口径=
+    >=——条目数 == 门限(2) 时即暂停合成（积压封顶在门限值），消费降到
+    < 门限再继续。暂停期间新消息照常进待合成队列（插队/同权重顶替/
+    恒定替换照常工作，同类只留最新）。"""
     q = _GateFixture(_Cfg(gate_depth=2))
     q.voice_tmp_path_queue = _normal(2)
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # == 门限放行（<=）
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # == 门限即门控（>= 停）
+    q.voice_tmp_path_queue = _normal(1)
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # < 门限放行
     q.voice_tmp_path_queue = _normal(3)
     assert q.synth_gate_wait_s({"type": "comment"}) > 0  # > 门限门控
 
@@ -131,45 +134,6 @@ def test_gate_open_below_limit():
     q = _GateFixture(_Cfg(gate_depth=2))
     q.voice_tmp_path_queue = _normal(1)
     assert q.synth_gate_wait_s({"type": "comment"}) == 0.0
-
-
-def test_budget_mode_blocks_at_budget():
-    """S3（2026-11-21 队列优化批次）：秒数预算模式——积压预估秒数 ≥ 预算
-    → 门控（budget>0 优先于条数门限）。文本无 voice_path 降级 4 字/秒估算。"""
-    q = _GateFixture(_CfgBudget(budget=10.0))
-    q.voice_tmp_path_queue = _normal(3)  # 每条 content 2 字 → 下限 1s ×3 = 3s
-    q.voice_tmp_path_queue[0]["content"] = "这是一条四十个字的测试内容用于估算时长假条目哦"  # 24 字 → 6s
-    q.voice_tmp_path_queue[1]["content"] = "这是一条四十个字的测试内容用于估算时长假条目哦"  # 6s
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 6+6+1 = 13s ≥ 10s
-
-
-def test_budget_mode_open_below_budget():
-    q = _GateFixture(_CfgBudget(budget=10.0))
-    q.voice_tmp_path_queue = _normal(2)  # 1+1 = 2s < 10s
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0
-
-
-def test_budget_mode_excludes_song_segments():
-    """预算口径排除 song 切片段：背景流不占预算（间奏插播依赖预合成）。"""
-    q = _GateFixture(_CfgBudget(budget=2.0))
-    seg = {"type": "song", "song_segment": {"seq": 1}, "content": "x" * 400}
-    q.voice_tmp_path_queue = [seg, {"type": "comment", "content": "c"}]
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 仅 1s 普通 < 2s
-
-
-def test_budget_zero_falls_back_to_depth_mode():
-    """budget=0/缺省 → 回退条数门限模式（既有行为兼容）。"""
-    q = _GateFixture(_CfgBudget(budget=0))
-    q.voice_tmp_path_queue = _normal(3)  # 深度 3 ≥ 缺省门限 2
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0
-
-
-class _CfgBudget(_Cfg):
-    """S3 预算模式 fake：play_audio 段带 synth_gate_budget_s（无 depth 键）。"""
-
-    def __init__(self, budget):
-        super().__init__(gate_depth=None)
-        self._m["play_audio"] = {"synth_gate_budget_s": budget}
 
 
 def test_gate_counts_normal_entries_only():
@@ -203,27 +167,18 @@ def test_gate_excludes_copy_segments_depth_mode():
 
 
 def test_gate_excludes_copy_segments_budget_mode():
-    """2026-11-24 根修（预算模式）：文案段不占秒数预算——大段文案积压
-    不滞留其它消息合成。"""
-    q = _GateFixture(_CfgBudget(budget=2.0))
-    segs = []
-    for i in range(6):
-        s = _copy_seg(i)
-        s["content"] = "这是一条四十个字的测试内容用于估算时长假条目哦"  # 24 字 → 6s
-        segs.append(s)
-    q.voice_tmp_path_queue = segs
-    assert q.synth_gate_wait_s({"type": "song", "content": "牧马城市"}) == 0.0
+    """（budget 口径已退役 2026-12-16，原预算模式用例随口径移除——保留本
+    空位注释防用例序号漂移混淆；文案段不占门控深度由 depth 模式用例覆盖。）"""
 
 
 def test_gate_still_counts_normal_with_copy_present():
     """文案段排除但普通条目仍计数：门控对普通积压的原语义保持（口径随
-    uc1a 终门裁决改 <=——2 条==门限放行、3 条门控）。"""
+    2026-12-16 设计澄清改 >=——2 条==门限门控、1 条放行）。"""
     q = _GateFixture(_Cfg(gate_depth=2))
-    q.voice_tmp_path_queue = [_copy_seg(0), {"type": "comment"},
-                              {"type": "comment"}]
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 普通 2 条==门限放行
+    q.voice_tmp_path_queue = [_copy_seg(0), {"type": "comment"}]
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 普通 1 条<门限放行
     q.voice_tmp_path_queue.append({"type": "comment"})
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 普通 3 条>门限门控
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 普通 2 条==门限门控
 
 
 def test_gate_disabled_when_depth_zero():
@@ -234,24 +189,24 @@ def test_gate_disabled_when_depth_zero():
 
 
 def test_gate_default_when_config_missing():
-    """配置缺省 → 默认门限 2（当前生产 config 显式 2，此处守卫缺省语义；
-    口径随 uc1a 终门裁决改 <=——== 门限放行、> 门限门控）。"""
+    """配置缺省 → 默认门限 2（守卫缺省语义；口径随 2026-12-16 设计澄清改
+    >=——== 门限门控、< 门限放行）。"""
     q = _GateFixture(_Cfg(gate_depth=None))
     q.voice_tmp_path_queue = _normal(2)
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # == 门限放行
-    q.voice_tmp_path_queue = _normal(3)
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # > 门限门控
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # == 门限门控
+    q.voice_tmp_path_queue = _normal(1)
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # < 门限放行
 
 
 def test_min_start_play_interlock():
     """首播阈值可达性防御：min_start_play=4 > 门限 2 → 有效门限取 4（否则
-    高压下待合成队列永不清空 → E2 flush 不触发 → 永不开播）。口径随 uc1a
-    终门裁决改 <=：条目数 ≤ 有效门限放行、> 有效门限门控。"""
+    高压下待合成队列永不清空 → E2 flush 不触发 → 永不开播）。口径随
+    2026-12-16 设计澄清改 >=：条目数 >= 有效门限门控、< 有效门限放行。"""
     q = _GateFixture(_Cfg(gate_depth=2, min_start=4))
     q.voice_tmp_path_queue = _normal(4)
-    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 4 ≤ 有效门限 4 放行
-    q.voice_tmp_path_queue = _normal(5)
-    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 5 > 4 门控
+    assert q.synth_gate_wait_s({"type": "comment"}) > 0  # 4 >= 有效门限 4 门控
+    q.voice_tmp_path_queue = _normal(3)
+    assert q.synth_gate_wait_s({"type": "comment"}) == 0.0  # 3 < 4 放行
 
 
 # ------------------------------------------------- 消费回执唤醒

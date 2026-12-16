@@ -22,7 +22,6 @@
     "enable": true,
     "text_split_enable": true,
     "synth_gate_depth": 4,
-    "synth_gate_budget_s": 15.0,
     "out_path": "out",
     "reply_gate_timeout_s": 15.0,
     "reply_gate_extend_s": 10.0,
