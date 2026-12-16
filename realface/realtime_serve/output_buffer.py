@@ -681,6 +681,19 @@ class OutputStreamer:
                 break
             item = self.audio_prebuffer.pop()
             if item is None:
+                # 静音保活（2026-12-16 撕裂根修，aund 3064 实拍定案）：FIFO
+                # 排空（段间/idle/hold 窗口）时原直接 break——声卡硬件 FIFO
+                # 断流→回调补零跳变=爆音撕裂（与 2026-11-21 hold 期断流爆音
+                # 同构，本处覆盖段间/idle 窗口）。player 低水位（<1 帧）时推
+                # 静音 chunk 保 DAC 连续流；高水位不推（防堆积）。
+                try:
+                    if self.audio_player.buffered_samples < (
+                            16000 // self.target_fps):
+                        self.audio_player.push_pcm(
+                            np.zeros(16000 // self.target_fps,
+                                     dtype=np.float32))
+                except Exception as e:
+                    print(f"[OutputStreamer] silence keepalive error: {e}")
                 break
             pops += 1
             try:
