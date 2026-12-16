@@ -3007,13 +3007,20 @@ class RenderLoop:
         timings['repair'] = (time.perf_counter() - t_repair_0) * 1000.0
 
         # Single GPU->CPU download of the (optionally repaired) render.
+        # 2026-12-16 尾部盲区显性化：同步 D2H（.cpu() 是 stall 点——等 GPU
+        # 流排空+跨 PCIe 拷贝）原无计时，d2h 计时补盲。
         rendered_np = None
         if rendered_gpu_chw is not None:
+            t_d2h_0 = time.perf_counter()
             rendered_np = rendered_gpu_chw.permute(1, 2, 0).cpu().numpy()
+            timings['d2h'] = (time.perf_counter() - t_d2h_0) * 1000.0
 
         # Composite mouth onto original frame
+        # 2026-12-16 尾部盲区显性化：blend（256 贴回原帧 CPU 段）原无计时。
         if self.compositor is not None and rendered_np is not None and mask_256 is not None:
+            t_blend_0 = time.perf_counter()
             composited = self.compositor.blend(orifra, rendered_np, mask_256, prepared_crop)
+            timings['blend'] = (time.perf_counter() - t_blend_0) * 1000.0
         else:
             composited = orifra
 
@@ -3024,7 +3031,12 @@ class RenderLoop:
         # Push into the output buffer (blocking when full — backpressure)
         # 2026-12-14 挂死根修同款护栏：满载 timeout 丢弃（显示侧 40ms/tick
         # 消费 1 帧——正常永不满载；显示侧停滞时丢帧远优于渲染线程死锁）
+        # 2026-12-16 尾部盲区显性化：_composite_out（画布合成 CPU 段）原
+        # 无计时——p95 尾部帧 ~60ms 中 ~8-10ms 未归账（40% CUDA 利用率
+        # 实证瓶颈非 GPU 算力而是串行流水线 CPU 段），ccomp 计时补盲。
+        t_ccomp_0 = time.perf_counter()
         composited = self._composite_out(composited)
+        timings['ccomp'] = (time.perf_counter() - t_ccomp_0) * 1000.0
         if lip_result is None:
             self._last_idle_frame = composited  # P3 静音填充：闭口帧缓存
         t_put_0 = time.perf_counter()
@@ -3227,7 +3239,8 @@ class RenderLoop:
             if not self._timings['total']:
                 return ""
             parts = []
-            for key in ['gen', 'wait', 'gaze', 'comp', 'repair', 'put', 'total']:
+            for key in ['gen', 'wait', 'gaze', 'comp', 'repair', 'd2h',
+                        'blend', 'ccomp', 'put', 'total']:
                 vals = self._timings[key]
                 if not vals:
                     continue
