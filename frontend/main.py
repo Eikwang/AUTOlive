@@ -1171,6 +1171,14 @@ class AutoliveApp:
     UNDERRUN_MIN_SPAN_S = 600.0      # 10min 最小 span（启动期防噪声）
     DEATH_RESTART_COOLDOWN_S = 120.0  # 死亡重拉节流（防秒死循环——T1 豁免 30s+杀 10s+tick 60s ≈ 最快 100s 周期）
     DEATH_MAX_STREAK = 3             # 死亡连击达限 → halted 转人工（防无限拉起循环）
+    # 启动超时（2026-12-16 启动期误杀根修）：句柄登记后进程要经历解释器
+    # 启动+import torch/ORT+模型加载，实测 ~23s+ 后 /status 才监听——这段
+    # 窗口内 HTTP 探测必失败但进程活得好好的，原死亡判据（句柄在场+探测
+    # 失败）在启动期必误判（2026-12-16 10:19 实报：点启动 10s 后即误杀
+    # 重拉，启动时间翻倍）。进程活着+从未就绪+本超时内 → 等待不算死亡；
+    # 超时仍未就绪 = 启动卡死 → 判启动失败重拉（补「起不来」盲区）。
+    # 与实测就绪 23s 留 5 倍余量；与死亡节流 120s 同值（超时重拉即入节流）。
+    STARTUP_TIMEOUT_S = 120.0
 
     @staticmethod
     def _realface_circuit_decision(*, enabled, service_alive,
@@ -1179,7 +1187,10 @@ class AutoliveApp:
                                    halted, success_cooldown_s, fail_cooldown_s,
                                    max_fail_streak, last_death_restart_at=None,
                                    death_cooldown_s=120.0, death_streak=0,
-                                   max_death_streak=3):
+                                   max_death_streak=3,
+                                   proc_dead=None, was_ever_alive=None,
+                                   last_start_at=None,
+                                   startup_timeout_s=120.0):
         """死亡重拉+underrun 熔断决策（纯函数；T2 单测面）。
 
         触发源（渲染线程挂死根修批——服务端检测全盲的补盲层）：
@@ -1194,6 +1205,17 @@ class AutoliveApp:
         - underrun_rate_high：30min 窗 underrun 增速 ≥500/h（画面定格的
           显示侧实证——渲染线程死→buffer 空→显示线程 underrun 风暴；
           /status 仍可达，只有前端能看见）。
+
+        2026-12-16 启动期误杀根修：原死亡判据用「HTTP 探测失败」代理「进程
+        死亡」，但句柄登记（_start_realface_realtime fire-and-forget）到
+        /status 监听之间是模型加载窗口——探测必失败而进程活着，启动期任意
+        tick 必误判误杀（terminate 正在启动的服务→重拉，启动时间翻倍）。
+        修正=观测面完备时（proc_dead/was_ever_alive 明确传入）先过启动期
+        保护门：进程活着（poll None）+从未观测到存活+宽限内 → 等待不算
+        死亡；超宽限仍不就绪=启动卡死 → 落入下方死亡翻转重拉（受死亡节流
+        约束防拉起风暴）。真死亡（proc_dead=True，poll 事实）不受宽限拦截
+        ——poll 立即可判，T2 的 55s 短命进程目标不回归。观测面缺失
+        （proc_dead=None，测试/旧调用面）→ 不启用保护门，原判据兜底。
 
         退避/上限复用 R4 persistent 记账（同一状态池防双链互搏）。
         Returns:
@@ -1212,6 +1234,15 @@ class AutoliveApp:
                 return None  # 死亡连击达限（拉起成功不进 fail_streak——独立上限）
             if last_fail_at is not None and now_f - float(last_fail_at) < float(fail_cooldown_s):
                 return None  # 失败冷却内（native F-2：防杀/拉风暴）
+            # 启动期保护门（2026-12-16 根修——观测面完备时先行）：进程明确
+            # 活着（proc_dead=False）+从未观测到存活（was_ever_alive=False）
+            # = 句柄登记后的模型加载窗口 → 宽限内等待，不判死亡。
+            if (proc_dead is False and was_ever_alive is False):
+                if (last_start_at is None
+                        or now_f - float(last_start_at) < float(startup_timeout_s)):
+                    return None  # 启动宽限内：加载中，HTTP 未监听≠死亡
+                # 落穿=启动卡死（进程活着但 ≥timeout 从未就绪）→ 下方通用
+                # 死亡翻转判据重拉（受死亡节流约束——防「起不来→拉」风暴）
             if (has_handle and not service_alive
                     and (last_death_restart_at is None
                          or now_f - float(last_death_restart_at)
@@ -1304,6 +1335,28 @@ class AutoliveApp:
             alive, _seg, _runtime_s, degrade_state, underruns, repair_health = \
                 self._realface_probe_service()
             now_s = time.time()
+            # pid 级启动观测（2026-12-16 启动期误杀根修）：句柄登记
+            # （_start_realface_realtime fire-and-forget）到 /status 监听之间
+            # 是模型加载窗口——HTTP 探测必失败而进程活着，原「探测失败=死亡」
+            # 判据在启动期必误杀（terminate 正在启动的服务→重拉，启动翻倍）。
+            # 记账三态：pid 变化=新进程→记拉起时刻+就绪观测清零；探测存活→
+            # was_ever_alive=True；句柄清除（用户停止）→观测复位。
+            try:
+                _rf_proc = self.my_subprocesses.get('realface_realtime')
+                proc_dead = bool(_rf_proc is not None and _rf_proc.poll() is not None)
+                _rf_pid = _rf_proc.pid if _rf_proc is not None else None
+                if _rf_pid is not None and _rf_pid != state.get('last_pid'):
+                    state['last_pid'] = _rf_pid
+                    state['last_start_at'] = now_s
+                    state['was_ever_alive'] = False  # 新进程从头观测就绪
+                if _rf_proc is None:
+                    state['last_pid'] = None  # 用户停止清句柄 → 下次拉起重新计时
+                if alive:
+                    state['was_ever_alive'] = True
+            except Exception:
+                proc_dead = None  # 观测面损坏 → 保护门不启用（决策兜底旧语义）
+            state.setdefault('was_ever_alive', False)
+            state.setdefault('last_start_at', None)
             # GPEN CUDA EP 事故边沿告警（Eng F2[High]）：本 tick 无条件常驻，
             # 覆盖空闲挂播零语音（_consume_service_health 仅在推送飞行期跑的
             # 盲区）。唯一事故判据=服务活着 & 修复本应可用 & torch 看得到 GPU
@@ -1355,11 +1408,28 @@ class AutoliveApp:
                     last_death_restart_at=state['last_death_restart_at'],
                     death_cooldown_s=self.DEATH_RESTART_COOLDOWN_S,
                     death_streak=state['death_streak'],
-                    max_death_streak=self.DEATH_MAX_STREAK)
+                    max_death_streak=self.DEATH_MAX_STREAK,
+                    proc_dead=proc_dead,
+                    was_ever_alive=state.get('was_ever_alive'),
+                    last_start_at=state.get('last_start_at'),
+                    startup_timeout_s=self.STARTUP_TIMEOUT_S)
             # 死亡连击记账（防「拉起成功→秒死」无限循环——拉起成功不进
             # fail_streak，halted 永不可达）：句柄在场且死亡时递增，
             # 服务恢复存活时清零；达限转人工+告警。
-            if not alive and self.my_subprocesses.get('realface_realtime') is not None:
+            # 2026-12-16 启动期误杀根修对齐：记账条件收窄为「进程级事实」
+            # ——真死亡（poll 退出）或启动卡死（进程活着但超宽限从未就绪）；
+            # 启动宽限内的加载期（探测失败但进程活着）不记账（原判据下
+            # 启动期每次 tick 都会误 +1，慢机可能误触 halted 转人工）。
+            try:
+                _startup_exhausted = (
+                    _rf_proc is not None and not proc_dead
+                    and not state.get('was_ever_alive')
+                    and state.get('last_start_at') is not None
+                    and now_s - state['last_start_at'] >= self.STARTUP_TIMEOUT_S)
+            except Exception:
+                _startup_exhausted = False
+            if (not alive and self.my_subprocesses.get('realface_realtime') is not None
+                    and (proc_dead is True or _startup_exhausted)):
                 if (state['last_death_restart_at'] is None
                         or now_s - state['last_death_restart_at']
                         >= self.DEATH_RESTART_COOLDOWN_S):
@@ -1398,15 +1468,19 @@ class AutoliveApp:
                 state['last_success_at'] = now_s
                 state['fail_streak'] = 0
                 state['halted'] = False
-                logger.info("[realface-r4] persistent 自动恢复重启完成"
-                            "（中断预算 ~30s：实测就绪 23s+余量；在途断句音频"
-                            "丢弃已显式接受——RUNBOOK persistent 处置节）")
+                # 2026-12-16 实拍文案修正：ok=Popen 拉起成功（2s 内返回），
+                # 服务实际就绪（模型加载/CUDA graph 捕获）需 ~23s——原「重启
+                # 完成」在 2s 打出误导排障（12-16 5h 实拍日志实证）。
+                logger.info("[realface-r4] 自动恢复拉起已发起（进程重启中，"
+                            "预计 ~23s 就绪；输出中断预算 ~30s：实测就绪 23s"
+                            "+余量；在途断句音频丢弃已显式接受——RUNBOOK "
+                            "persistent 处置节）")
                 try:
                     from utils import alarm_notifier
                     alarm_notifier.alarm_notice(
                         alarm_notifier.MODULE_DIGITAL_HUMAN,
-                        "RealFace persistent 自动恢复重启完成（长直播劣化止血；"
-                        "输出中断 ~30s 已接受）")
+                        "RealFace 自动恢复拉起已发起（进程重启中，预计 ~23s "
+                        "就绪；输出中断 ~30s 已接受）")
                 except Exception:
                     pass
             else:

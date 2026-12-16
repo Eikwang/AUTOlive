@@ -250,7 +250,7 @@ N/A 显式留空=合法降级）+`age_s`（缓存时效）+`last_error`。轮询
 | `REALFACE_RENDER_WATCHDOG` | 1 | 0=禁用 | 2026-12-14 挂死双案（T1 渲染心跳看门狗） | C 层热重建定案后复核 |
 | `REALFACE_UNDERRUN_RESTART` | 1 | 0=禁用 | 同上（T2 前端死亡重拉+熔断） | 同上 |
 | `REALFACE_FORCE_EAGER` | 0 | 1=跳过 graph 捕获 | 同上（T3 graph 挂起嫌疑回退开关） | 根因实锤后定去留 |
-| `REALFACE_GPU_SERIALIZE` | 1 | 0=退役互斥 | 2026-12-14 四案并发挂死（GPU 渲染互斥——渲染与推线 GPU 段串行化） | 挂死治愈后长期 |
+| `REALFACE_GPU_SERIALIZE` | 0（12-16 终审退役） | 1=重启互斥 | 2026-12-14 四案并发挂死引入；**12-16 5h 实拍证伪其挂死关联+实证帧时尾部代价**（underrun 540/h 三症状同根） | 永久保留开关 |
 
 **验收注记（native F-12/F-8）**：degraded 触发提前（buffer 缓降占比 ≥0.9
 即告警）**≠验收失败**——buffer 5-6 区间=已 degraded 被管理（维护浅门 ≥3
@@ -340,20 +340,18 @@ underrun 风暴（`+106~118/50s`，画面定格）→ **进程内全部检测（
   （启动日志 `Generator CUDA Graph captured` 缺失即生效；**历史实测 eager
   gen p50 21-34ms/p99 120ms——25fps 不可承受，仅诊断用**）
 
-**GPU 渲染互斥（2026-12-14 四案并发挂死根修实验）**：
-- `_gpu_render_lock`：渲染线程（Generator graph replay/gaze graph replay/
-  repair ORT run）与推线（infer_lip）的 GPU 段**串行化**——四案挂死全部
-  发生在「语音激活+双线程 GPU 并发」期（idle 期 GPU 单线程从未挂过）；
-  WDDM 下跨线程并发 kernel/显存分配的驱动级竞态=挂起已知类别
-- 推线全部 infer_lip 汇聚 `_infer_lip_chunk` 单点包锁；渲染线程 gen/gaze/
-  repair 三段细粒度包锁（每帧 ~23ms 持锁）；锁序：推线 `_infer_lock→本锁`
-  （渲染线程只取本锁）——无环
-- 代价：推线吞吐减半（500fps→~250fps，余量巨大）；渲染帧偶发 +20ms
-  （推线持锁窗口）——FPS ~22-25 可接受
-- kill switch：`REALFACE_GPU_SERIALIZE=0` 退役（no-op 上下文）
-- 伴生诊断强化：watchdog 自杀前 `sys._current_frames()` 抓全线程 Python 栈
-  （print+flush 强制落盘——渲染线程挂死时栈顶帧=C 扩展调用点直接定案）；
-  faulthandler 双路保留（异常不吞）
+**GPU 渲染互斥（2026-12-14 引入 → **2026-12-16 5h 实拍终审退役**）**：
+- 引入依据「四案挂死全在语音激活+双线程 GPU 并发期」——**已被案 5 全线程栈证伪**
+  （真凶=音频预缓冲死锁，`8ff06379` 三层护栏根治）
+- 退役依据（5h 实拍曲线，`92346`-`98935` 行段）：锁的实测代价=推线持锁窗口
+  排队 → 渲染帧时 **p95 尾部 18→41.7ms** → 25fps 节拍下 buffer 持续漏损
+  （underrun **240→840/h 加速**、熔断 1148/h 反复触发）→ **三症状同根**：
+  声音撕裂（player 断粮）/画面卡顿（重发）/眼神修正失效（gzoff 门恒拒
+  buffer 贴线）；gen/gaze/repair p50 全程稳定（11/10/6.5ms）证明无渐进劣化
+- 终态：默认 no-op（退役）；`REALFACE_GPU_SERIALIZE=1` 可重启互斥（保留
+  可逆）；退役后预期 gen p95 回 ~12ms、underrun 归零、gzoff 停、眼神修正恢复
+- 伴生诊断强化（保留）：watchdog 自杀前 `sys._current_frames()` 抓全线程
+  Python 栈（print+flush 强制落盘）；faulthandler 双路保留（异常不吞）
 
 **ORT arena 固定（2026-12-14 三轮实拍削弱后保留）**：
 - `arena_extend_strategy=kSameAsRequested`+`gpu_mem_limit=512MB`+warmup

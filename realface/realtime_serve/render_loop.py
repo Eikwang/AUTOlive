@@ -1201,19 +1201,24 @@ class RenderLoop:
         self._audio_prebuf_drops = 0
         # 帧缓冲满载丢弃计数（同款护栏观测面——frame_buffer.put timeout）
         self._frame_put_drops = 0
-        # GPU 渲染互斥（2026-12-14 挂死根修实验）：渲染线程（Generator/gaze
-        # graph replay+repair ORT）与推线（infer_lip eager）的 GPU 段串行化。
-        # 依据：四案挂死全部发生在「语音激活+双线程 GPU 并发」期（idle 期
-        # GPU 单线程从未挂过）——WDDM 下跨线程并发 kernel/显存分配的驱动级
-        # 竞态=挂起已知类别。推线吞吐降但 500fps 余量巨大；渲染线程主导
-        # （推线单块 ~20ms 快取即放）。锁序：推线 _infer_lock→本锁，渲染
-        # 线程只取本锁——无环。kill switch：REALFACE_GPU_SERIALIZE=0 退役
-        # （若锁方案引入新问题可回退）。
-        if os.environ.get('REALFACE_GPU_SERIALIZE', '1') == '0':
-            import contextlib as _ctx
-            self._gpu_render_lock = _ctx.nullcontext()  # 退役开关：no-op 上下文
-        else:
+        # GPU 渲染互斥（2026-12-14 引入 → 2026-12-16 5h 实拍终审退役）：
+        # 引入依据「四案挂死全在语音激活+双线程 GPU 并发期」——已被案 5
+        # 全线程栈证伪（真凶=音频预缓冲死锁，8ff06379 三层护栏根治）。
+        # 退役依据：锁的实测代价=推线持锁窗口排队 → 渲染帧时 p95 尾部
+        # 18→41.7ms → 25fps 节拍 buffer 持续漏损（underrun 240→840/h
+        # 加速）→ 声音撕裂（player 断粮）/画面卡顿（重发）/眼神修正失效
+        # （gzoff 门恒拒）三症状同根。默认 no-op；=1 可重启互斥。
+        # 2026-12-16 5h 实拍终审：默认退役（1→0）。依据——①G4 并发挂死
+        # 假说被案 5 全线程栈证伪（真凶=音频预缓冲死锁，见 8ff06379）；
+        # ②锁的实测代价=渲染帧时 p95 尾部 18→41.7ms（推线持锁窗口排队）
+        # →25fps 节拍下 buffer 持续漏损（underrun 540/h 加速）→三症状
+        # 同根：声音撕裂（player 断粮）/画面卡顿（重发）/眼神修正失效
+        # （gzoff 门恒拒 buffer 贴线）。开关保留可逆（=1 重启互斥）。
+        if os.environ.get('REALFACE_GPU_SERIALIZE', '0') == '1':
             self._gpu_render_lock = threading.Lock()
+        else:
+            import contextlib as _ctx
+            self._gpu_render_lock = _ctx.nullcontext()  # 退役默认：no-op 上下文
         # R6' 最小降帧机制（native F1 升格，2026-12-12 run2 批次）：低 buffer
         # 降视觉产帧档位——贴线零余量下「平滑降质」而非「卡顿」。迟滞（native
         # F7）：进入 <4 持续 ≥2s、恢复 ≥6 持续 ≥5s（防 4-5 震荡高频翻转）。
