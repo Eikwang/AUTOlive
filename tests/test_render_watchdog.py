@@ -150,3 +150,31 @@ def test_env_keys_registered_in_runbook():
     for key in ('REALFACE_RENDER_WATCHDOG', 'REALFACE_UNDERRUN_RESTART',
                 'REALFACE_FORCE_EAGER'):
         assert key in src
+
+
+# ---------------- P0 回归守卫（2026-12-16 实拍 KeyError 'd2h'） ----------------
+
+def test_record_timings_accepts_dynamic_keys():
+    """动态计时 key 未预登记也绝不炸——setdefault 容纳（实拍：694009de 只加
+    赋值端未登记 dict key→_record_timings 每帧 KeyError→渲染主循环 frame
+    error 500+ 熔断边缘=服务不可运行）。"""
+    import threading as _th
+    rl = RenderLoop.__new__(RenderLoop)
+    rl._timings = {'gen': []}
+    rl._timing_window = 10
+    rl._timing_lock = _th.Lock()
+    rl.degrade_detector = None  # _record_timings 尾部采集守卫路径
+    rl._record_timings({'d2h': 1.5, 'blend': 2.0, 'ccomp': 3.0})
+    assert rl._timings['d2h'] == [1.5]
+    assert rl._timings['blend'] == [2.0]
+    assert rl._timings['ccomp'] == [3.0]
+    rl._record_timings({'d2h': 2.5})
+    assert rl._timings['d2h'] == [1.5, 2.5]
+
+
+def test_timings_registry_has_new_segment_keys():
+    """__init__ 预登记 d2h/blend/ccomp（与 _timing_summary 固定 keys 同源）。"""
+    import inspect
+    init_src = inspect.getsource(RenderLoop.__init__)
+    for key in ("'d2h'", "'blend'", "'ccomp'"):
+        assert key in init_src

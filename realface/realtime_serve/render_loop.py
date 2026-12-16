@@ -1290,6 +1290,13 @@ class RenderLoop:
             'repair': [],
             'put': [],
             'total': [],
+            # 2026-12-16 尾部盲区计时段（d2h/blend/ccomp——P0 回归修复：
+            # 694009de 只加了赋值端未登记 dict key→_record_timings 每帧
+            # KeyError→渲染主循环 frame error 熔断边缘——本行登记+下方
+            # setdefault 双保险，动态 key 永不炸）
+            'd2h': [],
+            'blend': [],
+            'ccomp': [],
         }
         self._timing_lock = threading.Lock()
 
@@ -2885,7 +2892,9 @@ class RenderLoop:
         if (self.lip_mode == 'off' or facemark is None
                 or bool(np.isnan(facemark).any())):
             t_put_0 = time.perf_counter()
+            t_ccomp_0 = time.perf_counter()
             out_frame = self._composite_out(orifra)
+            timings['ccomp'] = (time.perf_counter() - t_ccomp_0) * 1000.0
             if lip_result is None:
                 self._last_idle_frame = out_frame  # P3 静音填充：闭口帧缓存
             if self.frame_buffer is not None:
@@ -3180,7 +3189,10 @@ class RenderLoop:
         """Append timings to rolling histogram."""
         with self._timing_lock:
             for k, v in timings.items():
-                self._timings[k].append(v)
+                # 2026-12-16 P0 回归修复：setdefault 容纳动态 key（d2h/
+                # blend/ccomp 等后续新增段）——预初始化遗漏即每帧 KeyError
+                # （渲染主循环 frame error 熔断，实拍 500+ 实证）。
+                self._timings.setdefault(k, []).append(v)
                 if len(self._timings[k]) > self._timing_window:
                     self._timings[k].pop(0)
         # 劣化检测器 gen 样本采集（T1；E1 全捕获，锁外轻量 append）
