@@ -2997,12 +2997,18 @@ class RenderLoop:
                     t_gaze_0 = time.perf_counter()
                     try:
                         # uint8 BGR HWC CPU → float32 RGB CHW [-1,1] GPU (~0.3ms H2D)
+                        # 2026-12-17 gaze 段拆分计时：eye_source 预处理（cv2
+                        # 转换+H2D 上传，CPU 段）与 correct（graph replay，
+                        # GPU 段）分账——gaze p50 10ms 的内部构成定向优化面
+                        # （FP16 在 4080S 被历史实测证伪，优化靶点须实测定）。
+                        t_gpre_0 = time.perf_counter()
                         eye_source = torch.from_numpy(
                             np.ascontiguousarray(
                                 cv2.cvtColor(pristine, cv2.COLOR_BGR2RGB)
                                 .astype(np.float32).transpose(2, 0, 1)
                             ) / 127.5 - 1.0
                         ).to(self.model_manager.device)
+                        timings['gpre'] = (time.perf_counter() - t_gpre_0) * 1000.0
                         # GPU 渲染互斥：ori-mode gaze graph replay 段
                         # （H2D 上传+correct 一起入锁——保证 eye_source 生产
                         # 与消费在 GPU 串行段内连续完成）
@@ -3304,7 +3310,7 @@ class RenderLoop:
             if not self._timings['total']:
                 return ""
             parts = []
-            for key in ['gen', 'wait', 'gaze', 'comp', 'repair', 'd2h',
+            for key in ['gen', 'wait', 'gaze', 'gpre', 'comp', 'repair', 'd2h',
                         'blend', 'ccomp', 'put', 'total']:
                 vals = self._timings[key]
                 if not vals:
