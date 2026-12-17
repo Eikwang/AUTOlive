@@ -2996,18 +2996,17 @@ class RenderLoop:
                 elif pristine is not None:
                     t_gaze_0 = time.perf_counter()
                     try:
-                        # uint8 BGR HWC CPU → float32 RGB CHW [-1,1] GPU (~0.3ms H2D)
-                        # 2026-12-17 gaze 段拆分计时：eye_source 预处理（cv2
-                        # 转换+H2D 上传，CPU 段）与 correct（graph replay，
-                        # GPU 段）分账——gaze p50 10ms 的内部构成定向优化面
-                        # （FP16 在 4080S 被历史实测证伪，优化靶点须实测定）。
+                        # uint8 BGR HWC → GPU 端转换+归一化（2026-12-17 gpre
+                        # 8ms 定案：cv2.cvtColor/astype/transpose 的 CPU 链
+                        # 被 GIL 争抢放大到 8ms——改为 H2D 直传 uint8 原图
+                        # （小拷贝），BGR→RGB/归一化/CHW 全部 GPU 端 CUDA op
+                        # ——CPU 段 ~1ms，gpre 归零级）
                         t_gpre_0 = time.perf_counter()
                         eye_source = torch.from_numpy(
-                            np.ascontiguousarray(
-                                cv2.cvtColor(pristine, cv2.COLOR_BGR2RGB)
-                                .astype(np.float32).transpose(2, 0, 1)
-                            ) / 127.5 - 1.0
+                            np.ascontiguousarray(pristine)
                         ).to(self.model_manager.device)
+                        eye_source = (eye_source.flip(2).float() / 127.5 - 1.0
+                                      ).permute(2, 0, 1).contiguous()
                         timings['gpre'] = (time.perf_counter() - t_gpre_0) * 1000.0
                         # GPU 渲染互斥：ori-mode gaze graph replay 段
                         # （H2D 上传+correct 一起入锁——保证 eye_source 生产

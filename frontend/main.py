@@ -1534,8 +1534,26 @@ class AutoliveApp:
         R4 persistent 恢复先行，独立于 restart_interval_s；T3 空闲自愈判定+
         执行，完成/失败均 alarm_notifier）。"""
         import requests as _rq  # noqa: F401（探测函数内部各自导入）
+        _snap_counter = 0
         while True:
             time.sleep(15)
+            # 资源快照（2026-12-17 泄漏主诉：内存 10→18GB/显存 10→14GB——
+            # 独立于重拉链的定时归属面：webui RSS 每 60s、PDH 显存归属每
+            # 5min 落日志——泄漏速率与归属直接可查，无需等重拉触发）。
+            _snap_counter += 1
+            if _snap_counter % 4 == 0:
+                try:
+                    import psutil as _ps
+                    _rss = _ps.Process().memory_info().rss / (1024 * 1024)
+                    logger.info(f"[资源快照] webui RSS={_rss:.0f}MB")
+                except Exception:
+                    pass
+            if _snap_counter % 20 == 0:
+                try:
+                    from utils.gpu_probe import gpu_memory_report
+                    logger.info(f"[资源快照] {gpu_memory_report(top_n=8)}")
+                except Exception:
+                    pass
             try:
                 # R4 persistent 自动恢复（2026-12-12 批次；**先于 T3 禁用路径**
                 # ——决策独立于 restart_interval_s，native F-11：T3 默认 0 禁用
