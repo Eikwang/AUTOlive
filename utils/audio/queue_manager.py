@@ -1007,7 +1007,10 @@ class QueueMixin:
         """入队保序等待（asyncio 轮询——worker 事件循环内不阻塞主循环）。
 
         放行条件：_synth_seq_done >= seq-1（前序全部入队）。超时强制放行
-        （某 worker 异常挂死时不拖死整条合成链——fail-open）。"""
+        （某 worker 异常挂死时不拖死整条合成链——fail-open）。
+        2026-12-17 连锁根除：超时放行时同步标 done=max(done, seq)——否则
+        卡死 seq 后面的每一条消息都要再等 30s（实拍 seq=16 反复超时×3+
+        连锁超时链实证）；done 允许跳洞（>= 判定对洞免疫）。"""
         if seq is None:
             return
         deadline = time.monotonic() + QueueMixin._SYNTH_ORDER_TIMEOUT_S
@@ -1015,7 +1018,10 @@ class QueueMixin:
             if time.monotonic() > deadline:
                 logger.warning(f"[合成保序] seq={seq} 等待前序超时"
                                f" {QueueMixin._SYNTH_ORDER_TIMEOUT_S:.0f}s"
-                               "——强制放行（fail-open 防死锁）")
+                               "——强制放行（fail-open 防死锁）+推进 done"
+                               "（连锁超时根除）")
+                if seq > QueueMixin._synth_seq_done:
+                    QueueMixin._synth_seq_done = seq
                 break
             await asyncio.sleep(QueueMixin._SYNTH_ORDER_POLL_S)
 

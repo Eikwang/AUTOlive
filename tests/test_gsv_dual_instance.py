@@ -127,8 +127,9 @@ def test_order_gate_timeout_fail_open(monkeypatch):
         await h._synth_order_wait(5)  # seq5 的前序（4）永不 done→0.2s 超时放行
 
     asyncio.new_event_loop().run_until_complete(_run())
-    # 超时放行不推进 done（严格递增语义保留——放行仅是本句的 fail-open）
-    assert QueueMixin._synth_seq_done == -1
+    # 2026-12-17 连锁根除：超时放行推进 done 到 seq（卡死 seq 后面的消息
+    # 不再各等 30s——实拍 seq=16 反复超时×3+连锁链根修）
+    assert QueueMixin._synth_seq_done == 5
 
 
 def test_order_gate_passes_when_predecessor_done():
@@ -149,3 +150,46 @@ def test_worker_id_transported_via_message_keys():
     seq_key = "_synth_seq"
     # 键面契约：键名固定（消费链 data.get 直取）
     assert src_key == "_synth_worker_id" and seq_key == "_synth_seq"
+
+
+# ---------------- 分段等待根修（2026-12-17 实拍 seq=16 反复超时×3+连锁） ----------------
+
+def test_my_play_voice_early_returns_advance_done():
+    """分段等待根修①：my_play_voice 全部早退路径推进 done（源级守卫）——
+    none 直通/预处理异常/空内容/合成失败任一不推进时，后续分段在保序闸
+    各卡 30s（实拍 seq=16 超时×3+连锁链）。"""
+    import io as _io
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = _io.open(os.path.join(root, 'utils', 'audio', 'synthesis_manager.py'),
+                   'r', encoding='utf-8').read()
+    # none 直通分支（done 推进紧随 data_priority_insert）
+    assert 'QueueMixin._synth_order_done(_seq)' in src
+    assert src.count('QueueMixin._synth_order_done(_seq)') >= 3
+    # 合成失败分支
+    assert '# 合成失败也推进闸' in src
+
+
+def test_order_gate_timeout_advances_done():
+    """分段等待根修②：闸超时放行同步推进 done（连锁超时根除）——
+    卡死 seq 后面的消息不再各等 30s。"""
+    import io as _io
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    src = _io.open(os.path.join(root, 'utils', 'audio', 'queue_manager.py'),
+                   'r', encoding='utf-8').read()
+    assert '推进 done' in src
+    assert 'if seq > QueueMixin._synth_seq_done:' in src
+    # max/跳洞语义：done 允许跳到超时 seq（>= 判定对洞免疫）
+    assert 'QueueMixin._synth_seq_done = seq' in src
+
+
+def test_order_gate_done_jump_tolerates_holes():
+    """跳洞免疫：done 跳到 5 后，seq=3/4 的闸（>= 判定）立即放行。"""
+    _fresh_order_state()
+    QueueMixin._synth_seq_done = 5  # 超时放行跳洞后的形态
+    # seq=3 的放行条件 done>=2 ✓——洞不卡后续
+
+    async def _run():
+        h = QueueMixin.__new__(QueueMixin)
+        await h._synth_order_wait(6)  # done=5>=4——立即放行
+
+    asyncio.new_event_loop().run_until_complete(_run())

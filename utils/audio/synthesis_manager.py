@@ -1356,6 +1356,11 @@ class SynthesisMixin:
         Returns:
             bool: 合成情况
         """
+        # 2026-12-17 分段等待根修：seq 全路径 done 推进——早退（none 直通/
+        # 预处理异常/空内容/合成失败）不推进 done 时，后续所有分段在保序闸
+        # 各卡 30s（实拍 seq=16 反复超时×3 + 连锁超时链实证）。5 个早退点
+        # 逐一补 done；闸超时放行同步标 done（连锁根除）。
+        _seq = message.get("_synth_seq") if isinstance(message, dict) else None
         try:
             # 如果是tts类型为none，暂时这类为直接播放音频，所以就丢给路径队列
             if message["tts_type"] == "none":
@@ -1371,9 +1376,11 @@ class SynthesisMixin:
                     except Exception:
                         pass  # 预编码失败不阻塞入队（push_full 内联回退）
                 self.data_priority_insert("待播放音频列表", message)
+                QueueMixin._synth_order_done(_seq)
                 return
         except Exception as e:
             logger.error(traceback.format_exc())
+            QueueMixin._synth_order_done(_seq)
             return
 
         try:
@@ -1385,9 +1392,11 @@ class SynthesisMixin:
 
             # 空数据就散了吧
             if message["content"] == "":
+                QueueMixin._synth_order_done(_seq)
                 return
         except Exception as e:
             logger.error(traceback.format_exc())
+            QueueMixin._synth_order_done(_seq)
             return
         
 
@@ -1443,6 +1452,7 @@ class SynthesisMixin:
                 f"TTS 合成失败（{message['tts_type']}）：{str(message.get('content', ''))[:80]}",
                 fix_hint="排查 TTS 服务是否启动、配置与网络；GSV 400 请核对参考音频/文本")
 
+            QueueMixin._synth_order_done(_seq)  # 合成失败也推进闸（分段等待根修）
             return False
 
         # 流式分段（2026-10-30 审查批次）：引擎逐段产出时 my_tts 在 sink 回调里
