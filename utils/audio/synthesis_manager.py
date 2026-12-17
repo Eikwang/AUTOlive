@@ -200,7 +200,15 @@ class SynthesisMixin:
                 try:
                     if isinstance(message, dict):
                         message["_synth_worker_id"] = _worker_id
-                        message["_synth_seq"] = QueueMixin._synth_seq_alloc()
+                        # 2026-12-17 分段等待根修：_inline_split 占位消息不分配
+                        # seq——占位的段落走 _inline_split_synth 直接入组队列
+                        # （不经 put_to_queue），seq 的 done 永不推进=每条动态
+                        # 文案后保序闸卡死一次（实拍超时 seq 间隔 ~13 条消息与
+                        # 内联切分频率吻合）。段间顺序由 split_group 组原子
+                        # 消费保证（playback_manager _group_atomic_pop），闸
+                        # 无需也无从管组内段序。
+                        if not message.get("_inline_split"):
+                            message["_synth_seq"] = QueueMixin._synth_seq_alloc()
                     # 编组占位内联切分（2026-11-28 设计对齐批次）：带标记的全文
                     # 条目在编组内部逐段合成（每段 synth_gate 背压），音频段直接
                     # 进待播放队列——待处理队列不再被切分段回填占位
