@@ -291,11 +291,17 @@ class DegradationDetector:
         # R4'' underrun-rate 门（2026-12-13 紧急根修批）：underrun 增速为
         # 主判据对齐用户感知——gen p50/p95 门在 +18% 劣化幅度下全部不触发
         # （三次实播 underrun 34566/26769/2950 而检测器恒 normal 的盲区）。
-        # 窗 30min 增速 ≥500/h 触发 degraded（→persistent→R4 自动重启）；
-        # 解除迟滞 <250；env REALFACE_DEGRADE_UNDERRUN_RATE 钳 ≥50 且 0=禁用。
+        # 窗 30min 增速 ≥阈值触发 degraded（→persistent→R4 自动重启）；
+        # 解除迟滞=阈值/2；env REALFACE_DEGRADE_UNDERRUN_RATE 钳 ≥50 且
+        # 0=禁用。
+        # 2026-12-17 12H 实拍阈值校准（500→1500）：12H 场 21 次重拉（每
+        # 30min 失败冷却整）全部由 556/h 级触发——该形态=轻微尾部漏损
+        # （重发兜底观众无感，用户体感「几乎无卡顿」），500 阈值语义来自
+        # 12-14 画面风暴形态已过时；1500=可感劣化线（帧时尾部失控级）。
+        # 重拉频率降 ~20 倍，同步消减重拉链的资源累积（泄漏 12-17 主诉）。
         self._underrun_samples = deque()
         self._underrun_rate_threshold = _env_float(
-            'REALFACE_DEGRADE_UNDERRUN_RATE', 500.0)
+            'REALFACE_DEGRADE_UNDERRUN_RATE', 1500.0)
         if self._underrun_rate_threshold > 0:
             self._underrun_rate_threshold = max(50.0, self._underrun_rate_threshold)
         self._underrun_rate_high = False

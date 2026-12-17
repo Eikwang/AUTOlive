@@ -1110,6 +1110,19 @@ class AutoliveApp:
                                    capture_output=True, timeout=10)
         except Exception as e:
             logger.error(f"[realface-restart] 旧进程终止异常（继续尝试重拉）: {e}")
+        # 资源泄漏归属快照（2026-12-17 12H 实拍泄漏主诉：内存 10→18GB/
+        # 显存 10→14GB）：每次重拉终止后打显存进程级归属（PDH）+webui 自身
+        # RSS——旧进程残留（显存回收延迟/树杀漏网）与 webui 泄漏直接现形。
+        try:
+            import psutil as _ps
+            _me = _ps.Process()
+            _rss_mb = _me.memory_info().rss / (1024 * 1024)
+            logger.info(f"[realface-restart] 旧进程已终止——webui RSS="
+                        f"{_rss_mb:.0f}MB；显存归属：")
+            from utils.gpu_probe import gpu_memory_report
+            logger.info(gpu_memory_report(top_n=8))
+        except Exception as e:
+            logger.debug(f"[realface-restart] 资源快照不可用（忽略）: {e}")
         try:
             self.my_subprocesses.pop('realface_realtime', None)
         except Exception:
@@ -1166,7 +1179,7 @@ class AutoliveApp:
     # 渲染线程无声挂死于 C 扩展（CUDA/ORT）→ 服务端全部检测（采样/统计/
     # R4'' 增速门）挂在渲染线程上同死 = 检测全盲（degrade 恒 normal）。
     # 前端是唯一幸存观测点：/status 仍可达，underruns 累计持续暴涨。
-    UNDERRUN_RATE_RESTART = 500.0    # 30min 窗增速阈值/h（R4'' 服务端同语义）
+    UNDERRUN_RATE_RESTART = 1500.0   # 30min 窗增速阈值/h（2026-12-17 12H 实拍校准 500→1500——556/h 形态=重发兜底观众无感的轻微漏损，500 语义过时空转重拉 21 次/12H）
     UNDERRUN_WINDOW_S = 1800.0       # 30min 窗
     UNDERRUN_MIN_SPAN_S = 600.0      # 10min 最小 span（启动期防噪声）
     DEATH_RESTART_COOLDOWN_S = 120.0  # 死亡重拉节流（防秒死循环——T1 豁免 30s+杀 10s+tick 60s ≈ 最快 100s 周期）

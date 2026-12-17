@@ -238,8 +238,10 @@ def test_circuit_garbage_inputs_failsafe():
 
 
 def test_circuit_rate_threshold_constant():
-    """熔断阈值 500/h 与服务端 R4'' 同语义（30min 窗——复用增速口径）。"""
-    assert AutoliveApp.UNDERRUN_RATE_RESTART == 500.0
+    """熔断阈值 1500/h（2026-12-17 12H 实拍校准 500→1500——556/h 形态=
+    重发兜底观众无感的轻微漏损，500 语义过时空转重拉 21 次/12H）；
+    30min 窗/10min 最小 span 语义不变。"""
+    assert AutoliveApp.UNDERRUN_RATE_RESTART == 1500.0
     assert AutoliveApp.UNDERRUN_WINDOW_S == 1800.0
     assert AutoliveApp.UNDERRUN_MIN_SPAN_S == 600.0
 
@@ -264,3 +266,69 @@ def test_circuit_death_streak_limit():
     fail_streak，halted 永不可达的独立上限）。"""
     assert _decide_circuit(**{**_CIR_OK, 'death_streak': 3}) is None
     assert _decide_circuit(**{**_CIR_OK, 'death_streak': 2}) == 'restart'
+
+
+# ---------------- 启动期误杀根修（2026-12-16，用户实报：点启动 10s 后即
+# 触发自动恢复重启——句柄登记到 /status 监听之间是模型加载窗口，探测必
+# 失败而进程活着，原「探测失败=死亡」判据在启动期必误判误杀）。观测面
+# 三参数 proc_dead/was_ever_alive/last_start_at；缺省 None=未知态走旧
+# 语义兜底（上方既有测试即兼容证明）。 ----------------
+
+
+def test_circuit_startup_grace_waits():
+    """启动宽限内等待：进程活着（poll None）+从未观测到存活+拉起 30s
+    （<120s 超时）→ 不判死亡（本 bug 修复的直接场景——原判据在此必
+    误触发重拉）。"""
+    assert _decide_circuit(**{**_CIR_OK, 'proc_dead': False,
+                              'was_ever_alive': False,
+                              'last_start_at': 970.0,
+                              'startup_timeout_s': 120.0}) is None  # 1000-970=30s
+
+
+def test_circuit_startup_exhausted_restarts():
+    """启动卡死：进程活着但拉起 200s 从未就绪（≥120s 超时）→ 落穿启动
+    保护门，死亡翻转判据重拉（补「起不来」盲区）。"""
+    assert _decide_circuit(**{**_CIR_OK, 'proc_dead': False,
+                              'was_ever_alive': False,
+                              'last_start_at': 800.0,
+                              'startup_timeout_s': 120.0}) == 'restart'
+
+
+def test_circuit_startup_exhausted_respects_death_cooldown():
+    """启动卡死落穿后仍受死亡节流约束（120s 内不重复拉——防「起不来→
+    拉」风暴）。"""
+    assert _decide_circuit(**{**_CIR_OK, 'proc_dead': False,
+                              'was_ever_alive': False,
+                              'last_start_at': 800.0,
+                              'startup_timeout_s': 120.0,
+                              'last_death_restart_at': 940.0,
+                              'death_streak': 1}) is None  # 60s 内
+
+
+def test_circuit_proc_dead_immediate_despite_grace_inputs():
+    """真死亡（poll 退出事实）不被启动宽限拦截：进程已退出即判，拉起
+    时刻再新/就绪观测再缺都不等——T2 的 55s 短命进程死亡检出目标不回归。"""
+    assert _decide_circuit(**{**_CIR_OK, 'proc_dead': True,
+                              'was_ever_alive': False,
+                              'last_start_at': 998.0,
+                              'startup_timeout_s': 120.0}) == 'restart'  # 拉起 2s 即死
+
+
+def test_circuit_ever_alive_not_in_grace():
+    """曾观测到存活后探测失败（运行期 HTTP 失败/句柄仍在）→ 不受启动
+    宽限保护（T2 既有死亡翻转语义保留）。"""
+    assert _decide_circuit(**{**_CIR_OK, 'proc_dead': False,
+                              'was_ever_alive': True,
+                              'last_start_at': 970.0,
+                              'startup_timeout_s': 120.0}) == 'restart'
+
+
+def test_circuit_grace_needs_observability():
+    """观测面缺失（proc_dead 未传=None——测试/旧调用面）→ 保护门不启用，
+    原判据兜底触发（兼容性 spec：缺省输入行为与 2026-12-14 版一致）。"""
+    assert _decide_circuit(**_CIR_OK) == 'restart'
+
+
+def test_circuit_startup_timeout_constant():
+    """启动超时 120s：与实测就绪 ~23s 留 5 倍余量；与死亡节流同值。"""
+    assert AutoliveApp.STARTUP_TIMEOUT_S == 120.0
