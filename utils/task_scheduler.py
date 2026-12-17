@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import collections
 import copy
 import os
 import random
@@ -718,12 +719,110 @@ class TaskScheduler:
             logger.warning(f"动态文案文件解码失败，跳过：{path}")
             return None
 
+        # ---------- 方案 A 预改写缓冲（2026-12-17 音频供给层立项） ----------
+        # 实测：LLM 改写（1500 token @ 27-86 it/s = 17-55s）串在
+        # 「合成→播放」关键路径上，每条轮播文案一次 17-55s 静默期
+        # （gap>1.5s 占 16%、句距中位 3.0 句=用户「每 3 音频一次」体感）。
+        # 改造：文案选取+T3 拆分+LLM 改写整体迁至预改写线程（与播放/
+        # 等待并行），消费循环到点从缓冲零等待取用。缓冲深度 2（改写线程
+        # 满 2 停，背压控制 LLM 调用频率）；改写失败降级缓冲原文案（语义
+        # 不变）。GSV_DUAL_INSTANCE 与本改造正交（合成并行度不变）。
+        prefetch_buffer = collections.deque()
+        prefetch_lock = threading.Lock()
+
+        def _trends_prefetch_worker():
+            """动态文案预改写线程（方案 A）：独立游标选文案→T3 拆分→
+            LLM 改写（或 enable=False 直通原文）→预改写缓冲。改写失败
+            降级缓冲原文案；缓冲满 2 停（背压控制 LLM 调用频率）。"""
+            logger.info("动态文案预改写线程运行中...")
+            pf_file_cursor = 0
+            pf_copy_cursor = 0
+            while self.is_running:
+                try:
+                    if len(prefetch_buffer) >= 2:
+                        time.sleep(2)
+                        continue
+                    # ---- 文案来源双链（原消费循环迁移）----
+                    _copy_raw = self.config.get("trends_copywriting", "copy") or []
+                    if isinstance(_copy_raw, str):
+                        _copy_raw = _copy_raw.split("\n")
+                    direct_copy_list = [str(c).strip() for c in _copy_raw if str(c).strip()]
+                    file_path_list = []
+                    if not direct_copy_list:
+                        for copywriting in self.config.get("trends_copywriting", "copywriting") or []:
+                            file_path_list.extend(self.common.get_all_file_paths(copywriting.get("folder_path", "")))
+                    t3_keyword = None
+                    if direct_copy_list:
+                        if self.config.get("trends_copywriting", "random_play"):
+                            resp_content = random.choice(direct_copy_list)
+                        else:
+                            resp_content = direct_copy_list[pf_copy_cursor % len(direct_copy_list)]
+                            pf_copy_cursor += 1
+                        _split = _split_kw_copy(resp_content)
+                        if _split is not None:
+                            t3_keyword, resp_content = _split
+                        source_path = "config 文案列表"
+                    else:
+                        if not file_path_list:
+                            logger.warning("动态文案预改写：文案目录为空或无文件（D-8 静默）")
+                            time.sleep(30)
+                            continue
+                        if self.config.get("trends_copywriting", "random_play"):
+                            source_path = random.choice(file_path_list)
+                        else:
+                            source_path = file_path_list[pf_file_cursor % len(file_path_list)]
+                            pf_file_cursor += 1
+                        source_content = _read_copy_file(source_path)
+                        if not source_content:
+                            time.sleep(30)
+                            continue
+                        resp_content = source_content
+                    resp_content = resp_content[:500]
+                    # ---- LLM 改写（失败降级原文案——语义不变）----
+                    prompt_change_enable = bool(self.config.get("trends_copywriting", "prompt_change_enable"))
+                    prompt_change_content = self.config.get("trends_copywriting", "prompt_change_content") or ""
+                    if prompt_change_enable:
+                        llm_type = self.config.get("trends_copywriting", "llm_type") or "custom_llm"
+                        if llm_type not in ("custom_llm", "fastrag"):
+                            llm_type = "custom_llm"
+                        prompt_change_content = str(prompt_change_content or "").strip()
+                        if not prompt_change_content:
+                            logger.warning("动态文案预改写：提示词转换内容为空，缓冲原文案")
+                        else:
+                            override_key = ("system_prompt" if llm_type == "custom_llm"
+                                            else "system_role")
+                            rewrite_data = {
+                                "username": "系统",
+                                "content": resp_content,
+                                override_key: prompt_change_content,
+                            }
+                            try:
+                                if self.my_handle is not None and llm_type in (self.my_handle.chat_type_list or []):
+                                    rewritten = self.my_handle.chat_handler.llm_handle(
+                                        llm_type, rewrite_data
+                                    )
+                                    if rewritten:
+                                        resp_content = str(rewritten)[:500]
+                                    else:
+                                        logger.warning("动态文案预改写无返回，缓冲原文案")
+                                else:
+                                    logger.warning(f"动态文案预改写 LLM {llm_type} 不可用，缓冲原文案")
+                            except Exception as llm_e:
+                                logger.warning(f"动态文案预改写失败，缓冲原文案：{llm_e}")
+                    with prefetch_lock:
+                        prefetch_buffer.append((t3_keyword, resp_content, source_path))
+                    logger.info(f"动态文案预改写完成入缓冲（深度 {len(prefetch_buffer)}）：{resp_content[:30]}…")
+                except Exception:
+                    logger.error(f"动态文案预改写线程异常: {traceback.format_exc()}")
+                    time.sleep(5)
+
         def run_trends_copywriting():
             # 启动就绪门控（2026-11-19 批次）：慢模块就绪前不生成/入队文案
             self._gate_startup_ready("动态文案")
             logger.info("动态文案任务线程运行中...")
-            file_cursor = 0
-            copy_cursor = 0
+            file_cursor = 0            # 旧链文件游标（缓冲空同步兜底路径用）
+            copy_cursor = 0            # 新链列表游标（同上）
+            _t3_new_format_logged = [False]  # T3 新格式首次提示（兜底路径用）
 
             def _sleep_play_interval():
                 """文案播放间隔（单位：秒，任务书口径：完成一次文案生成后，
@@ -739,6 +838,7 @@ class TaskScheduler:
                     if not self.is_running:
                         break
                     time.sleep(1)
+
 
             try:
                 while self.is_running:
@@ -757,112 +857,87 @@ class TaskScheduler:
                         logger.info("动态文案本轮跳过：系统忙")
                         _sleep_play_interval()
                         continue
-                    # UI-16 批次 R5②/EV-1f：文案来源双链——优先读前端直输 copy 列表
-                    # （每项=一条文案）；copy 空时回退存量 folder_path 文件链（迁移期
-                    # 兼容：页面迁移完成前存量行为不变；copy 非空即走新链）。
-                    # EV-1f：空文案行跳过；全空保持 D-8 空列表静默语义。
-                    _copy_raw = self.config.get("trends_copywriting", "copy") or []
-                    # UI-16 二轮验收：str/list 双形态（split_lines 保存前存量可为 str）
-                    if isinstance(_copy_raw, str):
-                        _copy_raw = _copy_raw.split("\n")
-                    direct_copy_list = [str(c).strip() for c in _copy_raw if str(c).strip()]
-                    file_path_list = []
-                    if not direct_copy_list:
-                        # 旧链回退：copywriting[].folder_path 列表（迁移期兼容）
-                        for copywriting in self.config.get("trends_copywriting", "copywriting") or []:
-                            file_path_list.extend(self.common.get_all_file_paths(copywriting.get("folder_path", "")))
-
-                    if direct_copy_list:
-                        if self.config.get("trends_copywriting", "random_play"):
-                            resp_content = random.choice(direct_copy_list)
-                            source_path = "config 文案列表"
-                        else:
-                            resp_content = direct_copy_list[copy_cursor % len(direct_copy_list)]
-                            copy_cursor += 1
-                            source_path = "config 文案列表"
+                    # 方案 A（2026-12-17）：文案来源=预改写缓冲（LLM 改写已
+                    # 移至后台预改写线程，与播放/等待并行——主循环零改写等待）。
+                    # 缓冲空降级：同步取文案+改写（预改写线程未跟上的罕见场景
+                    # ——原形态内联保功能，宁慢勿空）。
+                    with prefetch_lock:
+                        _got = prefetch_buffer.popleft() if prefetch_buffer else None
+                    if _got is not None:
+                        t3_keyword, resp_content, source_path = _got
                     else:
-                        if not file_path_list:
-                            logger.warning("动态文案：文案目录为空或无文件，本轮跳过（D-8 空列表静默语义）")
-                            time.sleep(60)
-                            continue
-
-                        if self.config.get("trends_copywriting", "random_play"):
-                            source_path = random.choice(file_path_list)
-                        else:
-                            source_path = file_path_list[file_cursor % len(file_path_list)]
-                            file_cursor += 1
-
-                        source_content = _read_copy_file(source_path)
-                        if not source_content:
-                            time.sleep(60)
-                            continue
-                        resp_content = source_content
-
-                    # T3（/autoplan main-20261101-213220）：「关键词|文案」拆分
-                    # 仅作用 config 文案列表链（Eng E1：copywriting 文件夹链散文
-                    # 自然出现的"|"不得误拆，默认不启用格式）。
-                    t3_keyword = None
-                    if direct_copy_list:
-                        _split = _split_kw_copy(resp_content)
-                        if _split is not None:
-                            t3_keyword, resp_content = _split
+                        # ---- 缓冲空同步兜底（原关键路径形态内联）----
+                        _copy_raw = self.config.get("trends_copywriting", "copy") or []
+                        if isinstance(_copy_raw, str):
+                            _copy_raw = _copy_raw.split("\n")
+                        direct_copy_list = [str(c).strip() for c in _copy_raw if str(c).strip()]
+                        file_path_list = []
+                        if not direct_copy_list:
+                            for copywriting in self.config.get("trends_copywriting", "copywriting") or []:
+                                file_path_list.extend(self.common.get_all_file_paths(copywriting.get("folder_path", "")))
+                        t3_keyword = None
+                        if direct_copy_list:
+                            if self.config.get("trends_copywriting", "random_play"):
+                                resp_content = random.choice(direct_copy_list)
+                            else:
+                                resp_content = direct_copy_list[copy_cursor % len(direct_copy_list)]
+                                copy_cursor += 1
+                            _split = _split_kw_copy(resp_content)
+                            if _split is not None:
+                                t3_keyword, resp_content = _split
                             if not _t3_new_format_logged[0]:
                                 _t3_new_format_logged[0] = True
                                 logger.info(
                                     "动态文案启用「关键词|文案」新格式：关键词部分仅用于"
                                     "触发动作编排（不参与按键映射等其它功能），文案部分"
                                     "照常播放（RUNBOOK 案例一边界声明）")
-
-                    # S-3 注入防护：改写输入仅限本地文案原文+配置内固定提示词，
-                    # 不接入任何弹幕/事件变量；原文截断 500 字符防爆 LLM/TTS。
-                    # 新链（config 文案列表）与旧链（本地文件）来源性质一致：
-                    # 均为配置内固定文案，无观众输入注入点。
-                    # T3/Eng E6：截断口径=作用于文案部分（关键词不计入）。
-                    resp_content = resp_content[:500]
-                    # R5③/EV-1e：提示词转换读页级新键（trends_copywriting 根），
-                    # 逐条目旧键退役；页级值同样为配置内固定提示词（S-3 性质不变）
-                    prompt_change_enable = bool(self.config.get("trends_copywriting", "prompt_change_enable"))
-                    prompt_change_content = self.config.get("trends_copywriting", "prompt_change_content") or ""
-
-                    if prompt_change_enable:
-                        # R5①/EV-1j：llm_type 收敛 {custom_llm, fastrag}（fastrag 走
-                        # llm_handle 共享层三通道，服务不可达由共享层托底熔断）；
-                        # 未知值（存量 chatgpt 等）降级 custom_llm
-                        llm_type = self.config.get("trends_copywriting", "llm_type") or "custom_llm"
-                        if llm_type not in ("custom_llm", "fastrag"):
-                            llm_type = "custom_llm"
-                        prompt_change_content = str(prompt_change_content or "").strip()
-                        if not prompt_change_content:
-                            # 转换内容为空=无有效人设可替换，跳过改写播放原文案
-                            # （防裸文案请求退化——原实现拼接空串同样退化）
-                            logger.warning("动态文案：提示词转换已开启但内容为空，跳过改写播放原文案")
+                            source_path = "config 文案列表"
                         else:
-                            # 2026-10-30 审查修复（任务书「提示词转换」语义）：
-                            # 转换内容=本次请求的人设提示词，**替换**系统设定的
-                            # 人设（custom_llm 的 system 人设提示词 /
-                            # fastrag 的 system_role 人设提示词）——原实现拼进
-                            # user 消息且系统人设照旧注入，替换语义未落实。
-                            # 用户消息=文案原文；失败降级播放原文案（语义不变）。
-                            override_key = ("system_prompt" if llm_type == "custom_llm"
-                                            else "system_role")
-                            rewrite_data = {
-                                "username": "系统",
-                                "content": resp_content,
-                                override_key: prompt_change_content,
-                            }
-                            try:
-                                if self.my_handle is not None and llm_type in (self.my_handle.chat_type_list or []):
-                                    rewritten = self.my_handle.chat_handler.llm_handle(
-                                        llm_type, rewrite_data
-                                    )
-                                    if rewritten:
-                                        resp_content = str(rewritten)[:500]
+                            if not file_path_list:
+                                logger.warning("动态文案：文案目录为空或无文件，本轮跳过（D-8 空列表静默语义）")
+                                _sleep_play_interval()
+                                continue
+                            if self.config.get("trends_copywriting", "random_play"):
+                                source_path = random.choice(file_path_list)
+                            else:
+                                source_path = file_path_list[file_cursor % len(file_path_list)]
+                                file_cursor += 1
+                            source_content = _read_copy_file(source_path)
+                            if not source_content:
+                                _sleep_play_interval()
+                                continue
+                            resp_content = source_content
+                        resp_content = resp_content[:500]
+                        prompt_change_enable = bool(self.config.get("trends_copywriting", "prompt_change_enable"))
+                        prompt_change_content = self.config.get("trends_copywriting", "prompt_change_content") or ""
+                        if prompt_change_enable:
+                            llm_type = self.config.get("trends_copywriting", "llm_type") or "custom_llm"
+                            if llm_type not in ("custom_llm", "fastrag"):
+                                llm_type = "custom_llm"
+                            prompt_change_content = str(prompt_change_content or "").strip()
+                            if not prompt_change_content:
+                                logger.warning("动态文案：提示词转换已开启但内容为空，跳过改写播放原文案")
+                            else:
+                                override_key = ("system_prompt" if llm_type == "custom_llm"
+                                                else "system_role")
+                                rewrite_data = {
+                                    "username": "系统",
+                                    "content": resp_content,
+                                    override_key: prompt_change_content,
+                                }
+                                try:
+                                    if self.my_handle is not None and llm_type in (self.my_handle.chat_type_list or []):
+                                        rewritten = self.my_handle.chat_handler.llm_handle(
+                                            llm_type, rewrite_data
+                                        )
+                                        if rewritten:
+                                            resp_content = str(rewritten)[:500]
+                                        else:
+                                            logger.warning("动态文案 LLM 改写无返回，降级播放原文案")
                                     else:
-                                        logger.warning("动态文案 LLM 改写无返回，降级播放原文案")
-                                else:
-                                    logger.warning(f"动态文案 LLM {llm_type} 不可用，降级播放原文案")
-                            except Exception as llm_e:
-                                logger.warning(f"动态文案 LLM 改写失败，降级播放原文案：{llm_e}")
+                                        logger.warning(f"动态文案 LLM {llm_type} 不可用，降级播放原文案")
+                                except Exception as llm_e:
+                                    logger.warning(f"动态文案 LLM 改写失败，降级播放原文案：{llm_e}")
 
                     # S-3 注入安全声明：此处 resp_content 的唯一来源是本地文案文件
                     # （+ 可选 LLM 对该文件的改写），不存在弹幕/观众输入注入点
@@ -946,7 +1021,11 @@ class TaskScheduler:
 
         self.trends_copywriting_thread = threading.Thread(target=run_trends_copywriting, daemon=True)
         self.trends_copywriting_thread.start()
-        logger.info("动态文案任务线程已启动")
+        # 方案 A 预改写线程（2026-12-17：LLM 改写移出播放关键路径——与
+        # 消费线程并行预生成，缓冲深度 2 背压控制 LLM 调用频率）
+        self.trends_prefetch_thread = threading.Thread(target=_trends_prefetch_worker, daemon=True)
+        self.trends_prefetch_thread.start()
+        logger.info("动态文案任务线程已启动（含预改写线程，方案 A）")
     
     def start_all(self):
         """启动所有任务"""

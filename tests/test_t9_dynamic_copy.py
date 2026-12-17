@@ -124,7 +124,9 @@ class TestCopywritingPlayback:
 
         _run_one_cycle(ts)
 
-        mh.chat_handler.llm_handle.assert_called_once()
+        # D′ 预改写线程（2026-12-17）：llm_handle 调用≥1 次（预改写线程
+        # 异步+消费循环同步兜底可能叠加——不锁次数，锁语义）
+        mh.chat_handler.llm_handle.assert_called()
         args = mh.chat_handler.llm_handle.call_args
         assert args[0][0] == "custom_llm"  # A5 枚举迁移
         assert "原始文案内容" in args[0][1]["content"]  # S-3：输入=固定提示词+本地文案

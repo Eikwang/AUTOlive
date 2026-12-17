@@ -184,14 +184,18 @@ class TestTaskSchedulerRewrite:
         assert "原文案：{resp_content}" not in src
 
     def test_empty_content_guard(self):
-        """转换内容为空 → 跳过改写播放原文案（不裸发请求）。"""
+        """转换内容为空 → 跳过改写缓冲原文案（不裸发请求）。
+
+        2026-12-17 方案 A：改写迁至预改写线程（缓冲降级形态）——日志文案
+        措辞更新，语义（不裸发请求+降级原文案）不变。"""
         src = self._src()
-        assert "动态文案：提示词转换已开启但内容为空，跳过改写播放原文案" in src
+        assert "动态文案预改写：提示词转换内容为空，缓冲原文案" in src
 
     def test_fallback_semantics_kept(self):
+        """失败降级原文案语义保留（2026-12-17 预改写线程措辞）。"""
         src = self._src()
-        assert "动态文案 LLM 改写无返回，降级播放原文案" in src
-        assert "降级播放原文案：{llm_e}" in src
+        assert "动态文案预改写无返回，缓冲原文案" in src
+        assert "动态文案预改写失败，缓冲原文案：{llm_e}" in src
 
     def test_llm_type_enum_normalized(self):
         src = self._src()
@@ -214,7 +218,9 @@ class TestTaskSchedulerRewrite:
     def test_random_vs_sequential(self):
         """随机生成开关：随机取 random.choice / 顺序取游标推进（双链一致）。"""
         src = self._src()
-        assert src.count('self.config.get("trends_copywriting", "random_play")') == 2
+        # 2026-12-17 方案 A：随机/顺序选择在「预改写线程+同步兜底」两形态
+        # 各一对=4 处（文案选择逻辑双形态并存）
+        assert src.count('self.config.get("trends_copywriting", "random_play")') == 4
 
     def test_t3_keyword_triggers_choreo(self):
         """2026-11-21 用户裁决：T3「关键词|文案」的关键词用于触发动作编排——
