@@ -365,6 +365,10 @@ class _SynthHarness(SynthesisMixin):
         self._orig_realface = sm.is_realface_active
         sm.is_realface_active = lambda cfg: self._realface_active
         self._sm_module = sm
+        # D′ 入队保序闸桩（2026-12-17）：闸方法真实现依赖 QueueMixin 类级
+        # 状态与 asyncio 轮询——夹具内直通（保序逻辑由专项守卫覆盖）
+        self._synth_order_wait = self._noop
+        self._synth_order_done = self._noop
 
         class _Common:
             def remove_extra_words(_s, content, max_len, max_char_len):
@@ -374,6 +378,9 @@ class _SynthHarness(SynthesisMixin):
                 return u
 
         self.common = _Common()
+
+    async def _noop(self, *args, **kwargs):
+        return None
 
     def close(self):
         self._sm_module.is_realface_active = self._orig_realface

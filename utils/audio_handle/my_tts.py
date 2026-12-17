@@ -128,11 +128,14 @@ class MY_TTS:
         P26 spike（需 GPU 环境实测）：inproc speed_factor 生效性。
         """
         import asyncio
-        from utils.gpt_sovits_inproc import get_engine
+        from utils.gpt_sovits_inproc import get_engine, get_engine_for_worker
         from utils.audio_handle.tts_params import (
             normalize_ref_paths, normalize_prompt_texts, build_inproc_refs,
             apply_text_fixes)
-        engine = get_engine()
+        # 2026-12-17 D′ 双实例：按合成 worker 选实例（worker0→主、worker1→副
+        # ——GSV 单实例互斥锁曾把双 worker 合成串行化=合成速率瓶颈；副实例
+        # 未就绪回退主=降级安全。seq 随 data 透传不在此消费）。
+        engine = get_engine_for_worker(int(data.get("_synth_worker_id", 0) or 0))
         if engine is None:
             logger.error("[TTS-inproc] 引擎未初始化（仅 main.py 核心进程可用）。"
                          "若在错误进程调用属缺陷——请检查启动流程")

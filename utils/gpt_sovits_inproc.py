@@ -492,18 +492,57 @@ def _primary_ref_prompt(params: dict) -> tuple:
 # ---------- 模块级单例 ----------
 
 _engine: Optional[GptSovitsInproc] = None
+_engine_aux: Optional[GptSovitsInproc] = None
 
 
 def init_engine(config, paths: AutolivePaths) -> GptSovitsInproc:
-    """main.py 核心进程启动时调用（仅一次）。前端进程禁止调用（模块头约束 #1）。"""
-    global _engine
+    """main.py 核心进程启动时调用（仅一次）。前端进程禁止调用（模块头约束 #1）。
+
+    2026-12-17 D′ 双实例（合成/播放比 p90=1.61、34% 句子合成慢于播放的
+    失配窗口根修）：主实例（现有，承载全部控制面——换模/试听/胶囊）+
+    副实例（仅合成，双 worker 的 worker1 专用——GSV 单实例互斥锁把双
+    worker 的合成串行化=合成速率瓶颈）。副实例：
+    - **异步加载**（不拖慢主实例首播；就绪前 worker1 回退主实例=降级安全）
+    - env GSV_DUAL_INSTANCE=0 退役（默认 1）
+    - 显存代价 +GSV 模型一份（4080S 16G 实测余量 ~5.7GB 可承载）
+    """
+    global _engine, _engine_aux
     if _engine is None:
         _engine = GptSovitsInproc(config, paths)
+    if _engine_aux is None and os.environ.get('GSV_DUAL_INSTANCE', '1') == '1':
+        try:
+            _engine_aux = GptSovitsInproc(config, paths)
+            _engine_aux.on_state_change = _engine.on_state_change  # 状态镜像（胶囊观测）
+            _engine_aux.start(blocking=False)  # 异步加载（与主实例并行）
+            print("[gsv-inproc] 副实例已创建并开始异步加载（合成并行度 2）")
+        except Exception as e:
+            _engine_aux = None
+            print(f"[gsv-inproc] 副实例创建失败（回退单实例）: {e}")
     return _engine
 
 
 def get_engine() -> Optional[GptSovitsInproc]:
+    """主实例（控制面/兼容面不变——换模/试听/胶囊/非双 worker 调用方）。"""
     return _engine
+
+
+def get_engine_for_worker(worker_id: int) -> Optional[GptSovitsInproc]:
+    """双 worker 合成的实例选择（2026-12-17 D′）：worker0→主、worker1→副
+    （副未就绪/未启用回退主=降级单实例，串行形态与历史一致）。"""
+    if worker_id == 1 and _engine_aux is not None:
+        aux = _engine_aux
+        # 副实例就绪判定（error 态回退主——加载中同样回退=降级串行）
+        if aux.ready:
+            return aux
+        if aux.raw_state() == ST_ERROR:
+            return _engine
+        return _engine  # loading/未就绪：本次回退主（下次再试副）
+    return _engine
+
+
+def aux_engine() -> Optional[GptSovitsInproc]:
+    """副实例直取（观测面——raw_state/inferencing 等）。"""
+    return _engine_aux
 
 
 # ---------- 控制面窄端点（F-2 试听链/R-5 胶囊数据源） ----------

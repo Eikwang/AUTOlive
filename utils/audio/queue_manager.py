@@ -2,6 +2,7 @@
 队列管理模块 - 管理消息队列和音频路径队列
 """
 
+import asyncio
 import threading
 import time
 import traceback
@@ -974,6 +975,49 @@ class QueueMixin:
     # #4 双 worker 在途合成计数（2026-11-25 用户裁决；单事件循环内自增自减
     # 无竞态）——flush_starved_playback_queue「无在途合成」判定依据
     _synth_inflight = 0
+
+    # ---------- D′ 双 GSV 实例入队保序闸（2026-12-17） ----------
+    # 背景：GSV 单实例互斥锁把双 worker 合成串行化（锁序=pop 序=入队序，
+    # 保序隐式成立）；D′ 双实例解锁后两 worker 并行合成，**完成顺序≠pop
+    # 顺序**——播放入队乱序=播放内容错乱。本闸按 pop 序串行放行入队
+    # （合成仍并行——闸只串行化「入队」这一步）。
+    _synth_seq_next = 0      # 下一个待分配的合成序号（pop 时分配）
+    _synth_seq_done = -1     # 已完成入队的最大序号（严格递增）
+    _SYNTH_ORDER_TIMEOUT_S = 30.0  # 闸超时强制放行（某 worker 挂死不拖死全部）
+    _SYNTH_ORDER_POLL_S = 0.05
+
+    @staticmethod
+    def _synth_seq_alloc() -> int:
+        """pop 点分配合成序号（锁外调用——message_queue_lock 已持？否，
+        pop 后调用=无锁；单事件循环内自增无竞态）。"""
+        seq = QueueMixin._synth_seq_next
+        QueueMixin._synth_seq_next += 1
+        return seq
+
+    @staticmethod
+    def _synth_order_done(seq) -> None:
+        """完成入队标记（严格递增：乱序完成序号不推进 done——后续序号
+        在闸内等待，直到前序全部入队）。"""
+        if seq is None:
+            return
+        if seq == QueueMixin._synth_seq_done + 1:
+            QueueMixin._synth_seq_done = seq
+
+    async def _synth_order_wait(self, seq) -> None:
+        """入队保序等待（asyncio 轮询——worker 事件循环内不阻塞主循环）。
+
+        放行条件：_synth_seq_done >= seq-1（前序全部入队）。超时强制放行
+        （某 worker 异常挂死时不拖死整条合成链——fail-open）。"""
+        if seq is None:
+            return
+        deadline = time.monotonic() + QueueMixin._SYNTH_ORDER_TIMEOUT_S
+        while QueueMixin._synth_seq_done < seq - 1:
+            if time.monotonic() > deadline:
+                logger.warning(f"[合成保序] seq={seq} 等待前序超时"
+                               f" {QueueMixin._SYNTH_ORDER_TIMEOUT_S:.0f}s"
+                               "——强制放行（fail-open 防死锁）")
+                break
+            await asyncio.sleep(QueueMixin._SYNTH_ORDER_POLL_S)
 
     def _synth_gate_depth_limit(self):
         """门限读侧（play_audio.synth_gate_depth，缺省 2；≤0=门禁用）。与首播

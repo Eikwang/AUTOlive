@@ -194,8 +194,13 @@ class SynthesisMixin:
 
                 # 合成音频并插入待播放队列（#4 双 worker：在途计数供 E2
                 # flush「无在途合成」判定；单事件循环内自增自减无竞态）
+                # 2026-12-17 D′ 双 GSV 实例：worker_id/合成序号透传（实例
+                # 选择与入队保序闸的数据面——message dict 透传零签名改动）
                 QueueMixin._synth_inflight += 1
                 try:
+                    if isinstance(message, dict):
+                        message["_synth_worker_id"] = _worker_id
+                        message["_synth_seq"] = QueueMixin._synth_seq_alloc()
                     # 编组占位内联切分（2026-11-28 设计对齐批次）：带标记的全文
                     # 条目在编组内部逐段合成（每段 synth_gate 背压），音频段直接
                     # 进待播放队列——待处理队列不再被切分段回填占位
@@ -1390,6 +1395,11 @@ class SynthesisMixin:
         # rvc-vc 流程，主流程音频直通入队——reply/read_comment 不再经变声环节）
         async def put_to_queue(message, voice_tmp_path, synth_speed=None):
             # 拼接json数据，存入队列（键面构造提取 _build_play_entry，流式分段共用）
+            # 2026-12-17 D′ 入队保序闸：双 GSV 实例并行合成后完成顺序≠pop
+            # 顺序——按 pop 序串行放行入队（合成已并行完成，闸只串行化
+            # 「入队」一步——等待期是纯 asyncio 轮询不阻塞事件循环）。
+            _seq = message.get("_synth_seq") if isinstance(message, dict) else None
+            await self._synth_order_wait(_seq)
             data_json = self._build_play_entry(message, voice_tmp_path, synth_speed)
 
             # A11（2026-10-22 审查批次，义务 R2-A11/E4）：RealFace 推送链豁免 enable——
@@ -1401,6 +1411,9 @@ class SynthesisMixin:
             if _playback_gate:
                 self.data_priority_insert("待播放音频列表", data_json)
 
+            # 完成标记（无论是否实际入队——_playback_gate=False 的空放行同样
+            # 推进保序序号，防后续序号永久卡闸）
+            QueueMixin._synth_order_done(_seq)
             return True
 
 
