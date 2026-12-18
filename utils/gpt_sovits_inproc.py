@@ -509,7 +509,12 @@ def init_engine(config, paths: AutolivePaths) -> GptSovitsInproc:
     global _engine, _engine_aux
     if _engine is None:
         _engine = GptSovitsInproc(config, paths)
-    if _engine_aux is None and os.environ.get('GSV_DUAL_INSTANCE', '1') == '1':
+    # 2026-12-18 D′ 退役（默认 1→0）：显存预算冲突实锤——4080S 16G 装不下
+    # 「GSV 双实例（+2GB）+fastrag LLM（4.2GB）+RealFace+桌面」（实测快照
+    # 合计 14.7GB=92%，LLM 推理峰值显存不足→OOM→连续 500→弹幕无回复）。
+    # 与 fastrag LLM 互斥——LLM 回复是核心功能，段间停顿是体验优化，退役
+    # GSV 副实例保 LLM。若显存升级或 fastrag 迁 CPU，可 =1 重启双实例。
+    if _engine_aux is None and os.environ.get('GSV_DUAL_INSTANCE', '0') == '1':
         try:
             _engine_aux = GptSovitsInproc(config, paths)
             _engine_aux.on_state_change = _engine.on_state_change  # 状态镜像（胶囊观测）
