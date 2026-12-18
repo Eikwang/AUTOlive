@@ -69,7 +69,9 @@ class SynthesisMixin:
                                for i in range(2)])
 
     async def _synth_worker(self, _worker_id=0):
-        """合成 worker 循环（原 message_queue_thread 主体，双实例并行运行）"""
+        """合成 worker 循环（原 message_queue_thread 主体，双 worker 并行运行；
+        2026-12-18 D′ 双 GSV 实例退役——两 worker 共用单引擎，合成被互斥锁
+        串行化，并行语义仅对无锁引擎（edge-tts 等）保留）"""
         while True:  # 无限循环，直到队列为空时退出
             try:
                 # 获取线程锁，避免同时操作
@@ -194,12 +196,12 @@ class SynthesisMixin:
 
                 # 合成音频并插入待播放队列（#4 双 worker：在途计数供 E2
                 # flush「无在途合成」判定；单事件循环内自增自减无竞态）
-                # 2026-12-17 D′ 双 GSV 实例：worker_id/合成序号透传（实例
-                # 选择与入队保序闸的数据面——message dict 透传零签名改动）
+                # 2026-12-18 D′ 双 GSV 实例退役：worker_id 透传随实例选择逻辑
+                # 一并删除；合成序号 _synth_seq 保留（入队保序闸的数据面——
+                # 防双 worker 并行完成乱序入队）
                 QueueMixin._synth_inflight += 1
                 try:
                     if isinstance(message, dict):
-                        message["_synth_worker_id"] = _worker_id
                         # 2026-12-17 分段等待根修：_inline_split 占位消息不分配
                         # seq——占位的段落走 _inline_split_synth 直接入组队列
                         # （不经 put_to_queue），seq 的 done 永不推进=每条动态

@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
-"""D′ 双 GSV 实例守卫（2026-12-17，合成/播放比 p90=1.61 失配窗口根修）。
+"""合成入队保序闸守卫（2026-12-18 自 test_gsv_dual_instance.py 迁移重命名）。
 
-背景：GSV 单实例互斥锁把双 worker 合成串行化（合成/播放比 p50=0.83 但
-34% 句子>1——队列余量耗尽=句间 gap 16%，句距中位 3.0 句=用户体感）。
-D′=GSV 引擎池（主+副）+worker 绑定+入队保序闸（pop 序串行放行入队）。
+背景：双 worker 并行合成下完成顺序≠pop 顺序（GSV 单实例互斥锁串行化时
+锁序=pop 序保序隐式成立——2026-12-18 D′ 双实例退役后 GSV 恒此形态；
+edge-tts 等无锁引擎仍真并行）。闸按 pop 序串行放行入队。
 
 本文件锁定：
-- 实例选择：worker0→主、worker1→副（就绪时）；副 loading/error/未启用
-  →回退主（降级安全）；get_engine() 主实例面不变（换模/试听/胶囊）
 - 入队保序闸：seq 顺序放行（乱序完成不乱序入队）；超时 fail-open；
   done(None) 跳过；空放行也推进序号（_playback_gate=False 不卡闸）
+- 分段等待根修（2026-12-17）：done 全路径推进 + 超时放行同步推进 done
 """
 import asyncio
 import os
@@ -19,67 +18,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from utils.gpt_sovits_inproc import GptSovitsInproc, get_engine_for_worker  # noqa: E402
 from utils.audio.queue_manager import QueueMixin  # noqa: E402
-
-
-class _FakePaths:
-    gpt_sovits_root = "fake_root"
-
-
-def _mk_engine(state: str):
-    """轻量引擎替身（跳过重量级 __init__/_load——state/ready 直控）。"""
-    eng = GptSovitsInproc.__new__(GptSovitsInproc)
-    import threading
-    eng._state_lock = threading.Lock()
-    eng._state = state
-    eng._tts = object() if state == "ready" else None
-    eng._error = ""
-    return eng
-
-
-@pytest.fixture
-def _pool(monkeypatch):
-    """实例池替身：主 ready + 副可控。"""
-    import utils.gpt_sovits_inproc as gi
-    main = _mk_engine("ready")
-    saved = (gi._engine, gi._engine_aux)
-    monkeypatch.setattr(gi, "_engine", main, raising=False)
-    yield gi, main
-    gi._engine, gi._engine_aux = saved
-
-
-def test_worker0_selects_main(_pool, monkeypatch):
-    """worker0 恒选主实例（控制面/兼容面不变）。"""
-    gi, main = _pool
-    monkeypatch.setattr(gi, "_engine_aux", None, raising=False)
-    assert get_engine_for_worker(0) is main
-    assert get_engine_for_worker(1) is main  # 副缺省→回退主（降级）
-
-
-def test_worker1_selects_aux_when_ready(_pool, monkeypatch):
-    """worker1 选副实例（就绪时——双实例并行合成的主形态）。"""
-    gi, main = _pool
-    aux = _mk_engine("ready")
-    monkeypatch.setattr(gi, "_engine_aux", aux, raising=False)
-    assert get_engine_for_worker(1) is aux
-    assert get_engine_for_worker(0) is main
-
-
-def test_worker1_falls_back_on_aux_loading(_pool, monkeypatch):
-    """副实例 loading（未就绪）→回退主（降级串行=历史形态，安全）。"""
-    gi, main = _pool
-    aux = _mk_engine("loading")
-    monkeypatch.setattr(gi, "_engine_aux", aux, raising=False)
-    assert get_engine_for_worker(1) is main
-
-
-def test_worker1_falls_back_on_aux_error(_pool, monkeypatch):
-    """副实例 error 态→回退主（不把坏实例带入合成链）。"""
-    gi, main = _pool
-    aux = _mk_engine("error")
-    monkeypatch.setattr(gi, "_engine_aux", aux, raising=False)
-    assert get_engine_for_worker(1) is main
 
 
 # ---------------- 入队保序闸 ----------------
@@ -133,23 +72,29 @@ def test_order_gate_timeout_fail_open(monkeypatch):
 
 
 def test_order_gate_passes_when_predecessor_done():
-    """前序 done→闸立即通过（asyncio 轮询首查即出）。"""
+    """前序 done→闸立即通过（asyncio 轮询首查即出）。
+
+    2026-12-18 修复既有缺陷：原实现缺 _fresh 前置且 done(3) 在 done=-1 时
+    无操作（3≠0）——wait(4) 等满 30s 超时周期才放行（无断言故长期未暴露）。"""
     _fresh_order_state()
-    QueueMixin._synth_order_done(3)  # seq0-3 全入队
+    for _s in (0, 1, 2, 3):  # 顺序完成 seq0-3 → done=3
+        QueueMixin._synth_order_done(_s)
+    assert QueueMixin._synth_seq_done == 3
 
     async def _run():
         h = QueueMixin.__new__(QueueMixin)
-        await h._synth_order_wait(4)  # 前序 3 已 done——立即返回
+        t0 = asyncio.get_event_loop().time()
+        await h._synth_order_wait(4)  # done=3 >= seq-1=3——立即放行
+        return asyncio.get_event_loop().time() - t0
 
-    asyncio.new_event_loop().run_until_complete(_run())
+    elapsed = asyncio.new_event_loop().run_until_complete(_run())
+    assert elapsed < 1.0, f"前序已 done 应立即放行，实测 {elapsed:.2f}s（等满超时=闸语义回归）"
 
 
-def test_worker_id_transported_via_message_keys():
-    """worker_id/seq 经 message dict 透传的键面契约（_synth_worker pop 点写入）。"""
-    src_key = "_synth_worker_id"
+def test_synth_seq_transported_via_message_keys():
+    """seq 经 message dict 透传的键面契约（pop 点写入，消费链 data.get 直取）。"""
     seq_key = "_synth_seq"
-    # 键面契约：键名固定（消费链 data.get 直取）
-    assert src_key == "_synth_worker_id" and seq_key == "_synth_seq"
+    assert seq_key == "_synth_seq"
 
 
 # ---------------- 分段等待根修（2026-12-17 实拍 seq=16 反复超时×3+连锁） ----------------

@@ -399,9 +399,15 @@ class GptSovitsInproc:
 
         params 键对齐 TTS.run 清单（text_lang/ref_audio_path/prompt_text/prompt_lang/
         top_k/top_p/temperature/text_split_method/batch_size/speed_factor/fragment_interval/
-        repetition_penalty/seed 等，来自 gpt_sovits.params 节或调用方覆盖）。
+        repetition_penalty/seed/return_fragment 等，来自 gpt_sovits.params 节或调用方覆盖）。
         消费循环逐块回调 on_chunk（R-3 观测接口；文件级推送由 playback_manager 既有通道负责）。
         返回 wav 路径；异常向上抛（调用方=my_tts 层转四要素文案 DX-12）。
+
+        流式分段（2026-12-18 真流式落地）：params 带上游 return_fragment=True 时
+        TTS.run 每个切分片段独立 yield（首段推理完即产出，不等全文）——on_chunk
+        逐段触发（每块=一个切分片段完整音频），调用方（my_tts._seg_writer）逐段
+        落盘入队。流式模式**不落整段主文件**（分段文件由 on_chunk 负责，主文件
+        无消费方——省一次全文拼接+整段写盘），返回值 out_path 为占位路径。
         """
         # 启动竞态守卫（2026-10-28 修复）：loading 态等待就绪再合成——原实现
         # 直接抛 EngineNotReadyError，启动初期（模型加载分钟级）到来的直播消息
@@ -427,15 +433,20 @@ class GptSovitsInproc:
                         first_ms = int((time.time() - t0) * 1000)
                     if sr0 is None:
                         sr0 = sr
-                    chunks.append(np.asarray(chunk, dtype=np.int16))
-                    if on_chunk:
+                    if on_chunk is None:
+                        # 非流式：整段拼接落盘（单文件路径）
+                        chunks.append(np.asarray(chunk, dtype=np.int16))
+                    else:
+                        # 流式：逐段回调（return_fragment=True 时每块=一个切分片段；
+                        # 分段落盘+入队由回调方负责，本层不再累积/落主文件）
                         try:
                             on_chunk(sr, chunk)
                         except Exception:
                             logger.warning("[gsv-inproc] on_chunk 回调异常（忽略，不影响合成）", exc_info=True)
-                pcm = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
-                os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-                sf.write(out_path, pcm, sr0 or 32000, subtype="PCM_16")
+                if on_chunk is None:
+                    pcm = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.int16)
+                    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+                    sf.write(out_path, pcm, sr0 or 32000, subtype="PCM_16")
                 self.last_synth_ms = int((time.time() - t0) * 1000)
                 self.last_first_chunk_ms = first_ms
                 logger.info(f"[gsv-inproc] 合成完成 {len(text)} 字 "
@@ -492,62 +503,28 @@ def _primary_ref_prompt(params: dict) -> tuple:
 # ---------- 模块级单例 ----------
 
 _engine: Optional[GptSovitsInproc] = None
-_engine_aux: Optional[GptSovitsInproc] = None
 
 
 def init_engine(config, paths: AutolivePaths) -> GptSovitsInproc:
-    """main.py 核心进程启动时调用（仅一次）。前端进程禁止调用（模块头约束 #1）。
+    """main.py 核心进程启动时调用（仅一次；启动由调用方 main.py 负责调 start()）。
+    前端进程禁止调用（模块头约束 #1）。
 
-    2026-12-17 D′ 双实例（合成/播放比 p90=1.61、34% 句子合成慢于播放的
-    失配窗口根修）：主实例（现有，承载全部控制面——换模/试听/胶囊）+
-    副实例（仅合成，双 worker 的 worker1 专用——GSV 单实例互斥锁把双
-    worker 的合成串行化=合成速率瓶颈）。副实例：
-    - **异步加载**（不拖慢主实例首播；就绪前 worker1 回退主实例=降级安全）
-    - env GSV_DUAL_INSTANCE=0 退役（默认 1）
-    - 显存代价 +GSV 模型一份（4080S 16G 实测余量 ~5.7GB 可承载）
+    2026-12-18 D′ 双实例全面退役（本批清除全部残留）：显存预算冲突实锤
+    （4080S 16G 装不下「GSV 双实例+fastrag LLM+RealFace+桌面」→ LLM 推理
+    OOM→连续 500→弹幕无回复），LLM 回复是核心功能——退役 GSV 副实例保
+    LLM（e8d49784 先降 env 默认值，本批删逻辑）。合成并行度回归单实例
+    互斥串行=速率上限，首响体验由流式分段（gpt_sovits.stream_reply →
+    上游 return_fragment=True 逐段产出）承担。
     """
-    global _engine, _engine_aux
+    global _engine
     if _engine is None:
         _engine = GptSovitsInproc(config, paths)
-    # 2026-12-18 D′ 退役（默认 1→0）：显存预算冲突实锤——4080S 16G 装不下
-    # 「GSV 双实例（+2GB）+fastrag LLM（4.2GB）+RealFace+桌面」（实测快照
-    # 合计 14.7GB=92%，LLM 推理峰值显存不足→OOM→连续 500→弹幕无回复）。
-    # 与 fastrag LLM 互斥——LLM 回复是核心功能，段间停顿是体验优化，退役
-    # GSV 副实例保 LLM。若显存升级或 fastrag 迁 CPU，可 =1 重启双实例。
-    if _engine_aux is None and os.environ.get('GSV_DUAL_INSTANCE', '0') == '1':
-        try:
-            _engine_aux = GptSovitsInproc(config, paths)
-            _engine_aux.on_state_change = _engine.on_state_change  # 状态镜像（胶囊观测）
-            _engine_aux.start(blocking=False)  # 异步加载（与主实例并行）
-            print("[gsv-inproc] 副实例已创建并开始异步加载（合成并行度 2）")
-        except Exception as e:
-            _engine_aux = None
-            print(f"[gsv-inproc] 副实例创建失败（回退单实例）: {e}")
     return _engine
 
 
 def get_engine() -> Optional[GptSovitsInproc]:
-    """主实例（控制面/兼容面不变——换模/试听/胶囊/非双 worker 调用方）。"""
+    """主实例（唯一实例——控制面/合成面共用：换模/试听/胶囊/合成）。"""
     return _engine
-
-
-def get_engine_for_worker(worker_id: int) -> Optional[GptSovitsInproc]:
-    """双 worker 合成的实例选择（2026-12-17 D′）：worker0→主、worker1→副
-    （副未就绪/未启用回退主=降级单实例，串行形态与历史一致）。"""
-    if worker_id == 1 and _engine_aux is not None:
-        aux = _engine_aux
-        # 副实例就绪判定（error 态回退主——加载中同样回退=降级串行）
-        if aux.ready:
-            return aux
-        if aux.raw_state() == ST_ERROR:
-            return _engine
-        return _engine  # loading/未就绪：本次回退主（下次再试副）
-    return _engine
-
-
-def aux_engine() -> Optional[GptSovitsInproc]:
-    """副实例直取（观测面——raw_state/inferencing 等）。"""
-    return _engine_aux
 
 
 # ---------- 控制面窄端点（F-2 试听链/R-5 胶囊数据源） ----------

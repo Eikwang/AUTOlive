@@ -726,7 +726,7 @@ class TaskScheduler:
         # 改造：文案选取+T3 拆分+LLM 改写整体迁至预改写线程（与播放/
         # 等待并行），消费循环到点从缓冲零等待取用。缓冲深度 2（改写线程
         # 满 2 停，背压控制 LLM 调用频率）；改写失败降级缓冲原文案（语义
-        # 不变）。GSV_DUAL_INSTANCE 与本改造正交（合成并行度不变）。
+        # 不变）。GSV 双实例已全面退役（2026-12-18，单实例+流式分段）。
         prefetch_buffer = collections.deque()
         prefetch_lock = threading.Lock()
 

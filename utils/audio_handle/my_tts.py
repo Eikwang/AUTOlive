@@ -128,14 +128,13 @@ class MY_TTS:
         P26 spike（需 GPU 环境实测）：inproc speed_factor 生效性。
         """
         import asyncio
-        from utils.gpt_sovits_inproc import get_engine, get_engine_for_worker
+        from utils.gpt_sovits_inproc import get_engine
         from utils.audio_handle.tts_params import (
             normalize_ref_paths, normalize_prompt_texts, build_inproc_refs,
             apply_text_fixes)
-        # 2026-12-17 D′ 双实例：按合成 worker 选实例（worker0→主、worker1→副
-        # ——GSV 单实例互斥锁曾把双 worker 合成串行化=合成速率瓶颈；副实例
-        # 未就绪回退主=降级安全。seq 随 data 透传不在此消费）。
-        engine = get_engine_for_worker(int(data.get("_synth_worker_id", 0) or 0))
+        # 2026-12-18 D′ 双实例退役：单实例（互斥锁串行化双 worker 合成，
+        # 首响体验由流式分段承担）。
+        engine = get_engine()
         if engine is None:
             logger.error("[TTS-inproc] 引擎未初始化（仅 main.py 核心进程可用）。"
                          "若在错误进程调用属缺陷——请检查启动流程")
@@ -210,9 +209,16 @@ class MY_TTS:
 
         # 流式分段（2026-10-30 审查批次，任务书"流式输出"）：sink=逐段落盘回调
         # （tts_handle 注入，合成线程内同步调用）。每个回调块=TTS.run 一个切分
-        # 片段的完整音频（streaming_mode=False 语义），独立落盘即推下游——
-        # 首段落盘即入播放队列（不等全文合成完），响应速度显著提升；数字人
-        # 对接=每段独立 push_full（Audio2Lip 异步推理，单飞行句背压保序）。
+        # 片段的完整音频，独立落盘即推下游——首段落盘即入播放队列（不等全文
+        # 合成完），响应速度显著提升；数字人对
+        # 接=每段独立 push_full（Audio2Lip 异步推理，单飞行句背压保序）。
+        # 2026-12-18 真流式落地（调查报告 docs/GSV流式输出参数调查报告-2026-12-18.md
+        # 方案一）：原实现白名单未透传 return_fragment，上游 TTS.run 恒走
+        # return_fragment=False（全文合成完才单次 yield 整段）——流式回调
+        # 每次合成只触发一次=_seg0.wav 全文副本，首响收益为 0。本批流式分支
+        # 注入 return_fragment=True：上游按切分片段逐段独立 yield（首段推理
+        # 完即产出，TTS.py:1369-1379），现有 _seg_writer/sink/segment_paths
+        # 防双播/单飞行句背压全套机制零改动承接真分段。
         sink = data.get("_on_segment")
         if callable(sink):
             import numpy as _np
@@ -220,6 +226,7 @@ class MY_TTS:
             out_dir = os.path.dirname(voice_tmp_path) or "."
             stem = os.path.splitext(os.path.basename(voice_tmp_path))[0] + "_seg"
             _seg_state = {"i": 0, "first": None}
+            merged["return_fragment"] = True
 
             def _seg_writer(sr, chunk):
                 idx = _seg_state["i"]
