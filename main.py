@@ -10,6 +10,13 @@ import threading
 import traceback
 from typing import Optional
 
+# cuDNN v8 计划缓存上限（2026-12-19 主进程内存增长根修）：GSV 声码器卷积的输入
+# 形状随每句音频长度变化，PyTorch 默认为 10000 个不同形状各缓存一份执行计划
+# （每个约 31KB 宿主内存，Python 层不可见）——每句新增 1~4MB、填满前持续增长
+# （7.5 小时遥测主进程 +7GB 的来源）。上限调小后离线复测增长归零、合成耗时不变。
+# 必须在首次 cuDNN 卷积之前设置；用户已显式设置时尊重用户值。
+os.environ.setdefault("TORCH_CUDNN_V8_API_LRU_CACHE_LIMIT", "128")
+
 # 添加项目根目录到Python路径
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -480,7 +487,11 @@ def main():
     if not os.path.exists(config_path):
         logger.error(f"配置文件不存在: {config_path}")
         return
-    
+
+    # 内存诊断（AUTOLIVE_MEM_DIAG=1 / system.mem_diag）：须在引擎等重模块加载前启动追踪
+    from utils.mem_diag import maybe_start
+    maybe_start(config_path)
+
     # 创建主应用程序
     app = MainApplication(config_path)
     
