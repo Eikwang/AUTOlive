@@ -157,6 +157,7 @@ class BatchPreloader:
         self._preload_lock = threading.Lock()
         self._preload_done = threading.Event()
         self._preload_target_start: int = -1
+        self._preload_target_slot: Optional[int] = None
 
         # State lock: serializes ensure_loaded decisions from the render
         # thread and API threads (segment switch / prefetch).
@@ -197,7 +198,8 @@ class BatchPreloader:
         with self._state_lock:
             self._reset_locked(segment)
 
-    def ensure_loaded(self, frame_idx: int, segment: str):
+    def ensure_loaded(self, frame_idx: int, segment: str,
+                     direction: int = 1):
         """Ensure frame_idx is available in the preloaded window.
 
         Call this BEFORE get_frame() for each render iteration. This method
@@ -209,7 +211,15 @@ class BatchPreloader:
         2. frame_idx in next batch -> swap to it (if loaded), keep chain going
         3. frame_idx outside window (jump / cold start) -> start a background
            load of the batch containing it; get_frame falls back meanwhile
+
+        direction（2026-12-19 倒放预取根修）：播放方向，+1 正放 / -1 倒放。
+        「下一批」按该方向取（正放 start+100，倒放 start-100）——素材
+        pingpong 往返播放的倒放段，此前恒按正方向预取刚播过的批次，每越过
+        一个批次边界请求批都未加载（渲染线程逐帧等待=周期性卡顿）。
+        REALFACE_PREFETCH_DIRECTION=0 时忽略方向（旧行为）。
         """
+        if direction < 0 and not self._direction_prefetch_enabled():
+            direction = 1
         with self._state_lock:
             if segment != self._segment:
                 self._reset_locked(segment)
@@ -223,24 +233,28 @@ class BatchPreloader:
 
             # Fast path: frame_idx is in current batch
             if self._is_in_batch(frame_idx, cur):
-                self._maybe_preload_next(segment, total)
+                self._maybe_preload_next(segment, total, direction)
                 return
 
             # frame_idx is in the other batch
             if self._is_in_batch(frame_idx, other):
-                if self._is_preloading():
-                    # Still loading — get_frame uses disk fallback
-                    if self._BATCH_TIMING:
-                        self._boundary_not_ready += 1
-                        bt = self._last_batch_timing
-                        print(f"[BatchTiming] 边界未就绪 frame={frame_idx} "
-                              f"下批start={self._batch_starts[other]} 仍在加载"
-                              f"（本次=第{self._boundary_not_ready}次边界miss）"
-                              f"{(' 上批total='+str(bt['total_ms'])+'ms') if bt else ''}")
+                if self._is_preloading() and (
+                        getattr(self, '_preload_target_slot', None) != other):
+                    # 在途预取的目标不是 other 槽：other 批已发布且不会被覆盖，
+                    # 直接换槽即可（2026-12-19）。
+                    self._current_slot = other
+                    self._maybe_preload_next(segment, total, direction)
                     return
-                # Preload done — swap to it
+                if self._is_preloading():
+                    # 2026-12-19 回跳换槽根修：取帧位置向后跳（句首 flush 丢弃
+                    # 未显示帧后重渲染）落回**已发布**的 other 批，而在途预取的
+                    # 目标槽正是该槽（发布时会覆盖它）。原实现在此拒绝换槽并
+                    # 等待——本帧素材其实已就绪，白等一个加载周期；等待结束后
+                    # 该批已被覆盖，又要重新冷加载。改为：作废在途预取（其发布
+                    # 前的 gen 复查会丢弃结果）并立即换槽。
+                    self._gen += 1
                 self._current_slot = other
-                self._maybe_preload_next(segment, total)
+                self._maybe_preload_next(segment, total, direction)
                 return
 
             # frame_idx not in any batch (jump / cold start / 短段循环 wrap 落空)
@@ -428,20 +442,43 @@ class BatchPreloader:
         self._batch_starts = [-1, -1]
         self._current_slot = 0
         self._preload_target_start = -1
+        self._preload_target_slot = None
         self._preload_done.set()
 
-    def _maybe_preload_next(self, segment: str, total: int):
+    # 方向感知预取开关（2026-12-19 倒放预取根修）：REALFACE_PREFETCH_DIRECTION
+    # 默认 1=启用；=0 回退旧行为（恒按正方向预取——排障逃生口）。
+    _DIRECTION_PREFETCH_ENV = 'REALFACE_PREFETCH_DIRECTION'
+
+    @classmethod
+    def _direction_prefetch_enabled(cls) -> bool:
+        try:
+            return str(os.environ.get(cls._DIRECTION_PREFETCH_ENV, '1')).strip() not in (
+                '0', 'false', 'False')
+        except Exception:
+            return True
+
+    def _maybe_preload_next(self, segment: str, total: int,
+                            direction: int = 1):
         """Ensure the batch after the current one is (being) preloaded.
 
         Wrap-aware: after the last batch, the next batch is batch 0, so the
         segment loops seamlessly. Caller holds _state_lock.
+
+        direction（2026-12-19）：+1 取 start+BATCH_SIZE（越尾折回批 0）；
+        -1 取 start-BATCH_SIZE（越首折回最后一个批次——该批可能不足
+        BATCH_SIZE，起点按 BATCH_SIZE 对齐）。
         """
         start = self._batch_starts[self._current_slot]
         if start < 0:
             return
-        next_start = start + self.BATCH_SIZE
-        if next_start >= total:
-            next_start = 0
+        if direction < 0 and self._direction_prefetch_enabled():
+            next_start = start - self.BATCH_SIZE
+            if next_start < 0:
+                next_start = ((total - 1) // self.BATCH_SIZE) * self.BATCH_SIZE
+        else:
+            next_start = start + self.BATCH_SIZE
+            if next_start >= total:
+                next_start = 0
         other = 1 - self._current_slot
         if self._batch_starts[other] == next_start:
             return  # already loaded (or being loaded) into the other slot
@@ -453,6 +490,7 @@ class BatchPreloader:
         """Start async preloading of a batch. Caller holds _state_lock."""
         self._preload_done.clear()
         self._preload_target_start = start_idx
+        self._preload_target_slot = slot   # 在途预取将覆盖的槽（回跳换槽判定用）
         gen = self._gen
         self._preload_thread = threading.Thread(
             target=self._preload_worker,
@@ -734,8 +772,10 @@ class PrefetchLoader:
     def start(self, segment: str) -> None:
         """Start (or supersede) a prefetch for segment. Never blocks long."""
         with self._lock:
-            if self._state == 'loading' and self._segment == segment:
-                return  # already in flight for this segment
+            if self._state in ('loading', 'ready') and self._segment == segment:
+                # 同段在途或已就绪：保持现状（2026-12-19 S2 边界提前预热）——
+                # 重新 start 会作废已就绪的批次，使提前预热在边界处失效。
+                return
             self._token += 1
             token = self._token
             self._state = 'loading'
@@ -898,6 +938,16 @@ class CharacterDataPack:
         # 产"静音块+重发"（每帧 miss 曾向帧锁音频 FIFO 插 40ms 静音=撕裂）。
         self._bridge_lock = threading.Lock()
         self._bridge_cache = None  # (seg, actual, orifra, cropped, mask)
+        # 播放方向（2026-12-19 倒放预取根修）：+1 正放 / -1 倒放，由渲染循环经
+        # ensure_loaded 传入；wait_for_frame 内部的 ensure 复调沿用该方向。
+        self._play_direction = 1
+        # 自适应等待（2026-12-19 冷加载根修）：同一在途批次内连续未就绪时，
+        # 自第 2 帧起不再逐帧空等 60ms，直接走单帧读盘补位（见 wait_for_frame）。
+        self._stall_key = None
+        # 素材等待观测：累计等待毫秒 / 发生等待的帧数 / 停顿簇数
+        self._wait_ms_total = 0.0
+        self._wait_frames = 0
+        self._wait_clusters = 0
 
         # Seamless-switch prefetcher (M15): independent single-flight loader
         # whose results are published into the preloader's slot 0 on switch.
@@ -1113,15 +1163,22 @@ class CharacterDataPack:
             raise ValueError(f"Failed to read image: {path}")
         return img
 
-    def ensure_loaded(self, idx: int):
+    def ensure_loaded(self, idx: int, direction: Optional[int] = None):
         """Ensure frame idx is available in the preloaded window.
 
         Call this BEFORE get_frame() for each render iteration.
         Never blocks on I/O; worst case get_frame() reads the single
         requested frame from disk.
+
+        direction（2026-12-19 倒放预取根修）：播放方向（+1/-1），由渲染循环
+        按段循环模式计算；None=沿用上一次传入的方向（wait_for_frame 内部
+        的 ensure 复调即走此路径，保持与外层同一方向）。
         """
         actual = idx % self._segment_cache[self.current_segment]['total_frames']
-        self._preloader.ensure_loaded(actual, self.current_segment)
+        if direction is not None:
+            self._play_direction = 1 if direction >= 0 else -1
+        self._preloader.ensure_loaded(actual, self.current_segment,
+                                      getattr(self, '_play_direction', 1))
 
     def switch_segment(self, segment: str,
                        prefetched: Optional[_PrefetchData] = None) -> bool:
@@ -1278,6 +1335,32 @@ class CharacterDataPack:
         except Exception:
             return True
 
+    # 自适应等待开关与上限（2026-12-19 冷加载根修）：REALFACE_ADAPTIVE_WAIT=0
+    # 回退固定等待；REALFACE_ADAPTIVE_WAIT_S 覆盖连续未就绪帧的等待上限（秒）。
+    ADAPTIVE_WAIT_ENV = 'REALFACE_ADAPTIVE_WAIT'
+    ADAPTIVE_WAIT_S_ENV = 'REALFACE_ADAPTIVE_WAIT_S'
+
+    @classmethod
+    def _adaptive_wait_enabled(cls) -> bool:
+        try:
+            return str(os.environ.get(cls.ADAPTIVE_WAIT_ENV, '1')).strip() not in (
+                '0', 'false', 'False')
+        except Exception:
+            return True
+
+    @classmethod
+    def _adaptive_wait_s(cls) -> float:
+        try:
+            return max(0.0, float(os.environ.get(cls.ADAPTIVE_WAIT_S_ENV, '0')))
+        except Exception:
+            return 0.0
+
+    def wait_stats(self) -> dict:
+        """素材等待累计（观测面）：毫秒 / 帧数 / 停顿簇数。"""
+        return {'wait_ms': round(self._wait_ms_total, 1),
+                'wait_frames': int(self._wait_frames),
+                'wait_clusters': int(self._wait_clusters)}
+
     def wait_for_frame(self, idx: int, timeout_s: float = 0.06) -> bool:
         """R7' 未就绪有限等待（2026-12-12 run2 批次，native F3 定案 ≤60ms
         可中断——绝对上界非批次解码时长）。
@@ -1294,7 +1377,30 @@ class CharacterDataPack:
                     and preloader.get_crop(actual) is not None):
                 return True  # 已就绪（零等待）
             if preloader._is_preloading():
-                preloader._preload_done.wait(timeout_s)  # 可提前唤醒
+                # 自适应等待（2026-12-19 冷加载根修）：上一帧等满上限后本批次
+                # 仍未就绪（冷启动/段切换典型 0.3–1.2s），自本帧起不再空等——
+                # 批次明显不会在本帧内落地，逐帧空等 60ms 只会让产帧落后于
+                # 播放（实测产帧速度仅为正常的约四成）。随后走单帧读盘补位
+                # （~11ms），产帧回到一倍速以上，输出缓冲不再被抽空。
+                wait_s = float(timeout_s)
+                key = (self.current_segment,
+                       getattr(preloader, '_preload_target_start', None))
+                if (CharacterDataPack._adaptive_wait_enabled()
+                        and getattr(self, '_stall_key', None) == key):
+                    wait_s = min(wait_s, CharacterDataPack._adaptive_wait_s())
+                t_wait = time.perf_counter()
+                preloader._preload_done.wait(wait_s)  # 可提前唤醒
+                done = preloader._preload_done.is_set()
+                # 等待观测（渲染线程独占写）
+                try:
+                    self._wait_ms_total += (time.perf_counter() - t_wait) * 1000.0
+                    self._wait_frames += 1
+                    if (not done and wait_s >= float(timeout_s)
+                            and getattr(self, '_stall_key', None) != key):
+                        self._wait_clusters += 1  # 首帧等满上限=新的停顿簇
+                except Exception:
+                    pass
+                self._stall_key = None if done else key
             # 2026-12-14 周期性卡碟根修：等待期间批可能已发布到 **other 槽**，
             # 但 get_orifra/get_crop 只读 current_slot——若不在此补一次
             # ensure_loaded 触发换槽，本帧即使批已就绪仍被判 miss（白等

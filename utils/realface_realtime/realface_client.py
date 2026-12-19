@@ -861,6 +861,24 @@ class RealFaceClient:
             logger.error(f"RealFace 切段失败（降级跳过）：{e}")
             return {"ok": False, "error": str(e)}
 
+    def prefetch_segment(self, segment: str) -> dict:
+        """预热素材段第 0 批（2026-12-19 卡顿根修 S2）。
+
+        在 at="immediate" 切换之前调用，切换时素材已就绪、无冷启动停顿；
+        幂等（服务端单飞）。失败降级 {"ok": False}——仅性能优化，不阻塞切换。"""
+        try:
+            import requests
+            resp = requests.post(
+                f"{self._api_base()}/segment/prefetch",
+                json={"segment": segment},
+                headers=self._auth_headers(),
+                timeout=5,
+            )
+            return resp.json() if resp.status_code == 200 else {"ok": False, "status": resp.status_code}
+        except Exception as e:
+            logger.debug(f"RealFace 预热素材段失败（降级跳过）：{e}")
+            return {"ok": False, "error": str(e)}
+
     def set_lip_params(self, mode: str) -> dict:
         """口型推理门控（R-ceo2/R-eng5：off=画外音直通，下一帧生效）。
 

@@ -15,6 +15,7 @@ Key design: producer-consumer decoupling via FrameBuffer/OutputStreamer.
 import contextlib
 import os
 import subprocess
+import sys
 import time
 import threading
 from bisect import insort
@@ -1008,6 +1009,25 @@ class SegmentScheduler:
             else:
                 self.paused = True
 
+    def peek_next(self) -> str:
+        """下一段名（不推进游标）——边界提前预热用（2026-12-19 S2）。
+
+        与 advance() 同一套游走规则：pingpong 多段序列按方向折返，其余
+        顺序循环。单元素序列返回自身（调用方据此跳过预热）。
+        """
+        with self._lock:
+            n = len(self._sequence)
+            if self.loop == 'pingpong' and n > 1:
+                nxt = self._index + self._dir
+                if nxt >= n:
+                    nxt = n - 2
+                elif nxt < 0:
+                    nxt = 1
+            else:
+                nxt = (self._index + 1) % n
+            nxt = max(0, min(nxt, n - 1))
+            return self._sequence[nxt]
+
 
 class RenderLoop:
     """Main rendering loop that produces frames as fast as GPU allows.
@@ -1044,6 +1064,14 @@ class RenderLoop:
     # repair costs ~9ms/frame of synchronous GPU wait, so it is only
     # affordable when production is comfortably ahead of consumption.
     REPAIR_MIN_BUFFER = 6
+
+    # 门控防抖参数（2026-12-19 卡顿根修 S5）：深度落在 [门限-容差, 门限) 的
+    # 浅跌带内时，最多维持 GATE_DIP_MAX_FRAMES 帧继续放行视线/修复。
+    GATE_DIP_TOLERANCE = 2
+    GATE_DIP_MAX_FRAMES = 12
+    # 边界提前预热（2026-12-19 卡顿根修 S2）：当前段剩余帧数不超过该值时，
+    # 即对排队切换/调度的下一段发起第 0 批预取——到边界时素材已就绪。
+    EARLY_PREFETCH_FRAMES = 150
 
     def __init__(self, target_fps: int = 25):
         """Initialize RenderLoop.
@@ -1129,6 +1157,20 @@ class RenderLoop:
         # （pos % total，尾帧跳回首帧=用户实测「A-B 循环」硬切）；'pingpong'=
         # 三角波正放↔倒放往返（首尾边界零跳变）。随每次切换事务重置。
         self._seg_loop_mode: str = 'loop'
+        # 门控防抖（2026-12-19 卡顿根修 S5）：修复门(6)/视线门(4)原先按瞬时
+        # 深度判定——一次浅跌（素材加载、句首 flush 后重建）就让视线修正/
+        # 面部修复整段消失。改为：深度落在 [门限-容差, 门限) 的浅跌带内时
+        # 最多维持 GATE_DIP_MAX_FRAMES 帧放行；深度跌出浅跌带（如 flush 后
+        # 从 0 重建）仍按原语义关门。REALFACE_GATE_HYSTERESIS=0 回退瞬时判定。
+        self._gate_hysteresis = (str(os.environ.get(
+            'REALFACE_GATE_HYSTERESIS', '1')).strip() not in ('0', 'false', 'False'))
+        self._dip_repair_frames = 0   # 连续处于修复门浅跌带的帧数
+        self._dip_gaze_frames = 0    # 连续处于视线门浅跌带的帧数
+        # 切换/等待观测（S6）：冷切换累计、最近一个状态窗的素材等待毫秒
+        self._cold_switches = 0
+        self._last_wait_ms = 0.0
+        # 边界提前预热的节流时间戳（S2，每秒最多判定一次）
+        self._early_prefetch_at = 0.0
         # Frame-boundary gaze param application slot (M2): API threads write,
         # the render thread applies at frame head — no cross-stream races
         # with CUDA graph replay.
@@ -1392,6 +1434,8 @@ class RenderLoop:
                 ok = self._character_data.switch_segment(segment,
                                                          prefetched=prefetched)
             else:
+                # 冷切换观测（S6）：无预热批，第 0 批需现场加载
+                self._cold_switches = getattr(self, '_cold_switches', 0) + 1
                 ok = self._character_data.switch_segment(segment)
             if ok:
                 # E3/E4: response snapshot built INSIDE the switch transaction
@@ -1902,6 +1946,18 @@ class RenderLoop:
                 # 直出计数——持续增长=推线持锁密集，评估粒度再调）
                 try:
                     extra += f" ors:{self._repair_lock_skips}"
+                except Exception:
+                    pass
+                # 素材供给观测（2026-12-19 卡顿根修 S6）：wms=本状态窗内渲染
+                # 线程等待素材的实际毫秒数；wcl=累计停顿簇数；csw=累计冷切换
+                # （切换时无预热批）。停顿根修达标形态：wms≈0，wcl/csw 不再增长。
+                try:
+                    _ws = self._character_data.wait_stats()
+                    _win = _ws['wait_ms'] - getattr(self, '_last_wait_ms', 0.0)
+                    self._last_wait_ms = _ws['wait_ms']
+                    extra += (f" wms:{max(0.0, _win):.0f}"
+                             f" wcl:{_ws['wait_clusters']}"
+                             f" csw:{getattr(self, '_cold_switches', 0)}")
                 except Exception:
                     pass
                 # 声卡供给健康（2026-12-14 随机声音撕裂）：aund=声卡回调补零
@@ -2625,6 +2681,8 @@ class RenderLoop:
         re-anchoring the base by a manual switch inside the lock resets the
         position to 0 and naturally cancels this advance (ENG S3).
         """
+        # 边界提前预热（2026-12-19 S2）：段尾前对下一段发起第 0 批预取
+        self._early_prefetch_tick()
         if self._pending_switch is not None:
             with self._segment_lock:
                 nxt = self._pending_switch
@@ -2694,6 +2752,48 @@ class RenderLoop:
                 print(f"[Scheduler] switch to '{nxt}' failed ({e}); "
                       f"restarting current segment")
 
+    def _early_prefetch_tick(self) -> None:
+        """边界提前预热（2026-12-19 卡顿根修 S2）。
+
+        排队切换（segment_end）与调度推进原先都只在到达边界的瞬间才发起
+        预取并立即取用——预取必然来不及，切换即冷启动（渲染线程逐帧读盘
+        补位）。这里在当前段剩余帧数不超过 EARLY_PREFETCH_FRAMES 时提前
+        对目标段发起预取；到边界时 pop_prefetch 即命中，走无冷启动路径。
+        预取由独立线程用共享解码池分片执行（让行窗口加载），不触碰渲染
+        线程。REALFACE_EARLY_PREFETCH=0 关闭。全捕获。
+        """
+        try:
+            now = self._clock()
+            if now - getattr(self, '_early_prefetch_at', 0.0) < 1.0:
+                return
+            self._early_prefetch_at = now
+            if str(os.environ.get('REALFACE_EARLY_PREFETCH', '1')).strip() in (
+                    '0', 'false', 'False'):
+                return
+            with self._segment_lock:
+                cd = self._character_data
+                if cd is None:
+                    return
+                total = cd.total_frames
+                if total <= 0 or self._video_pos() < total - self.EARLY_PREFETCH_FRAMES:
+                    return
+                if self._pending_switch is not None:
+                    nxt = self._pending_switch
+                    target = nxt[0] if isinstance(nxt, tuple) else nxt
+                elif self._scheduler is not None and not self._scheduler.paused:
+                    target = self._scheduler.peek_next()
+                else:
+                    return
+                if not target or target == cd.current_segment:
+                    return
+                st = cd.prefetch_status
+                # 已就绪的同段结果不再重发（重发会作废已就绪的批次）
+                if st.get('state') in ('ready', 'loading') and st.get('segment') == target:
+                    return
+                cd.prefetch_segment(target)
+        except Exception:
+            pass
+
     def _video_pos(self) -> int:
         """Display-order position in the current segment (unwrapped).
 
@@ -2723,6 +2823,37 @@ class RenderLoop:
         if getattr(self, '_seg_loop_mode', 'loop') == 'pingpong' and total > 2:
             return _pingpong_frame_idx(pos, total)
         return pos % total
+
+    def _video_direction(self, total_frames) -> int:
+        """当前播放方向（+1 正放 / -1 倒放），供素材预取按方向取下一批。
+
+        与 _video_idx / pingpong_frame_idx 同源：pingpong 的显示序位置
+        p = pos % (2*total-2)，p < total-1 时下一步仍在正放段，否则进入
+        倒放段；'loop' 模式恒为正放。
+        """
+        try:
+            total = int(total_frames)
+        except (TypeError, ValueError):
+            return 1
+        if (getattr(self, '_seg_loop_mode', 'loop') == 'pingpong'
+                and total > 2):
+            p = self._video_pos() % (2 * total - 2)
+            return 1 if p < total - 1 else -1
+        return 1
+
+    def _track_depth_dips(self) -> None:
+        """每帧刷新一次门控浅跌带计数（渲染线程，帧头调用）。"""
+        try:
+            depth = (self.frame_buffer.depth
+                     if self.frame_buffer is not None else self.REPAIR_MIN_BUFFER)
+        except Exception:
+            depth = self.REPAIR_MIN_BUFFER
+        tol = self.GATE_DIP_TOLERANCE
+        r, g = self.REPAIR_MIN_BUFFER, self._gaze_min_buffer
+        self._dip_repair_frames = (
+            self._dip_repair_frames + 1 if r - tol <= depth < r else 0)
+        self._dip_gaze_frames = (
+            self._dip_gaze_frames + 1 if g - tol <= depth < g else 0)
 
     def _process_frame(self) -> None:
         """Render one frame and push it into the output buffer."""
@@ -2822,7 +2953,11 @@ class RenderLoop:
                 self._audio_prebuf_drops += 1  # 满载放弃（显示侧泄压兜底）
 
         # Load frame data (never blocks on batch I/O)
-        character_data.ensure_loaded(video_idx)
+        # 2026-12-19 倒放预取根修（S1）：把播放方向传给预加载器——pingpong
+        # 往返播放的倒放段此前恒按正方向预取刚播过的批次，每越过一个批次
+        # 边界请求批都未加载（生产日志：93% 的 underrun 落在素材等待窗口）。
+        character_data.ensure_loaded(video_idx, self._video_direction(total))
+        self._track_depth_dips()
         # R7' 未就绪有限等待（2026-12-12 run2 批次，native F3：≤60ms 可中断——
         # 帧不在窗口且后台加载在途时等待加载完成；期间显示侧欠载重发兜底）
         _t_wait_0 = time.perf_counter()
@@ -3165,7 +3300,12 @@ class RenderLoop:
             return True
         if self.frame_buffer is None:
             return True
-        return self.frame_buffer.depth >= self.REPAIR_MIN_BUFFER
+        if self.frame_buffer.depth >= self.REPAIR_MIN_BUFFER:
+            return True
+        # 门控防抖（S5）：浅跌带内的瞬时下探不关门（连续帧数有上限）
+        return (getattr(self, '_gate_hysteresis', False)
+                and 0 < getattr(self, '_dip_repair_frames', 0)
+                <= self.GATE_DIP_MAX_FRAMES)
 
     def _gaze_allowed(self) -> bool:
         """Whether gaze correction may run on this frame (adaptive mode).
@@ -3198,7 +3338,13 @@ class RenderLoop:
         # T3a：仅此处（grace 清除后的放行线）改用 _gaze_min_buffer；
         # 上方清除条件维持 REPAIR_MIN_BUFFER 不动（M2 叙事前提）。
         # T3c gzoff：adaptive 门拒绝帧计数（off 帧在上方已 return，不计）。
-        allowed = self.frame_buffer.depth >= self._gaze_min_buffer
+        if self.frame_buffer.depth >= self._gaze_min_buffer:
+            allowed = True
+        else:
+            # 门控防抖（S5）：浅跌带内的瞬时下探不关门（连续帧数有上限）
+            allowed = (getattr(self, '_gate_hysteresis', False)
+                       and 0 < getattr(self, '_dip_gaze_frames', 0)
+                       <= self.GATE_DIP_MAX_FRAMES)
         if not allowed:
             self._gaze_gate_offs += 1
         return allowed

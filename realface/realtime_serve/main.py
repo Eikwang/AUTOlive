@@ -372,11 +372,20 @@ def setup_service(config: Config, no_unitycapture: bool = False,
         capacity=config.buffer_frames,
         reserve=min(5, config.buffer_frames)
     )
-    # 2026-11-23 音节内拖音修复：音频预缓冲 FIFO。容量 = frame_buffer 容量 +
-    # 垫底帧数 + 余量，确保渲染产帧不会因 prebuffer 满而提前阻塞（与 frame_buffer
-    # 同步背压）。
-    audio_prebuffer = AudioPreBuffer(
-        capacity=config.buffer_frames + config.audio_prebuf_frames + 4)
+    # 2026-11-23 音节内拖音修复：音频预缓冲 FIFO。容量须明显大于产线最大
+    # 超前量（≈buffer_frames 帧，另加句尾静音/保活约 10 块），否则渲染产帧会因
+    # prebuffer 满而提前阻塞。
+    # 2026-12-19 卡顿根修 S4：原容量 = buffer_frames + 7，与加深后的输出缓冲
+    # （24 帧）只剩个位数余量——FIFO 长期满载，显示侧「满载泄压」把成批音频
+    # 块强行灌入播放器，播放器积压数秒音频、声音滞后画面（实拍 apb 3.9s）。
+    # 容量改为留足余量（块仅 2.5KB，无内存代价）；env 可覆盖供 A/B。
+    try:
+        _fifo_cap = int(os.environ.get('REALFACE_AUDIO_FIFO_CAP', '0')) or 0
+    except ValueError:
+        _fifo_cap = 0
+    if _fifo_cap <= 0:
+        _fifo_cap = config.buffer_frames + 64 + config.audio_prebuf_frames
+    audio_prebuffer = AudioPreBuffer(capacity=_fifo_cap)
 
     # 7. Initialize UnityCapture sender (optional)
     print("\n[7/7] Initializing UnityCapture sender...")
@@ -598,6 +607,7 @@ def main():
     print(f"  POST /audio/push        - Push audio chunk (streaming TTS)")
     print(f"  POST /audio/push_full   - Push full audio segment (file-based)")
     print(f"  POST /segment/switch    - Switch segment (at=immediate|segment_end)")
+    print(f"  POST /segment/prefetch  - Preload a segment's batch 0 (warm switch)")
     print(f"  POST /segment/schedule  - Replace playback schedule (align=false default)")
     print(f"  POST /gaze/params       - Hot-update gaze convergence/mode/smooth_alpha/eye_source")
     print(f"  POST /repair/params     - Hot-switch face repair mode")

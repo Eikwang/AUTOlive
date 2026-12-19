@@ -61,6 +61,11 @@ class SegmentScheduleRequest(BaseModel):
                                   "（编排默认画面单段模式）")
 
 
+class SegmentPrefetchRequest(BaseModel):
+    segment: str = Field(min_length=1, max_length=64,
+                         description="预热段名（加载其第 0 批，供随后的立即切换零冷启动）")
+
+
 class GazeParamsRequest(BaseModel):
     convergence: Optional[float] = Field(
         default=None, ge=-1.0, le=1.0, allow_inf_nan=False,
@@ -207,6 +212,16 @@ def create_app(service: RealtimeService,
             _map_control_errors(
                 e, "用 GET /status 的 available_segments 查看段名；"
                    "at 取值 immediate|segment_end；loop_mode 取值 loop|pingpong")
+
+    @app.post("/segment/prefetch")
+    def prefetch_segment(request: SegmentPrefetchRequest):
+        """Preload a segment's batch 0 (2026-12-19 S2) so a following
+        at='immediate' switch starts with no cold-start window. Idempotent."""
+        try:
+            return service.prefetch_segment(request.segment)
+        except Exception as e:
+            _map_control_errors(
+                e, "用 GET /status 的 available_segments 查看段名")
 
     @app.post("/segment/schedule")
     def set_schedule(request: SegmentScheduleRequest):

@@ -20,7 +20,9 @@
   初始化在 TODOS。
 """
 import math
+import os
 import threading
+import time
 from typing import Optional
 
 import numpy as np
@@ -223,6 +225,12 @@ class RealtimeService:
                     'current_segment': cd.current_segment}
 
         prefetched = cd.pop_prefetch(segment)  # 就绪则零冷启动；永不等待（M15）
+        if prefetched is None:
+            # 2026-12-19 卡顿根修 S2（热切换，默认关闭）：立即切换拿不到预热批
+            # 时走冷路径。开启后改为发起预取并短暂等待就绪，期间渲染线程照常
+            # 满速产出当前段画面；因会阻塞调用方 0.5–1s，默认不启用——冷路径
+            # 配合自适应等待只慢一帧。
+            prefetched = self._warm_prefetch(segment)
         # E3/E4: 响应快照来自切换事务内部（render_loop 在 _segment_lock 内
         # 构建），并发切换不会串台。
         snapshot = self.render_loop.switch_segment(
@@ -231,6 +239,51 @@ class RealtimeService:
         if snapshot is None:
             raise RuntimeError(f"切换 '{segment}' 失败（详见服务日志）")
         return {'ok': True, 'queued': False, **snapshot}
+
+    # 热切换等待上限（秒，2026-12-19 S2）：默认关闭——开启后立即切换的
+    # HTTP 调用会阻塞到预热完成（实测 0.5–1s），期间编排器工作线程被占用，
+    # 排在其后的答谢/点歌指令会延后；而配合自适应等待，冷切换只慢一帧。
+    # REALFACE_WARM_SWITCH=1 时启用（等待上限即此值）。
+    WARM_SWITCH_WAIT_S = 2.0
+
+    def _warm_prefetch(self, segment: str):
+        """立即切换前的素材预热（2026-12-19 卡顿根修 S2，默认关闭）。
+
+        开启时：发起目标段第 0 批预取（独立线程 + 共享解码池，渲染线程不受
+        影响），等待其就绪后返回给切换事务走无冷启动路径；关闭/失败/超时
+        返回 None（调用方走原冷路径）。本方法只等待，不持有任何段锁。
+        """
+        if str(os.environ.get('REALFACE_WARM_SWITCH', '0')).strip() not in (
+                '1', 'true', 'True', 'on'):
+            return None
+        cd = self._require_character_data()
+        try:
+            cd.prefetch_segment(segment)
+        except Exception:
+            return None
+        deadline = time.perf_counter() + self.WARM_SWITCH_WAIT_S
+        while time.perf_counter() < deadline:
+            data = cd.pop_prefetch(segment)
+            if data is not None:
+                return data
+            if cd.prefetch_status.get('state') == 'discarded':
+                return None  # 预取失败（素材损坏等）——不再空等
+            time.sleep(0.01)
+        return None
+
+    def prefetch_segment(self, segment: str) -> dict:
+        """预热目标段第 0 批（2026-12-19 S2）：供调用方在切换前提早发起，
+        随后的 at='immediate' 切换即可零冷启动。幂等（单飞：同段在途/已就绪
+        不重复加载）。"""
+        cd = self._require_character_data()
+        if segment not in cd.segments:
+            raise NotFoundError(
+                f"Segment '{segment}' not found. Available: {cd.segments}")
+        st = cd.prefetch_status
+        if not (st.get('state') in ('ready', 'loading')
+                and st.get('segment') == segment):
+            cd.prefetch_segment(segment)
+        return {'ok': True, 'segment': segment, **cd.prefetch_status}
 
     def set_schedule(self, sequence, align: bool = False, loop: str = 'forward') -> dict:
         """Replace the playback schedule at runtime (M10).
@@ -450,6 +503,16 @@ class RealtimeService:
             status['production_fps'] = round(rl.actual_fps, 1)
             status['frame_index'] = rl.frame_index
             status['last_error'] = getattr(rl, 'last_error', '') or None
+            # 素材供给观测（2026-12-19 卡顿根修 S6）：冷切换累计 + 素材等待
+            # 累计（毫秒/帧数/停顿簇数）。停顿根修达标形态：material_wait 不再
+            # 增长、cold_switches 不再增长。
+            status['cold_switches'] = int(getattr(rl, '_cold_switches', 0))
+            try:
+                _cd = getattr(rl, '_character_data', None)
+                if _cd is not None and hasattr(_cd, 'wait_stats'):
+                    status['material_wait'] = _cd.wait_stats()
+            except Exception:
+                pass
             # 服务运行秒数（2026-12-09 批次 T1：长直播劣化探针观测面；
             # additive-only——旧客户端未知字段自动忽略）
             try:
