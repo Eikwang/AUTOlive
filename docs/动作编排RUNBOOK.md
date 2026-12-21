@@ -231,3 +231,29 @@ REALFACE_OCCL_MIN_SUSPECT_RUN（5）。
 
 守卫：tests/test_realface_auto5.py（遮挡掩码形态 8 项 + 接线源级 6 项 +
 发布链行为 4 项 + 资源守卫 4 项，先红后绿实测 21 failed → 22 passed）。
+
+### 8.1 Round-2（同日实播复测三残余症状根修）
+
+用户重传遮挡素材后实播：遮挡起点/终点各十余帧假嘴、部分遮挡变形。取证：发布链
+正常（mark_occlusion 已跑——facemark NaN 74 = 57 原生 + 17 整形改写，与 dry-run
+全量校准精确吻合；metadata 已含 face_conf）；残余根因=几何信号（位移/中位数
+偏离）对「dlib 平滑错锁/部分遮挡」双盲，S3FD conf 遮挡区仍 0.97-1.00（conf
+判据无效）。修复=遮挡整形新增**同帧皮肤一致性**外观信号（前额 vs 下颌/脸颊
+YCrCb 色度距离，逐帧对比抗光照；嘴部开合/口红不影响）+ **NaN 边沿警戒带**
+（NaN 游程 ±24 帧内 1.2× 段中位数严判、警戒带帧永不回捞）——实测评测 VID 素材
+遮挡起点 126-137、终点 189-198/355-378 全覆盖，7 个干净段（含俯仰姿态漂移段
+55）零误杀。已知局限：遮挡物色度接近皮肤（肤色衣物）时判据弱化；嘴部被遮而
+下颌/脸颊皮肤全可见且远离 NaN 区的场景本轮不设防（实测素材无此形态）。
+
+发布链可观测性根修：materials 日志原走 loguru 默认 stderr（无文件 sink，发布
+链排查零痕迹）——新增独立文件日志 `log/realface_materials_publish.log`
+（发布开始/整形与 gaze 成功含统计/降级 ERROR/完成，纯文件追加不依赖 logger
+配置）。阈值环境变量新增：REALFACE_OCCL_APPEAR_K（默认 0=全局外观规则关，
+仅警戒带）、REALFACE_OCCL_APPEAR_GUARD_K（1.2）、
+REALFACE_OCCL_APPEAR_GUARD_W（24）、REALFACE_OCCL_APPEAR_FLOOR（1.0）。
+
+**部署侧操作**：同步本批后对存量遮挡素材重跑一次整形（幂等）——
+`runtime312\python.exe realface\data_preprocess\data_preprocess_for_train\mark_occlusion.py --asset_dir models\tuber\wy`
+（或重传素材走发布链），重启服务后生效。守卫：tests/test_realface_auto5.py
+新增 round-2 六项（警戒带掩码/远端不拦/环境变量启用/警戒带不回捞/无 NaN 零
+触发/外观整形行为+发布日志），先红后绿实测 8 failed → 30 passed。

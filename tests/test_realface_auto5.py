@@ -226,8 +226,12 @@ def pub_env(tmp_path, monkeypatch):
     def fake_run(cmd, **kwargs):
         calls.append([str(c) for c in cmd])
         script = str(cmd[2]) if len(cmd) > 2 else ""
-        seg = "seg_a"
-        stage = Path(materials.staging_dir(seg))
+        cmd_s = [str(c) for c in cmd]
+        if "--asset_dir" in cmd_s:
+            stage = Path(cmd_s[cmd_s.index("--asset_dir") + 1])
+        else:
+            stage = Path(cmd_s[3])
+        seg = stage.name
         if "crop_head_video.py" in script or "stub_pieces.py" in script:
             (stage / "orifra" / seg).mkdir(parents=True, exist_ok=True)
             (stage / "count" / seg).mkdir(parents=True, exist_ok=True)
@@ -393,3 +397,160 @@ def _rss_mb():
                 ctypes.windll.kernel32.GetCurrentProcess(),
                 ctypes.byref(pmc), pmc.cb)
             return pmc.WorkingSetSize / 1024 / 1024
+
+
+# ======================================================================
+# 5. Round-2：嘴区皮肤一致性外观信号（实播三残余症状根修）
+# ======================================================================
+
+def _occluded_facemark(n=120, nan_start=60, nan_len=20, seed=5):
+    """干净序列 + 中段 NaN 游程（确凿检测失败区，警戒带锚点）。"""
+    fm = _clean_facemark(n, seed=seed)
+    fm[nan_start:nan_start + nan_len] = np.nan
+    return fm
+
+
+class TestAppearanceGuardBand:
+    def test_guard_band_masks_elevated_frames_near_nan(self):
+        """NaN 边沿警戒带：NaN 游程附近外观抬升帧 → 拦截（遮挡起点/终点根修）。"""
+        fm = _occluded_facemark()
+        sc = np.full(120, 10.0, np.float32)
+        sc[44:56] = 16.0  # NaN(60-80) 前沿：16 > 1.2×10=12 → 拦
+        mask, stats = _mask(fm, appearance_score=sc)
+        assert not mask[50:56].any()          # 警戒带内抬升帧
+        assert stats['guard_masked'] >= 4
+        assert not mask[60:80].any()          # NaN 本体
+
+    def test_same_elevation_far_from_nan_not_masked(self):
+        """全局外观规则默认关闭（姿态漂移误杀校准）——远离 NaN 的同幅抬升不拦。"""
+        fm = _occluded_facemark()
+        sc = np.full(120, 10.0, np.float32)
+        sc[20:32] = 16.0  # 距 NaN 游程 ≥28 帧
+        mask, _ = _mask(fm, appearance_score=sc)
+        assert mask[20:32].all()
+
+    def test_global_rule_via_env(self, monkeypatch):
+        """REALFACE_OCCL_APPEAR_K>0 时全局规则启用（段级 K×中位数）。"""
+        monkeypatch.setenv("REALFACE_OCCL_APPEAR_K", "2.0")
+        fm = _occluded_facemark()
+        sc = np.full(120, 10.0, np.float32)
+        sc[20:32] = 25.0
+        mask, stats = _mask(fm, appearance_score=sc)
+        assert not mask[20:32].any()
+        assert stats['appearance_masked'] >= 8
+
+    def test_guard_frames_never_rehabilitated(self):
+        """警戒带帧不参与短游程回捞——遮挡起点最严重的几帧不被重新放行
+        （round-2 实测 VID 327-330 帧嘴部正被遮挡物覆盖却被回捞的回归）。"""
+        fm = _occluded_facemark(n=120, nan_start=60, nan_len=20)
+        sc = np.full(120, 10.0, np.float32)
+        # 警戒带内孤立短可疑游程（56-58，3 帧 <min_run=5 且两侧曾可信）
+        sc[56:59] = 14.0
+        mask, stats = _mask(fm, appearance_score=sc)
+        assert not mask[56:59].any()
+        assert stats['rehabilitated'] == 0
+
+    def test_nan_free_material_never_guard_fires(self):
+        """清洁素材全段无 NaN → 警戒带零触发面（存量干净素材零误杀）。"""
+        fm = _clean_facemark(200)
+        rng = np.random.RandomState(2)
+        sc = rng.uniform(0, 60, size=200).astype(np.float32)  # 疯狂外观分数
+        mask, stats = _mask(fm, appearance_score=sc)
+        assert mask.all()
+        assert stats['guard_masked'] == 0
+
+
+class TestMarkOcclusionAppearance:
+    def test_sanitize_rewrites_skin_inconsistent_frames(self, monkeypatch, tmp_path):
+        """外观阶段行为级：count/ 像素驱动的皮肤不一致帧 → NaN 改写。"""
+        from tests.conftest import make_torch_stub  # noqa: F401  保持 stub 语义一致
+        import importlib
+        script_dir = os.path.join(REPO, "realface", "data_preprocess",
+                                  "data_preprocess_for_train")
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        mo = importlib.import_module("mark_occlusion")
+
+        n = 80
+        fm = _clean_facemark(n)
+        fm[60:70] = np.nan  # NaN 锚（触发警戒带）
+        # count/ 帧：正常帧肤色一致（jaw==forehead），45-50 帧下颌区色度异常
+        char = tmp_path / "asset"
+        (char / "facemark").mkdir(parents=True)
+        (char / "count" / "s1").mkdir(parents=True)
+        np.save(char / "facemark" / "s1.npy", fm)
+        occluded = {45, 46, 47, 48, 49, 50}
+        for i in range(n):  # count/ 逐帧 jpg（fake _imread 按文件名注入像素）
+            (char / "count" / "s1" / f"{i}.jpg").write_bytes(b"jpg")
+
+        def fake_imread(path):
+            # 空间结构化：上半=前额皮肤，下半=下颌（遮挡帧 Cr=90）。
+            # 频道布局伪装 YCrCb：(Y, Cr, Cb)；上下半独立微噪声使干净帧
+            # 分数非零（段级中位数>0 才有自适应阈值）。
+            i = int(os.path.splitext(os.path.basename(path))[0])
+            img = np.full((256, 256, 3), (128, 150 + (i % 3), 128), np.uint8)
+            img[128:, :, 1] = 90 if i in occluded else 150 + ((i + 1) % 3)
+            return img
+
+        monkeypatch.setattr(mo, "_imread", fake_imread)
+        monkeypatch.setattr(mo, "_imresize", lambda img, wh: img)
+        monkeypatch.setattr(mo, "_cvtcolor", lambda img, code: img)
+
+        masked, stats = mo.sanitize_segment(
+            fm, count_dir=str(char / "count" / "s1"))
+        assert stats["appearance_scored"] > 0
+        assert masked is not None
+        # NaN 本体 + 警戒带内皮肤不一致帧均改写
+        for i in list(range(60, 70)) + list(range(45, 50)):
+            assert np.isnan(masked[i]).all(), f"frame {i} 应被改写"
+        # 远离 NaN 的一致帧保留
+        assert np.isfinite(masked[10]).all()
+
+    def test_publish_chain_logs_to_file(self, pub_env):
+        """发布链可观测性：成功/降级均落 log/realface_materials_publish.log
+        （round-2 排查「整形跑没跑」时部署日志零痕迹的根修）。"""
+        log_path = pub_env["tmp"] / "publog" / "realface_materials_publish.log"
+        monkey_log = pub_env["tmp"] / "publog"
+
+        import utils.my_log  # noqa: F401  确保模块已加载
+        orig = materials._publish_log
+        captured = []
+
+        def fake_publish_log(msg, error=False):
+            captured.append((("[ERROR] " if error else "[INFO] ") + msg))
+
+        materials._publish_log = fake_publish_log
+        try:
+            materials._publish_sync({}, _video(pub_env["tmp"]), "seg_a", "cuda",
+                                    "main", lip_flag=True, background=None)
+        finally:
+            materials._publish_log = orig
+        assert any("遮挡整形完成" in c for c in captured)
+        assert any("gaze 数据生成完成" in c for c in captured)
+
+
+class TestPublishLogFileSink:
+    def test_degradation_and_success_land_in_file(self, pub_env, monkeypatch):
+        """真实文件 sink：成功 INFO / 失败 ERROR 落 log/realface_materials_publish.log
+        （根因：loguru 无文件 sink，round-2 排查发布链无据可查）。"""
+        import frontend.config.paths as fp
+        base = pub_env["tmp"] / "base"
+        monkeypatch.setattr(fp, "get_base_path", lambda: str(base))
+        materials._publish_worker({}, _video(pub_env["tmp"]), "seg_a", "cuda",
+                                  "main", lip_flag=True, background=None)
+        log_file = base / "log" / "realface_materials_publish.log"
+        assert log_file.is_file()
+        text = log_file.read_text(encoding="utf-8")
+        assert "[INFO]" in text and "遮挡整形完成" in text
+        assert "publish done" in text
+
+        # 降级：gaze 失败 → ERROR 行
+        def failing_run(cmd, **kwargs):
+            if "prepare_gaze_data.py" in " ".join(cmd):
+                return _fake_proc(1, stderr="boom")
+            return pub_env["fake_run"](cmd, **kwargs)
+        monkeypatch.setattr(real_subprocess, "run", failing_run)
+        materials._publish_worker({}, _video(pub_env["tmp"]), "seg_b", "cuda",
+                                  "main", lip_flag=True, background=None)
+        text2 = log_file.read_text(encoding="utf-8")
+        assert "[ERROR]" in text2 and "gaze 数据生成失败" in text2

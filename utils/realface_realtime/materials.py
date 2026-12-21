@@ -447,6 +447,8 @@ def _disk_stats(char_dir: str, seg: str) -> dict:
 # 添加素材：暂存 → 预处理 → 落盘 → 热上线（后台单飞行任务）
 # ----------------------------------------------------------------------
 
+_PUBLOG_LOCK = threading.Lock()
+
 _task: dict = {"state": "idle", "stage": "", "segment": "", "message": "",
                "ok": None, "started_at": None, "finished_at": None}
 _task_lock = threading.Lock()
@@ -455,6 +457,28 @@ _task_lock = threading.Lock()
 def get_task_status() -> dict:
     with _task_lock:
         return dict(_task)
+
+
+def _publish_log(msg: str, error: bool = False) -> None:
+    """发布链专用文件日志（AUTO-5 round-2）。
+
+    根因：materials 的 logger 走 loguru 默认 stderr，webui 无人接管文件 sink，
+    发布链（含遮挡整形/gaze 的降级分支）日志在 log/ 下零落盘——round-2 排查
+    「mark_occlusion 到底跑没跑」时无据可查。独立写 log/realface_materials_
+    publish.log（纯文件追加，不依赖 logger 配置），失败不阻断发布链。
+    """
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{'ERROR' if error else 'INFO'}] {msg}\n"
+    try:
+        from frontend.config.paths import get_base_path
+        path = os.path.join(str(get_base_path()), "log",
+                            "realface_materials_publish.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with _PUBLOG_LOCK:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass
+    (logger.error if error else logger.info)(msg)
 
 
 def _set_task(**kw) -> None:
@@ -539,17 +563,21 @@ def _publish_worker(config: dict, video_path: str, segment: str,
                     device: str, material_type: str = "main",
                     lip_flag: bool = True, background: str = None,
                     display: str = None) -> None:
+    _publish_log(f"publish start: seg={segment} lip={lip_flag} "
+                 f"type={material_type} video={video_path}")
     try:
         _publish_sync(config, video_path, segment, device,
                       material_type, lip_flag, background, display)
         _set_task(state="done", stage="完成", ok=True,
                   message=f"素材 '{segment}' 已上线",
                   finished_at=time.time())
+        _publish_log(f"publish done: seg={segment}")
         logger.info(f"[materials] 素材上线完成：{segment}")
     except Exception as e:
         msg = str(e)
         _set_task(state="error", stage="失败", ok=False, message=msg,
                   finished_at=time.time())
+        _publish_log(f"publish FAILED: seg={segment} — {msg}", error=True)
         logger.error(f"[materials] 素材上线失败：{segment} — {msg}")
 
 
@@ -656,13 +684,15 @@ def _publish_sync(config: dict, video_path: str, segment: str,
                 cwd=ed_root, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace")
             if proc.returncode != 0:
-                logger.warning(
-                    "[materials] 遮挡整形失败（降级：由服务端加载期掩码兜底）"
-                    f" seg={segment}:\n{(proc.stderr or '')[-400:]}")
+                _publish_log(f"seg={segment} 遮挡整形失败（降级：由服务端加载期"
+                             f"掩码兜底）stderr={(proc.stderr or '')[-400:]}",
+                             error=True)
+            else:
+                _publish_log(f"seg={segment} 遮挡整形完成 "
+                             f"{(proc.stdout or '').strip().splitlines()[-1] if (proc.stdout or '').strip() else ''}")
         else:
-            logger.warning(
-                "[materials] mark_occlusion.py 缺失（跳过遮挡整形，"
-                f"服务端加载期掩码兜底）seg={segment}")
+            _publish_log(f"seg={segment} mark_occlusion.py 缺失（跳过遮挡整形，"
+                         "服务端加载期掩码兜底）", error=True)
 
         gaze_script = os.path.join(ed_root, "data_preprocess",
                                    "data_preprocess_for_train", "prepare_gaze_data.py")
@@ -673,13 +703,14 @@ def _publish_sync(config: dict, video_path: str, segment: str,
                 cwd=ed_root, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace")
             if proc.returncode != 0:
-                logger.warning(
-                    "[materials] gaze 数据生成失败（降级：推理端回落实时 landmark "
-                    f"数学）seg={segment}:\n{(proc.stderr or '')[-400:]}")
+                _publish_log(f"seg={segment} gaze 数据生成失败（降级：推理端回落"
+                             f"实时 landmark 数学）stderr={(proc.stderr or '')[-400:]}",
+                             error=True)
+            else:
+                _publish_log(f"seg={segment} gaze 数据生成完成")
         else:
-            logger.warning(
-                "[materials] prepare_gaze_data.py 缺失（跳过 gaze 数据，"
-                f"推理端回落实时数学）seg={segment}")
+            _publish_log(f"seg={segment} prepare_gaze_data.py 缺失（跳过 gaze 数据，"
+                         "推理端回落实时数学）", error=True)
 
     # 4) X1 特写检测（R-eng8 覆盖判据；仅挂 on 路径——桩素材跳过，native F1 防误报）
     closeup = False
