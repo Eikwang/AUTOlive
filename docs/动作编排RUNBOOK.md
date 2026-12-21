@@ -200,3 +200,34 @@ curl -s http://127.0.0.1:8082/choreography/status
    修复前复现该报错——精确根因待用户控制台完整栈回传确认；本加固对「操作期间
    slot 被销毁」一类时序结构性免疫，守卫 test_delete_material_no_slot_error 作
    回归监测。
+
+## 8. AUTO-5 批次：遮挡假嘴根修 + 发布链接通 gaze 数据（2026-12-21 调查→实施）
+
+调查报告（AUTO-5 线程 reports/AUTO-5.md）结论：直播中主播举起产品/衣服挡脸时
+realface 输出「假嘴巴」，根因=预处理唯一的无脸信号是「S3FD 未出框 → 全 NaN 关键点」，
+遮挡下 dlib 仍回归出 68 点（伪合法帧）进生成器把嘴画在遮挡物上；实测素材
+VID20261221085639 遮挡区帧间关键点位移 max=132px（干净素材 p99=11px）。同报告证实
+素材发布链从未接预处理步骤 11（prepare_gaze_data）→ 新素材全部缺 gaze_data
+（历史缺口，非 PR #3 回归）。
+
+**发布链契约（本批起）**：lip 素材发布 = 步骤10（crop_head_video 拆帧+人脸+关键点，
+S3FD conf 落 metadata）+ 遮挡整形（mark_occlusion.py：几何伪合法帧改写全 NaN，
+算法单源 realface/realtime_serve/occlusion.py）+ 步骤11（prepare_gaze_data.py：
+眨眼/视线预计算 → gaze_data/）。整形与 gaze 失败均降级告警不阻断发布。
+
+**遮挡掩码（推理侧，方案 B）**：服务端段加载时离线计算逐帧可信掩码
+（NaN ∪ 几何伪合法：帧间位移阈值 + 段级自适应中位数基准 + 时间中位数偏离，
+游程滞回防低头/侧脸误杀），RenderLoop 直通判定查表（零新增每帧分配；
+np.bool 每帧 1 字节随段缓存）。直通语义不变：原帧直出 + 音频照常（画外音式），
+「短遮挡冻结上一帧」为未来可选项（本轮未做）。阈值环境变量：
+REALFACE_OCCL_SHIFT_FLOOR_PX（默认 20）/ REALFACE_OCCL_SHIFT_K_MED（8）/
+REALFACE_OCCL_MIN_SUSPECT_RUN（5）。
+
+**预处理正本收编**：realface/data_preprocess/ 恢复 git 受控（上游 RealFace 安装树
+逐字节核对；crop_video_HDTF.py 取部署副本较新修复版）——方案 A 后续改动的基线。
+
+**存量回填**：`python Scripts/backfill_gaze_data.py`（幂等；--dry_run 只列缺段）。
+部署侧重跑遮挡预处理回填本轮不做——存量由服务端加载期掩码保护。
+
+守卫：tests/test_realface_auto5.py（遮挡掩码形态 8 项 + 接线源级 6 项 +
+发布链行为 4 项 + 资源守卫 4 项，先红后绿实测 21 failed → 22 passed）。
