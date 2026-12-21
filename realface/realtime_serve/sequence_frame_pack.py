@@ -38,6 +38,8 @@ import numpy as np
 import cv2
 import torch
 
+from realtime_serve.occlusion import compute_face_validity_mask
+
 
 def _transfer_crops_to_device(crop_tensor: torch.Tensor, device: str,
                               chunk_size: int) -> torch.Tensor:
@@ -1006,6 +1008,19 @@ class CharacterDataPack:
         data = self._segment_cache.get(self.current_segment)
         return data is not None and data.get('gaze_data') is not None
 
+    def is_face_trusted(self, idx: int) -> bool:
+        """AUTO-5 occlusion-aware per-frame validity (True = run inference).
+
+        Consults the precomputed face_valid_mask (NaN ∪ geometrically
+        implausible frames). Missing mask (legacy cache entry) → trust the
+        frame (caller still applies the per-frame NaN gate).
+        """
+        data = self._segment_cache.get(self.current_segment)
+        m = (data or {}).get('face_valid_mask')
+        if m is None or data is None:
+            return True
+        return bool(m[idx % data['total_frames']])
+
     def get_gaze_frame(self, idx: int) -> Optional[dict]:
         """Per-frame precomputed gaze data (state/eye centers/eye_size).
 
@@ -1125,6 +1140,13 @@ class CharacterDataPack:
         else:
             face_valid = np.zeros(num_orifra, dtype=bool)
 
+        # AUTO-5 遮挡掩码（加载期一次，纯 numpy 离线计算，不进实时环）：
+        # 遮挡帧 dlib 会脑补出「伪合法」关键点（帧间位移异常），生成器把嘴
+        # 画在遮挡物上（假嘴巴）。掩码 = NaN 帧 ∪ 几何伪合法帧（段级自适应
+        # 阈值 + 滞回整形，算法单源 realtime_serve/occlusion.py），np.bool
+        # 每帧 1 字节随段缓存——零独立常驻增长面。RenderLoop 逐帧查表直通。
+        face_valid_mask, occl = compute_face_validity_mask(facemark)
+
         self._segment_cache[segment] = {
             'orifra_files': orifra_files,   # list of file paths (lazy)
             'crop_files': crop_files,       # list of file paths (lazy)
@@ -1134,10 +1156,13 @@ class CharacterDataPack:
             'total_frames': num_orifra,
             'face_frames': int(face_valid.sum()),
             'face_ratio': float(face_valid.mean()) if face_valid.size else 0.0,
+            'face_valid_mask': face_valid_mask,   # AUTO-5 occlusion-aware mask
+            'occl_stats': occl,                   # mask 统计（日志/校准）
         }
 
         print(f'  -> Segment "{segment}": {num_orifra} frames (lazy), '
               f'face_ratio={self._segment_cache[segment]["face_ratio"]:.2f}, '
+              f'occl_masked={occl["suspect_masked"]}, '
               f'resolution from metadata')
 
     def _build_file_list(self, directory: str) -> List[str]:

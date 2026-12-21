@@ -317,7 +317,10 @@ docs/开发记录/*
 realface/ckpts/
 # RealFace 整合副本（copy_realface.py 范式；代码+模型 20GB——入库决策留 RealFace 计划）
 realface/__pycache__/
-realface/data_preprocess/
+# AUTO-5：data_preprocess/（11 步预处理链，~1.4MB 纯脚本）收编入库——
+# 与上游 RealFace 安装树正本逐字节核对后 track（crop_video_HDTF.py 取部署副本
+# 较新修复版）；遮挡整形/gaze 数据接线（发布链 = 步骤10+遮挡整形+步骤11）
+# 以受控正本为改动基线。
 realface/datasets/
 realface/face_detection/
 realface/face_sr/

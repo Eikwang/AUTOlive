@@ -3,7 +3,9 @@
 
 职责：把"添加/删除动作素材"变成系统内一键流程——
   添加：原始视频 → 暂存目录（original_videos/）→ runtime312 跑 crop_head_video.py
-        （预处理步骤10，产四件套 orifra/count/metadata/facemark）→ 落盘 character_dir
+        （预处理步骤10，产四件套 orifra/count/metadata/facemark）→ 遮挡整形
+        mark_occlusion.py（AUTO-5：伪合法帧改写全 NaN）+ prepare_gaze_data.py
+        （步骤11，产可选第五件 gaze_data）→ 落盘 character_dir
         → 服务运行中则 POST /segment/add 热上线（未运行则下次启动自动扫描发现）。
   删除：引用保护（编排规则步骤段/情绪段覆盖/默认池/显式段表）+ 服务侧保护
         （当前渲染段/播放调度）→ /segment/remove 热卸载 → 删盘上四件套。
@@ -638,6 +640,47 @@ def _publish_sync(config: dict, video_path: str, segment: str,
                 f"problem=预处理产出缺 {f}/{segment}.npy；cause=预处理输出不完整；"
                 "fix=查看 log/ 中预处理日志定位")
 
+    # 3.5) AUTO-5 发布链契约：lip 链 = 步骤10（crop_head_video）+ 遮挡整形
+    #      （mark_occlusion：伪合法帧改写全 NaN，运行期契约不变）+ 步骤11
+    #      （prepare_gaze_data：视线/眨眼数据，此前仅训练链产出、发布链从未
+    #      接线 → 新素材全部缺 gaze_data 的根因）。两者均降级不阻断：整形失败
+    #      由服务端加载期掩码兜底（AUTO-5 方案 B）；gaze 失败推理端回落实时
+    #      landmark 数学（沿训练链 _SERVE_DATA_OPTIONAL 语义）。
+    if lip_flag:
+        occl_script = os.path.join(ed_root, "data_preprocess",
+                                   "data_preprocess_for_train", "mark_occlusion.py")
+        if os.path.isfile(occl_script):
+            _set_task(stage="预处理（遮挡整形）")
+            proc = subprocess.run(
+                [interpreter, "-u", occl_script, stage],
+                cwd=ed_root, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace")
+            if proc.returncode != 0:
+                logger.warning(
+                    "[materials] 遮挡整形失败（降级：由服务端加载期掩码兜底）"
+                    f" seg={segment}:\n{(proc.stderr or '')[-400:]}")
+        else:
+            logger.warning(
+                "[materials] mark_occlusion.py 缺失（跳过遮挡整形，"
+                f"服务端加载期掩码兜底）seg={segment}")
+
+        gaze_script = os.path.join(ed_root, "data_preprocess",
+                                   "data_preprocess_for_train", "prepare_gaze_data.py")
+        if os.path.isfile(gaze_script):
+            _set_task(stage="预处理（视线/眨眼数据）")
+            proc = subprocess.run(
+                [interpreter, "-u", gaze_script, "--asset_dir", stage],
+                cwd=ed_root, env=env, capture_output=True, text=True,
+                encoding="utf-8", errors="replace")
+            if proc.returncode != 0:
+                logger.warning(
+                    "[materials] gaze 数据生成失败（降级：推理端回落实时 landmark "
+                    f"数学）seg={segment}:\n{(proc.stderr or '')[-400:]}")
+        else:
+            logger.warning(
+                "[materials] prepare_gaze_data.py 缺失（跳过 gaze 数据，"
+                f"推理端回落实时数学）seg={segment}")
+
     # 4) X1 特写检测（R-eng8 覆盖判据；仅挂 on 路径——桩素材跳过，native F1 防误报）
     closeup = False
     closeup_warn = ""
@@ -663,33 +706,16 @@ def _publish_sync(config: dict, video_path: str, segment: str,
     if os.path.isfile(gaze_src):
         os.makedirs(os.path.join(char_dir, "gaze_data"), exist_ok=True)
         shutil.move(gaze_src, os.path.join(char_dir, "gaze_data", f"{segment}.npy"))
-    bg_src = None
-    for fn in os.listdir(stage):
-        if fn.startswith("background"):
-            bg_src = os.path.join(stage, fn)
-    bg_char_path = None
-    if bg_src:
-        os.makedirs(staging_dir(segment), exist_ok=True)
-        kept = os.path.join(staging_dir(segment), os.path.basename(bg_src))
-        shutil.move(bg_src, kept)
-        bg_saved = kept
-        # A 方案服务端契约（R-eng2 F-H3）：character_dir/backgrounds/<seg>.jpg
-        # = 合成 opt-in 信号；<seg>.json = 几何覆盖（head_position/head_scale）
-        bg_char_path = _write_segment_background(char_dir, segment, bg_saved,
-                                                 meta_fields)
 
-    # 6) 元数据 sidecar 写入（T1/R-eng2：type/lip_flag/duration/几何/标记）
+    # 6) 元数据 sidecar 字段（AUTO-5 修复：先于背景落盘构建——
+    #    _write_segment_background 消费几何/画布字段；旧代码在背景块之后才
+    #    定义 meta_fields，带背景发布必 NameError，32ac789f 引入）
     stats = _disk_stats(char_dir, segment)
     fps = 25.0
     try:
         fps = float((config or {}).get("realface_realtime", {}).get("target_fps", 25))
     except (TypeError, ValueError):
         pass
-    bg_saved = None
-    if background:
-        kept = os.path.join(staging_dir(segment),
-                            "background" + os.path.splitext(background)[1].lower())
-        bg_saved = kept if os.path.isfile(kept) else None
     meta_fields = dict(_META_DEFAULTS)
     try:
         meta_fields["canvas_w"] = int((config or {}).get("realface_realtime", {}).get("canvas_w", 1280))
@@ -699,21 +725,44 @@ def _publish_sync(config: dict, video_path: str, segment: str,
     meta_fields.update({
         "type": material_type, "lip_flag": bool(lip_flag),
         "fps": fps, "duration_s": _meta_duration_s(stats.get("total_frames"), fps),
-        "background": bg_saved, "closeup": bool(closeup),
+        "closeup": bool(closeup),
         "composite": True,
-        "server_background": bg_char_path,  # A 方案契约：character_dir/backgrounds/ 路径
     })
+
+    # 7) 段背景落盘（A 方案服务端契约，R-eng2 F-H3；AUTO-5 清理重复的
+    #    bg_saved 逻辑——旧代码步骤5/步骤6 各写一份且步骤5 引用未定义变量）
+    bg_saved = None
+    bg_char_path = None
+    if background:
+        kept = os.path.join(staging_dir(segment),
+                            "background" + os.path.splitext(background)[1].lower())
+        if not os.path.isfile(kept):
+            # 暂存区背景图移入保留目录（删除素材时随暂存清理；预览合成复用）
+            for fn in os.listdir(stage):
+                if fn.startswith("background"):
+                    os.makedirs(staging_dir(segment), exist_ok=True)
+                    kept = os.path.join(staging_dir(segment), fn)
+                    shutil.move(os.path.join(stage, fn), kept)
+                    break
+        if os.path.isfile(kept):
+            bg_saved = kept
+            # A 方案服务端契约（R-eng2 F-H3）：character_dir/backgrounds/<seg>.jpg
+            # = 合成 opt-in 信号；<seg>.json = 几何覆盖（head_position/head_scale）
+            bg_char_path = _write_segment_background(char_dir, segment, bg_saved,
+                                                     meta_fields)
+    meta_fields["background"] = bg_saved
+    meta_fields["server_background"] = bg_char_path
     if display:
         meta_fields["display"] = str(display)  # 显示名（中文；None=回退目录名）
     set_material_meta(segment, **meta_fields)
 
-    # 7) 预览缩略（R-dsg11 D2-6：首帧+背景合成，S 级；PIL 在主环境可用）
+    # 8) 预览缩略（R-dsg11 D2-6：首帧+背景合成，S 级；PIL 在主环境可用）
     try:
         _render_preview(segment, char_dir, meta_fields)
     except Exception as e:
         logger.warning(f"[materials] 预览生成失败 seg={segment}: {e}")
 
-    # 8) 热上线：服务运行中→/segment/add；未运行→下次启动自动扫描发现
+    # 9) 热上线：服务运行中→/segment/add；未运行→下次启动自动扫描发现
     _set_task(stage="热上线")
     st = service_status(config)
     if st:

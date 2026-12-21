@@ -3068,8 +3068,13 @@ class RenderLoop:
         # ——切到无人脸素材时不再报错，也不再空烧 GPU（口型系数无处可贴）。
         # 判定口径：预处理对未检出人脸的帧写全 NaN 关键点，任一 NaN 即视为
         # 本帧无脸（与 compositor 的 NaN 拒绝口径一致）。
-        if (self.lip_mode == 'off' or facemark is None
-                or bool(np.isnan(facemark).any())):
+        # AUTO-5 遮挡掩码：NaN 之外再叠加加载期算好的「几何伪合法」帧（dlib
+        # 对遮挡脸脑补关键点 → 生成器画假嘴）——查表 bool，零新增每帧分配。
+        facemark_nan = (facemark is None or bool(np.isnan(facemark).any()))
+        face_trusted = (not facemark_nan) and (
+            character_data.is_face_trusted(video_idx)
+            if hasattr(character_data, 'is_face_trusted') else True)
+        if self.lip_mode == 'off' or not face_trusted:
             t_put_0 = time.perf_counter()
             t_ccomp_0 = time.perf_counter()
             out_frame = self._composite_out(orifra)
