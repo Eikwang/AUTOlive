@@ -11,7 +11,8 @@ import os
 from typing import Optional
 from ..my_log import logger
 from ..realface_realtime import is_realface_active
-from .queue_manager import QueueMixin, _split_group_note, normal_queue_len
+from .queue_manager import (QueueMixin, _split_group_note, normal_queue_len,
+                            dispose_tts_artifact)
 from utils.web_captions import get_captions_manager
 
 # 伴奏起播门等待上限（2026-11-04 人声对齐修复）：覆盖编排静默窗口上限
@@ -1507,13 +1508,17 @@ class PlaybackMixin:
         try:
             await self._consume_realface_entry(entry, entry.get("voice_path", ""))
         except asyncio.CancelledError:
-            raise
+            raise  # due 硬切取消=受理前未出声；产物残留交启动清扫兜底
         except Exception:
             logger.error("[song] 前奏借位消费异常（忽略）", exc_info=True)
             self._backing_duck_release_now()
+            dispose_tts_artifact(entry.get("voice_path"), context="借位消费异常")
             return
         self._backing_duck_hold()
         self._backing_duck_release_later(entry)
+        # 一次性产物删除（2026-12-20 加固批次）：须晚于 release_later 的
+        # _entry_duration_s 文件读取（时长读取失败 fail-soft=0 会放弃定时恢复）。
+        dispose_tts_artifact(entry.get("voice_path"), context="借位消费")
 
     def _start_backing_player(self, backing_path: str, volume: float):
         """伴奏播放启动编排（2026-11-10 R2，须在主进程调用）。
@@ -2310,6 +2315,13 @@ class PlaybackMixin:
                                     self._backing_duck_release_later(data_json)
                                 else:
                                     self._backing_duck_release_now()
+                            # 一次性 TTS 产物消费后删除（2026-12-20 加固批次）：
+                            # push_full 交付的是 base64 PCM 载荷（服务端不持文件
+                            # 引用），字幕时长/闪避时长已在 _consume_realface_entry
+                            # 与上方 release_later 读取完毕——此后文件无读取方。
+                            # 删除点须晚于 release_later 的文件读取（同 finally
+                            # 内顺序保证）；song 切片等资产路径被白名单豁免。
+                            dispose_tts_artifact(voice_tmp_path, context="RealFace消费")
                     else:
                         # 本地播放统一 builtin 进程内播放器（2026-10-30 审查批次）：
                         # 「音频播放器」选择配置退役移除——外部 AUDIO_PLAYER HTTP 客户端

@@ -32,7 +32,7 @@ import wave
 from pydub import AudioSegment
 
 from utils.my_log import logger
-from utils.audio.queue_manager import _is_bg_slice_entry
+from utils.audio.queue_manager import _is_bg_slice_entry, dispose_tts_artifact
 
 
 # ---------- MCI 原生播放后端（2026-11-13 助播撕裂卡顿根修） ----------
@@ -283,12 +283,16 @@ class AUDIO_PLAY_CENTER:
         return value if value is not None else default
 
     def _startup_tmp_cleanup(self):
-        """启动时清理上次运行遗留的 tmp wav（缺陷2 修复的启动侧）"""
+        """启动时清理上次运行遗留的 tmp wav 与一次性 TTS 产物（缺陷2 修复的启动侧；
+        2026-12-20 加固批次：产物改唯一毫秒命名后跨启动残留不再被同名覆盖回收，
+        启动清扫为终局兜底——跨进程共享 out 目录的多实例场景风险与原 tmp 清扫同量级）"""
         try:
             if not os.path.isdir(self.audio_out_path):
                 return
             for name in os.listdir(self.audio_out_path):
-                if name.startswith("tmp_") and name.endswith(".wav"):
+                _is_tmp = name.startswith("tmp_") and name.endswith(".wav")
+                _is_tts = name.startswith(("gpt_sovits_inproc_", "edge_tts_"))
+                if _is_tmp or _is_tts:
                     try:
                         os.remove(os.path.join(self.audio_out_path, name))
                     except OSError:
@@ -526,8 +530,13 @@ class AUDIO_PLAY_CENTER:
                 return "completed"
             time.sleep(0.1)
 
-    def _finish_cleanup(self, wf=None, tmp_audio_path=None):
-        """条目终态清理（eng E-8 次序：先 wf 后 stream 再删文件，防 Windows PermissionError）"""
+    def _finish_cleanup(self, wf=None, tmp_audio_path=None, source_path=None):
+        """条目终态清理（eng E-8 次序：先 wf 后 stream 再删文件，防 Windows PermissionError）。
+
+        source_path（2026-12-20 加固批次）：被播原始 TTS 产物——唯一命名后
+        消费完即删（dispose 白名单前置校验，资产零误删）；调用点须传被播条目
+        的 voice_path（挂起续播路径 _playing_entry 已被前任清理置空，不可依赖）。
+        """
         if wf is not None:
             try:
                 wf.close()
@@ -539,6 +548,7 @@ class AUDIO_PLAY_CENTER:
                 os.remove(tmp_audio_path)
             except OSError:
                 pass
+        dispose_tts_artifact(source_path, context="builtin播完")
         self._current = None
         self._playing_weight = None
         self._playing_entry = None  # 2026-11-17 组原子消费批次：在播条目原始数据同清
@@ -614,12 +624,14 @@ class AUDIO_PLAY_CENTER:
                 return
             if status == "completed":
                 self._fire_completion(item)
-            self._finish_cleanup(wf, held.get("tmp_audio_path"))
+            self._finish_cleanup(wf, held.get("tmp_audio_path"),
+                                 source_path=item.get("voice_path"))
             self._post_play_interval()
         except Exception:
             logger.error("挂起续播异常\n" + traceback.format_exc())
             self._finish_cleanup(held.get("wf") if held else None,
-                                 held.get("tmp_audio_path") if held else None)
+                                 held.get("tmp_audio_path") if held else None,
+                                 source_path=(item.get("voice_path") if item else None))
 
     def _discard_suspended(self, reason):
         """F-3：清理路径（skip/clear/stop_all）放弃挂起的条目，日志留痕不静默。"""
@@ -641,6 +653,7 @@ class AUDIO_PLAY_CENTER:
                 os.remove(held["tmp_audio_path"])
             except OSError:
                 pass
+        dispose_tts_artifact(path, context="挂起弃置")
         self._cleanup_stream()
         logger.info(f"{reason}：放弃挂起条目（F-3）：{path}")
 
@@ -695,6 +708,7 @@ class AUDIO_PLAY_CENTER:
         except Exception:
             self._record_error(f"解码失败：{voice_path}\n" + traceback.format_exc())
             self._playing_weight = None
+            dispose_tts_artifact(voice_path, context="解码失败")
             return "completed"
 
         wf = wave.open(tmp_audio_path, "rb")
@@ -806,12 +820,12 @@ class AUDIO_PLAY_CENTER:
 
             if not skipped:
                 self._fire_completion(data_json)
-            self._finish_cleanup(wf, tmp_audio_path)
+            self._finish_cleanup(wf, tmp_audio_path, source_path=voice_path)
             self._post_play_interval()
             return status
         except Exception:
             self._record_error(f"播放失败（设备/解码）：{voice_path}\n" + traceback.format_exc())
-            self._finish_cleanup(wf, tmp_audio_path)
+            self._finish_cleanup(wf, tmp_audio_path, source_path=voice_path)
             return "completed"
 
     def _cleanup_stream(self):

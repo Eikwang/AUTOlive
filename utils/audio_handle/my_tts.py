@@ -1,4 +1,6 @@
 import json, os
+import threading
+import time
 import aiohttp, ssl, asyncio
 from urllib.parse import urlencode
 from gradio_client import Client
@@ -9,6 +11,28 @@ import random, copy
 from utils.common import Common
 from utils.my_log import logger
 from utils.config import Config
+
+# TTS 产物命名（2026-12-20 音频生命周期加固批次）：毫秒时间戳单调去重，替代
+# get_bj_time(4) 的 1-100 循环计数——原机制同名槽位滚动覆盖（约 100 次合成后
+# 新合成原地覆盖旧文件），队列积压超过一个循环时未播条目会在播放前被覆盖成
+# 另一条消息的内容（播放/推送均无新鲜度校验=错内容竞态），且磁盘回收完全
+# 依赖覆盖、无消费后删除语义。唯一命名后生命周期收敛为「消费端删除
+# （builtin 播完/RealFace push 受理后）+ 启动清扫兜底跨进程残留」。
+# 单调去重防同毫秒并发分配同名（双 worker 协程在引擎互斥外的路径装配段）。
+_tts_name_lock = threading.Lock()
+_tts_name_last_ms = 0
+
+
+def _tts_unique_ms() -> str:
+    """TTS 产物文件名时间片：毫秒时间戳，同毫秒重复调用单调递增去重。"""
+    global _tts_name_last_ms
+    with _tts_name_lock:
+        ms = int(time.time() * 1000)
+        if ms <= _tts_name_last_ms:
+            ms = _tts_name_last_ms + 1
+        _tts_name_last_ms = ms
+    return str(ms)
+
 
 class MY_TTS:
     def __init__(self, config_path):
@@ -74,7 +98,7 @@ class MY_TTS:
                     async with session.get(file_url, params=data, timeout=timeout) as response:
                         if response.status == 200:
                             content = await response.read()
-                            file_name = type + '_' + self.common.get_bj_time(4) + '.' + audio_suffix
+                            file_name = type + '_' + _tts_unique_ms() + '.' + audio_suffix
                             voice_tmp_path = self.common.get_new_audio_path(self.audio_out_path, file_name)
                             with open(voice_tmp_path, 'wb') as file:
                                 file.write(content)
@@ -86,7 +110,7 @@ class MY_TTS:
                     async with session.post(file_url, data=data, json=json_data, timeout=timeout) as response:
                         if response.status == 200:
                             content = await response.read()
-                            file_name = type + '_' + self.common.get_bj_time(4) + '.' + audio_suffix
+                            file_name = type + '_' + _tts_unique_ms() + '.' + audio_suffix
                             voice_tmp_path = self.common.get_new_audio_path(self.audio_out_path, file_name)
                             with open(voice_tmp_path, 'wb') as file:
                                 file.write(content)
@@ -204,7 +228,7 @@ class MY_TTS:
             params_cfg.get("pronunciation_fix") or {},
             {})
 
-        file_name = 'gpt_sovits_inproc_' + self.common.get_bj_time(4) + '.wav'
+        file_name = 'gpt_sovits_inproc_' + _tts_unique_ms() + '.wav'
         voice_tmp_path = self.common.get_new_audio_path(self.audio_out_path, file_name)
 
         # 流式分段（2026-10-30 审查批次，任务书"流式输出"）：sink=逐段落盘回调
@@ -326,7 +350,7 @@ class MY_TTS:
         if speed is not None:
             synth_kwargs["pitch"] = speed_to_edge_pitch(speed)
 
-        file_name = 'edge_tts_' + self.common.get_bj_time(4) + '.mp3'
+        file_name = 'edge_tts_' + _tts_unique_ms() + '.mp3'
         voice_tmp_path = self.common.get_new_audio_path(self.audio_out_path, file_name)
         try:
             communicate = edge_tts.Communicate(text, voice, **synth_kwargs)

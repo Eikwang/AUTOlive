@@ -3,6 +3,7 @@
 """
 
 import asyncio
+import os
 import threading
 import time
 import traceback
@@ -38,6 +39,33 @@ def _is_bg_slice_entry(e):
             and ((e.get("type") == "song" and e.get("song_segment"))
                  or (e.get("type") == "trends_copywriting"
                      and isinstance(e.get("split_group"), dict))))
+
+
+# 一次性 TTS 产物前缀白名单（2026-12-20 音频生命周期加固批次）：my_tts 合成
+# 落盘产物（GSV 进程内含流式 _seg 分段 / edge-tts）。点歌成品与切片、伴奏轨、
+# /tts/preview 试听、inproc_warmup 预热等资产前缀不同，天然豁免删除。
+_TTS_ARTIFACT_PREFIXES = ("gpt_sovits_inproc_", "edge_tts_")
+
+
+def is_disposable_tts_artifact(path) -> bool:
+    """TTS 一次性产物判定单源：消费端删除与启动清扫共用（防误删资产单点）。"""
+    try:
+        return os.path.basename(str(path or "")).startswith(_TTS_ARTIFACT_PREFIXES)
+    except Exception:
+        return False
+
+
+def dispose_tts_artifact(path, context: str = "") -> None:
+    """消费完成后删除一次性 TTS 产物（2026-12-20 加固批次）：原命名机制靠
+    同名覆盖回收磁盘、无删除语义；唯一命名后由消费端显式删除。尽力而为
+    （失败忽略——残留由启动清扫兜底），非白名单路径零操作。"""
+    if not is_disposable_tts_artifact(path):
+        return
+    try:
+        os.remove(str(path))
+        logger.debug(f"[audio-lifecycle] 产物已删除{('（' + context + '）') if context else ''}：{path}")
+    except OSError:
+        pass
 
 
 def _split_group_id_of(e):
