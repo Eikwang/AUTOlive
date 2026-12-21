@@ -463,6 +463,417 @@ def test_rule_delete_persists_and_button_has_text():
         + str(getattr(r, "stdout", "")[-2000:]) + str(getattr(r, "stderr", "")[-2000:]))
 
 
+# ======================================================================
+# 第三批（2026-12-21 二次反馈）：素材显示名/目录名两层 + 删除素材 slot 报错
+# ======================================================================
+
+def _plan_disp(videos, seg_input):
+    from frontend.ui.tabs.choreography import _plan_material_displays
+    return _plan_material_displays(videos, seg_input)
+
+
+def test_plan_displays_chinese_single_fill():
+    """单选+中文填写=显示名保留中文；目录名仍文件名派生（白名单不放松）。"""
+    disp = _plan_disp([r"C:\vids\dance_show.mp4"], "打赏镜头")
+    assert disp == ["打赏镜头"]
+    seg = _plan([r"C:\vids\dance_show.mp4"], "打赏镜头")[0][0]
+    assert seg == "dance_show"
+
+
+def test_plan_displays_prefix_and_empty():
+    """多选+填写=显示名带序号后缀；留空=无显示名（回退目录名）。"""
+    disp = _plan_disp(["a.mp4", "b.mp4"], "舞蹈")
+    assert disp == ["舞蹈_1", "舞蹈_2"]
+    segs = [s for s, _ in _plan(["a.mp4", "b.mp4"], "舞蹈")]
+    assert "舞蹈" not in " ".join(segs)
+    assert _plan_disp(["a.mp4"], "") == [""]
+
+
+class TestMaterialDisplayBackend:
+    """后端守卫：display 入 sidecar 元数据、校验、清单透出、发布链落盘。"""
+
+    def test_meta_defaults_carry_display(self):
+        from utils.realface_realtime.materials import _META_DEFAULTS
+        assert "display" in _META_DEFAULTS
+        assert _META_DEFAULTS["display"] is None
+
+    def test_display_set_get_roundtrip_persists(self, tmp_path, monkeypatch):
+        import json as _json
+        import utils.realface_realtime.materials as materials
+        meta_file = tmp_path / "meta.json"
+        meta_file.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(materials, "_meta_path", lambda: str(meta_file))
+        materials.set_material_meta("seg_a", display="镜头一")
+        disk = _json.loads(meta_file.read_text(encoding="utf-8"))
+        assert disk["seg_a"]["display"] == "镜头一"
+        assert materials.get_material_meta("seg_a")["display"] == "镜头一"
+
+    def test_display_validation(self, tmp_path, monkeypatch):
+        import json as _json
+        import pytest
+        import utils.realface_realtime.materials as materials
+        meta_file = tmp_path / "meta.json"
+        meta_file.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(materials, "_meta_path", lambda: str(meta_file))
+        with pytest.raises(materials.MaterialError):
+            materials.set_material_meta("seg_a", display="x" * 65)
+        # 空白显示名=不落盘（回退目录名语义）
+        materials.set_material_meta("seg_a", display="   ")
+        disk = _json.loads(meta_file.read_text(encoding="utf-8"))
+        assert "display" not in disk.get("seg_a", {})
+
+    def test_publish_signature_has_display_and_dir_whitelist_intact(self):
+        import inspect
+        import pytest
+        from utils.realface_realtime.materials import MaterialError, publish_material
+        assert "display" in inspect.signature(publish_material).parameters
+        with pytest.raises(MaterialError):
+            publish_material({}, r"C:\nonexistent.mp4", "中文段名")
+
+    def test_list_materials_carries_display(self, tmp_path, monkeypatch):
+        import json as _json
+        import utils.realface_realtime.materials as materials
+        char_dir = tmp_path / "char"
+        (char_dir / "orifra" / "seg_a").mkdir(parents=True)
+        (char_dir / "count" / "seg_a").mkdir(parents=True)
+        (char_dir / "metadata").mkdir(parents=True)
+        (char_dir / "facemark").mkdir(parents=True)
+        (char_dir / "metadata" / "seg_a.npy").write_bytes(b"")
+        (char_dir / "facemark" / "seg_a.npy").write_bytes(b"")
+        meta_file = tmp_path / "meta.json"
+        meta_file.write_text('{"seg_a": {"display": "镜头一", "type": "main"}}',
+                             encoding="utf-8")
+        monkeypatch.setattr(materials, "_meta_path", lambda: str(meta_file))
+        monkeypatch.setattr(materials, "resolve_character_dir", lambda cfg: str(char_dir))
+        monkeypatch.setattr(materials, "service_status", lambda cfg, timeout=2.0: None)
+        monkeypatch.setattr(materials, "collect_references", lambda cfg: {"seg_a": []})
+        out = materials.list_materials({})
+        item = next(i for i in out["items"] if i["segment"] == "seg_a")
+        assert item["display"] == "镜头一"
+
+
+def _run_material_child() -> None:
+    """子进程守卫：添加素材填中文段名 → publish 载荷 display=中文+segment=英文
+    目录名；素材列表行与规则/池下拉显示中文（label），引用值仍为目录名。"""
+    import asyncio
+    import json as _json
+    import tempfile
+
+    async def _display_and_assert() -> None:
+        import nicegui.ui as nui
+        from nicegui.testing.user_simulation import user_simulation
+        import requests as _requests
+        from nicegui.events import GenericEventArguments
+
+        import frontend.ui.tabs.choreography as ch
+
+        vid = os.path.join(tempfile.mkdtemp(), "video1.mp4")
+        with open(vid, "wb") as f:
+            f.write(b"x")
+
+        # 视频选择器替身（走真实 _open_video_picker 链填充 _picked_videos）
+        class _FakePicker:
+            def __init__(self, *a, **k):
+                pass
+
+            def __await__(self):
+                async def _c():
+                    return [vid]
+                return _c().__await__()
+
+        _real_picker = ch.LocalFilePicker
+        ch.LocalFilePicker = _FakePicker
+
+        items = [{"segment": "seg_a", "display": "镜头一", "type": "main",
+                  "total_frames": 75, "references": []}]
+        published = []
+        real_get, real_post = _requests.get, _requests.post
+
+        class _R:
+            def __init__(self, body):
+                self.status_code = 200
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        def _fake_get(url, **k):
+            if url.endswith("/realface_materials/task"):
+                return _R({"state": "done", "stage": "完成"})
+            if url.endswith("/realface_materials"):
+                return _R({"items": [dict(i) for i in items], "service_online": False})
+            return _R({})
+
+        def _fake_post(url, **k):
+            if url.endswith("/realface_materials/publish"):
+                published.append(dict(k.get("json") or {}))
+                return _R({"accepted": True, "task": {"state": "done"}})
+            raise AssertionError(f"unexpected POST {url}")
+
+        _requests.get, _requests.post = _fake_get, _fake_post
+
+        node = {"enable": False, "rules": [{
+            "rule_id": "r1", "trigger_type": "gift", "match": "A",
+            "sequence": {"main": {"segment": "seg_a"}},
+        }], "default_segments": []}
+        config = {"api_port": 8082, "webui": {"port": 8086},
+                  "choreography": node}
+        with ch._CHOREO_AVAIL_LOCK:
+            ch._CHOREO_AVAIL["typed"] = {"items": [dict(i) for i in items]}
+            ch._CHOREO_AVAIL["typed_sig"] = (("seg_a", "main"),)
+
+        inputs, selects, buttons, labels = [], [], [], []
+        _real_input, _real_select = nui.input, nui.select
+        _real_button, _real_label = nui.button, nui.label
+
+        def _rec_input(*a, **k):
+            el = _real_input(*a, **k)
+            inputs.append(el)
+            return el
+
+        def _rec_select(*a, **k):
+            el = _real_select(*a, **k)
+            selects.append(el)
+            return el
+
+        def _rec_button(*a, **k):
+            el = _real_button(*a, **k)
+            buttons.append(el)
+            return el
+
+        def _rec_label(*a, **k):
+            el = _real_label(*a, **k)
+            labels.append(el)
+            return el
+
+        nui.input, nui.select = _rec_input, _rec_select
+        nui.button, nui.label = _rec_button, _rec_label
+
+        try:
+            from nicegui import ui
+
+            async with user_simulation() as user:
+                @ui.page("/choreo-display")
+                def _page():
+                    ch.create_choreography_tab(
+                        config=config,
+                        theme_config={"card": "", "switch_internal": ""},
+                        set_config_callback=lambda *a, **k: None,
+                    )
+
+                await user.open("/choreo-display")
+                # 素材列表行显示中文显示名
+                await asyncio.sleep(0.3)
+                assert any(getattr(l, "text", "") == "镜头一" for l in labels), (
+                    "素材列表行未显示中文显示名「镜头一」")
+                # 下拉候选：label=中文显示名、value=目录名
+                opt_hits = [s for s in selects
+                            if "seg_a" in (s.options or {})
+                            and str((s.options or {}).get("seg_a", "")).find("镜头一") >= 0]
+                assert opt_hits, (
+                    "下拉候选未显示中文显示名（options="
+                    + repr([s.options for s in selects if "seg_a" in (s.options or {})])
+                    + "）")
+                # 选视频（替身选择器）→ 添加素材：中文填写 → display=中文、
+                # segment=英文目录名派生
+                pick_btn = next(b for b in buttons if getattr(b, "text", "") == "选择视频文件")
+                for l in list(pick_btn._event_listeners.values()):
+                    if getattr(l, "type", "") == "click" and callable(getattr(l, "handler", None)):
+                        l.handler(GenericEventArguments(sender=pick_btn,
+                                                        client=pick_btn.client, args={}))
+                await asyncio.sleep(0.2)
+                seg_input = next(i for i in inputs
+                                 if str(i._props.get("label") or "").startswith(("素材段名", "素材显示名")))
+                seg_input.value = "打赏镜头"
+                add_btn = next(b for b in buttons if getattr(b, "text", "") == "添加到素材库")
+                for l in list(add_btn._event_listeners.values()):
+                    if getattr(l, "type", "") == "click" and callable(getattr(l, "handler", None)):
+                        l.handler(GenericEventArguments(sender=add_btn,
+                                                        client=add_btn.client, args={}))
+                for _ in range(50):
+                    await asyncio.sleep(0.02)
+                    if published:
+                        break
+                await asyncio.sleep(0.2)
+                assert published, "添加素材未发出 publish 请求"
+                payload = published[0]
+                assert payload.get("display") == "打赏镜头", (
+                    f"publish 载荷缺中文显示名（payload={payload}）")
+                assert payload.get("segment") == "video1", (
+                    f"目录名应文件名派生为英文（payload={payload}）")
+        finally:
+            nui.input, nui.select = _real_input, _real_select
+            nui.button, nui.label = _real_button, _real_label
+            _requests.get, _requests.post = real_get, real_post
+            ch.LocalFilePicker = _real_picker
+
+    return asyncio.run(_display_and_assert())
+
+
+def _run_matdel_child() -> None:
+    """子进程守卫：删除素材确认链中清单刷新销毁菜单 slot 后，notify 不再抛
+    'The parent element this slot belongs to has been deleted.'（用户实测
+    控制台报错；先证后修——修复前本守卫 RED）。"""
+    import asyncio
+    import json as _json
+    import tempfile
+
+    async def _delete_and_assert() -> None:
+        import nicegui.ui as nui
+        from nicegui.testing.user_simulation import user_simulation
+        import requests as _requests
+        from nicegui import core
+
+        import frontend.ui.tabs.choreography as ch
+
+        items = [{"segment": "seg_a", "type": "main", "total_frames": 75,
+                  "references": []}]
+        real_get, real_post = _requests.get, _requests.post
+
+        class _R:
+            def __init__(self, body, code=200):
+                self.status_code = code
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        def _fake_get(url, **k):
+            if url.endswith("/realface_materials/task"):
+                return _R({"state": "idle"})
+            if url.endswith("/realface_materials"):
+                return _R({"items": [dict(i) for i in items], "service_online": False})
+            return _R({})
+
+        def _fake_post(url, **k):
+            if url.endswith("/realface_materials/delete"):
+                import time
+                time.sleep(1.0)  # 模拟 GB 级 rmtree——刷新窗口竞态
+                return _R({"ok": True, "segment": "seg_a"})
+            raise AssertionError(f"unexpected POST {url}")
+
+        _requests.get, _requests.post = _fake_get, _fake_post
+
+        config = {"api_port": 8082, "webui": {"port": 8086},
+                  "choreography": {"enable": False, "rules": [],
+                                   "default_segments": []}}
+        with ch._CHOREO_AVAIL_LOCK:
+            ch._CHOREO_AVAIL["typed"] = {"items": [dict(i) for i in items]}
+            ch._CHOREO_AVAIL["typed_sig"] = (("seg_a", "main"),)
+
+        buttons, item_els = [], []
+        _real_button, _real_item = nui.button, nui.item
+
+        def _rec_button(*a, **k):
+            el = _real_button(*a, **k)
+            buttons.append(el)
+            return el
+
+        def _rec_item(*a, **k):
+            el = _real_item(*a, **k)
+            item_els.append(el)
+            return el
+
+        nui.button, nui.item = _rec_button, _rec_item
+
+        excs = []
+        _real_handle_exc = core.app.handle_exception
+        core.app.handle_exception = lambda e: excs.append(e)
+
+        from nicegui import ui
+        from nicegui.events import GenericEventArguments
+
+        def _fire(el):
+            for l in list(el._event_listeners.values()):
+                if getattr(l, "type", "") == "click" and callable(getattr(l, "handler", None)):
+                    l.handler(GenericEventArguments(sender=el, client=el.client, args={}))
+
+        try:
+            async with user_simulation() as user:
+                @ui.page("/choreo-matdel")
+                def _page():
+                    ch.create_choreography_tab(
+                        config=config,
+                        theme_config={"card": "", "switch_internal": ""},
+                        set_config_callback=lambda *a, **k: None,
+                    )
+
+                await user.open("/choreo-matdel")
+                await asyncio.sleep(0.5)  # 等 0.1s 一次性清单 timer 渲染素材列表
+                built = len(buttons)
+                # ui.item 的文本在子 item_section 的 .text（TextElement）
+                def _item_text(i):
+                    for sec in i:
+                        t = getattr(sec, "text", "")
+                        if t:
+                            return t
+                    return ""
+                del_item = next(i for i in item_els if _item_text(i) == "删除")
+                _fire(del_item)
+                await asyncio.sleep(0.3)
+                dlg_del = next(b for b in buttons[built:]
+                               if getattr(b, "text", "") == "删除"
+                               and (b._props.get("color") == "negative"))
+                _fire(dlg_del)          # 确认删除 → POST（1s 窗口）
+                await asyncio.sleep(0.3)
+                _fire(next(b for b in buttons if getattr(b, "text", "") == "刷新清单"))
+                # 释放对已删除菜单元素的强引用并 GC（生产环境无测试侧引用，
+                # 元素被回收后 slot.parent 弱引用失效——复现用户实测时序）
+                await asyncio.sleep(0.3)
+                buttons.clear()
+                item_els.clear()
+                del_item = None
+                dlg_del = None
+                import gc
+                gc.collect()
+                for _ in range(150):
+                    await asyncio.sleep(0.02)
+                slot_errs = [e for e in excs
+                             if isinstance(e, RuntimeError)
+                             and "slot belongs to has been deleted" in str(e)]
+                assert not slot_errs, (
+                    f"删除素材链抛 slot 已删除 RuntimeError（{len(slot_errs)} 次）——"
+                    "notify 运行在已销毁菜单 slot 上下文（用户实测控制台报错）")
+        finally:
+            nui.button, nui.item = _real_button, _real_item
+            _requests.get, _requests.post = real_get, real_post
+            core.app.handle_exception = _real_handle_exc
+
+    return asyncio.run(_delete_and_assert())
+
+
+def test_material_display_chain_ui():
+    """守卫（第三批①）：中文显示名全链——列表/下拉显示中文、publish 载荷
+    display=中文+segment=英文目录名。子进程隔离沿 smoke 模式。"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "--material-child"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=240, env=env, cwd=ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert r.returncode == 0, (
+        f"显示名链守卫子进程失败（rc={r.returncode}）"
+        + str(getattr(r, "stdout", "")[-2000:]) + str(getattr(r, "stderr", "")[-2000:]))
+
+
+def test_delete_material_no_slot_error():
+    """守卫（第三批②）：删除素材确认链在清单刷新销毁 slot 后 notify 不抛
+    RuntimeError（用户实测控制台报错）。子进程隔离沿 smoke 模式。"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "--matdel-child"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=240, env=env, cwd=ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert r.returncode == 0, (
+        f"删除素材 slot 守卫子进程失败（rc={r.returncode}）"
+        + str(getattr(r, "stdout", "")[-2000:]) + str(getattr(r, "stderr", "")[-2000:]))
+
+
 if __name__ == "__main__":
     if "--binding-child" in sys.argv:
         try:
@@ -479,5 +890,21 @@ if __name__ == "__main__":
             print(f"[delete] FAILED: {e}", file=sys.stderr)
             sys.exit(1)
         print("[delete] ok", file=sys.stderr)
+        sys.exit(0)
+    if "--material-child" in sys.argv:
+        try:
+            _run_material_child()
+        except AssertionError as e:
+            print(f"[material] FAILED: {e}", file=sys.stderr)
+            sys.exit(1)
+        print("[material] ok", file=sys.stderr)
+        sys.exit(0)
+    if "--matdel-child" in sys.argv:
+        try:
+            _run_matdel_child()
+        except AssertionError as e:
+            print(f"[matdel] FAILED: {e}", file=sys.stderr)
+            sys.exit(1)
+        print("[matdel] ok", file=sys.stderr)
         sys.exit(0)
     sys.exit(0)

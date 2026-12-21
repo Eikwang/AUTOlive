@@ -93,6 +93,26 @@ def _plan_material_names(videos: list, seg_input: str) -> list:
     return plan
 
 
+def _plan_material_displays(videos: list, seg_input: str) -> list:
+    """显示名规划纯函数（2026-12-21 三批：段名显示层支持中文）。
+
+    显示名与目录名分层：目录名（_plan_material_names）仍走英文白名单/文件名
+    派生（系统调用不变）；用户填写的名字作显示名（支持中文，便于创建规则时
+    识别片段内容）。规则：
+    - 留空 → 无显示名（""，前端回退目录名）；
+    - 多选且填写 → 显示名=填写名_i（与目录名前缀_1.._N 一一对应）；
+    - 单选且填写 → 直接使用填写名（中文原样保留）。
+
+    Returns: [display, ...]，与 _plan_material_names 消费序对齐（""=未设置）。
+    """
+    seg_input = str(seg_input or "").strip()
+    if not seg_input:
+        return ["" for _ in videos]
+    if len(videos) > 1:
+        return [f"{seg_input}_{i}" for i, _ in enumerate(videos, start=1)]
+    return [seg_input]
+
+
 def _persist_choreo_node_fallback(node: dict, config_path: str = None) -> tuple:
     """main 进程不可达时的降级持久化（webui 进程窄写者；2026-11-04 二批）。
 
@@ -173,12 +193,21 @@ def create_choreography_tab(
     # ==================================================================
     # 卡片 1：动作素材创建（添加表单 / 预处理任务状态）
     # ==================================================================
-    with ui.card().style(card_css):
+    with ui.card().style(card_css) as _mat_card:
+        # 素材操作宿主 slot（2026-12-21 三批根修）：_change_type/_reprocess/
+        # _delete_material 的对话框与 notify 统一挂本 slot——它们原挂在素材行
+        # 操作菜单 item 的 slot 上下文里，清单刷新（8s 心跳/删除后刷新）重渲染
+        # 会销毁该 slot，await 恢复后的 ui.notify 抛 RuntimeError（用户实测
+        # 「The parent element this slot belongs to has been deleted.」控制台
+        # 报错）。卡片本体永不重渲染，其 default_slot 恒存活。
+        _mat_card_slot = _mat_card.default_slot
         ui.label("动作素材创建（画面资产库）").style("font-size: var(--font-size-title)")
         ui.label("选本地视频（可多选批量处理）→ 指定类型（上场/主线/离场，整批共用）→ "
                  "口型推理预处理开关决定预处理链（开启=拆帧+人脸检测；关闭=仅拆序列帧，"
-                 "播放时作画外音直通）→ 上线。素材段名可留空（用视频文件名作段名）；"
-                 "单选时填写则直接使用该段名（仅允许字母/数字/下划线/短横线）；"
+                 "播放时作画外音直通）→ 上线。素材名可留空（用视频文件名作目录名）；"
+                 "填写的名字作显示名（支持中文，便于创建规则时识别）；合法英文名"
+                 "（字母/数字/下划线/短横线）同时用作后台目录名，中文名目录自动"
+                 "取文件名派生；规则配置与系统调用使用目录名，界面一律显示显示名；"
                  "批量处理按队列逐个执行，预处理耗时与视频长度成正比，"
                  "完成自动出现在下方素材列表").style(
             "color: var(--text-hint); font-size: var(--font-size-body)")
@@ -218,7 +247,8 @@ def create_choreography_tab(
                 "max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap")
         with ui.grid(columns=3):
             mat_seg_input = FormField.create_input(
-                label='素材段名（可选：留空=用视频文件名；单选填写=直接使用该名；多选填写=作段名前缀）',
+                label='素材显示名（可选：留空=用视频文件名；支持中文；'
+                      '合法英文名同时用作后台目录名）',
                 value="", style="width:100%;")
             mat_type_select = FormField.create_select(
                 label='素材类型（规则步骤按此过滤候选）',
@@ -249,34 +279,35 @@ def create_choreography_tab(
                 ui.notify(position="top", type="warning", message="先选择视频文件")
                 return
             seg_input = (mat_seg_input.value or "").strip()
-            # 段名规划（2026-12-21 根修：单选且填写=直接使用）——原内联
-            # ternary 只实现了「多选=前缀」与「留空=文件名派生」，单选填写
-            # 的段名被静默忽略（用户实测恒显示视频文件名）。规划提为纯函数
-            # _plan_material_names（守卫 tests/test_choreo_user_edits_20261221.py）。
-            # 清洗后为空（如纯中文段名——后端白名单不支持）回退文件名派生并提示。
+            # 段名规划（2026-12-21 根修：单选且填写=直接使用）+显示名规划
+            # （2026-12-21 三批：显示名/目录名分层——目录名仍走英文白名单与
+            # 文件名派生（系统调用不变），填写的名字一律作显示名（支持中文），
+            # 纯中文填写不再被拒（曾回退文件名派生并警告「不支持」）。
             cleaned = _sanitize_segment_name(seg_input) if seg_input else ""
             plan = _plan_material_names(videos, seg_input)
+            displays = _plan_material_displays(videos, seg_input)
             if seg_input and not cleaned:
                 first_seg = plan[0][0] if plan else ""
-                ui.notify(position="top", type="warning", duration=8,
-                          message=f"填写的段名含后端不支持的字符（段名即素材目录名，"
-                                  f"仅允许字母/数字/下划线/短横线），已回退为文件名派生"
-                                  f"「{first_seg}」；请改用合法段名后重新添加")
+                ui.notify(position="top", type="info", duration=8,
+                          message=f"显示名使用填写名「{seg_input}」；后台目录名"
+                                  f"已按文件名派生「{first_seg}」（编排引用与"
+                                  "系统调用使用目录名，界面显示显示名）")
             elif len(videos) > 1 and cleaned:
                 ui.notify(position="top", type="info", duration=6,
-                          message=f"批量模式：段名使用前缀 {cleaned}_1.._{len(videos)}")
+                          message=f"批量模式：目录名使用前缀 {cleaned}_1.._{len(videos)}")
             total = len(plan)
             _batch_running[0] = True
             mat_add_btn.set_enabled(False)  # 整批单飞行：处理中禁用防叠发
             ok_segs, fails = [], []
             try:
                 import requests
-                for idx, (seg, video) in enumerate(plan, start=1):
+                for idx, ((seg, video), disp) in enumerate(zip(plan, displays), start=1):
                     mat_task_label.set_text(f"[{idx}/{total}] 提交：{seg}……")
                     try:
                         resp = await asyncio.to_thread(
                             requests.post, f"{_webui_api_url()}/realface_materials/publish",
                             json={"video_path": video, "segment": seg,
+                                  "display": disp or None,
                                   "device": mat_device_select.value or "cuda",
                                   "material_type": mat_type_select.value or "main",
                                   "lip_flag": bool(mat_lip_switch.value)},
@@ -471,10 +502,12 @@ def create_choreography_tab(
                                     ui.label(h).style(f"width:{w}")
                             for it in group:
                                 seg = it.get("segment", "?")
+                                disp = str(it.get("display") or "") or seg
                                 with ui.row().style("width:100%;align-items:center;gap:10px;padding:2px 10px"):
-                                    ui.label(seg).style(
+                                    ui.label(disp).style(
                                         "width:120px;overflow:hidden;"
-                                        "text-overflow:ellipsis;white-space:nowrap")
+                                        "text-overflow:ellipsis;white-space:nowrap").tooltip(
+                                        f"目录名 {seg}" if disp != seg else "目录名=显示名")
                                     ui.label(str(it.get("total_frames") or "?")).style("width:76px")
                                     refs = it.get("references") or []
                                     tags = []
@@ -500,6 +533,12 @@ def create_choreography_tab(
                                         ui.item("删除", on_click=lambda s=seg: _delete_material(s))
 
         async def _change_type(segment: str, new_type: str):
+            # 宿主 slot（2026-12-21 三批）：await 期间清单刷新可能销毁菜单 item
+            # 的 slot——notify/后续 UI 操作统一挂卡片恒存活 slot。
+            with _mat_card_slot:
+                await _change_type_impl(segment, new_type)
+
+        async def _change_type_impl(segment: str, new_type: str):
             """改类型（R-dsg3：纯元数据即时生效+清单刷新）。"""
             try:
                 import requests
@@ -518,6 +557,10 @@ def create_choreography_tab(
                 ui.notify(position="top", type="negative", message=f"改类型失败：{e}")
 
         async def _reprocess(segment: str, current_lip: bool):
+            with _mat_card_slot:  # 宿主 slot（同 _change_type——清单刷新销毁菜单 slot）
+                await _reprocess_impl(segment, current_lip)
+
+        async def _reprocess_impl(segment: str, current_lip: bool):
             """按口型推理重处理（R-dsg3：切到相反链；R-eng4② 非当前段保护由后端执行）。"""
             target = not current_lip
             try:
@@ -537,9 +580,20 @@ def create_choreography_tab(
                 ui.notify(position="top", type="negative", message=f"重处理失败：{e}")
 
         async def _delete_material(segment: str):
+            # 宿主 slot（2026-12-21 三批根修，同 _change_type）：对话框与确认后
+            # 的 notify 原挂菜单 item slot——删除耗时窗口内清单刷新重渲染销毁
+            # 该 slot，notify 抛 RuntimeError（用户实测控制台报错）。
+            with _mat_card_slot:
+                await _delete_material_impl(segment)
+
+        async def _delete_material_impl(segment: str):
+            disp = next((str(it.get("display") or "") for it in
+                         (_CHOREO_AVAIL.get("typed") or {}).get("items", [])
+                         if str(it.get("segment")) == segment), "") or segment
             with ui.dialog() as dlg, ui.card().style(card_css):
-                ui.label(f"删除素材「{segment}」？\n将从角色目录移除其全部帧与元数据"
-                         "（服务运行中会先热卸载）。被引用时会被拒绝。").style(
+                ui.label(f"删除素材「{disp}」（目录名 {segment}）？\n将从角色目录"
+                         "移除其全部帧与元数据（服务运行中会先热卸载）。被引用时"
+                         "会被拒绝。").style(
                     "white-space: pre-wrap; max-width: 420px")
                 with ui.row():
                     ui.button("删除", on_click=lambda: dlg.submit(True)).props("color=negative")
@@ -656,6 +710,10 @@ def create_choreography_tab(
         current 恒保底——已选段不在候选时仍可显示（NiceGUI value 校验不炸）。
         """
         opts = []
+        # 显示名映射（2026-12-21 三批：下拉显示中文显示名，值仍为目录名——
+        # 规则配置/运行链不变；sidecar 无显示名的素材回退目录名）
+        disp_of = {str(it.get("segment")): str(it.get("display") or "")
+                   for it in (_choreo_avail.get("typed") or {}).get("items", [])}
         for it in (_choreo_avail.get("typed") or {}).get("items", []):
             if want_type is None or it.get("type") == want_type:
                 opts.append(str(it.get("segment")))
@@ -667,7 +725,8 @@ def create_choreography_tab(
             if not s or s in seen:
                 continue
             seen.add(s)
-            out[s] = f"{s}（画外音）" if s in _choreo_avail["voiceover"] else s
+            label = disp_of.get(s) or s
+            out[s] = f"{label}（画外音）" if s in _choreo_avail["voiceover"] else label
         return out
 
     def _render_rules():
@@ -1095,11 +1154,14 @@ def create_choreography_tab(
                     for it in (_choreo_avail.get("typed") or {}).get("items", [])
                     if it.get("type") == "main"]
             opts += [str(s) for s in (choreo_node.get("default_segments") or [])]
+            disp_of = {str(it.get("segment")): str(it.get("display") or "")
+                       for it in (_choreo_avail.get("typed") or {}).get("items", [])}
             seen, out = set(), {}
             for s in opts:
                 if s and s not in seen:
                     seen.add(s)
-                    out[s] = f"{s}（画外音）" if s in _choreo_avail["voiceover"] else s
+                    label = disp_of.get(s) or s
+                    out[s] = f"{label}（画外音）" if s in _choreo_avail["voiceover"] else label
             return out
 
         _def_pool_select = ui.select(

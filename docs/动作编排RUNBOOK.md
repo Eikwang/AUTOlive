@@ -143,7 +143,8 @@ curl -s http://127.0.0.1:8082/choreography/status
 | 已启用但状态条显示 worker 未运行 | problem=worker 启动失败或死亡；cause=见启动日志 `[编排] worker 启动失败` 三段式；fix=按日志修复后管理页重新「应用」（热启动） |
 | 模拟触发未生效 | problem=模拟触发被拒绝；cause=reason 字段（no_match/below_min_price/queued/queued_full/in_progress/disabled——见 decide_trigger docstring；type_throttled 已退役）；fix=按响应体 fix 字段处置 |
 | 修改已有规则不生效/重启回原配置 | problem=规则编辑未落进被编辑规则；cause=序列下拉 on_change 闭包晚绑定（2026-12-21 根修：s=seq 默认参绑定，守卫 test_choreo_user_edits_20261221.py）；fix=升级后重新编辑并应用 |
-| 添加素材显示文件名而非填写的段名 | problem=单选填写段名被忽略；cause=段名规划缺「单选且填写=直接使用」分支（2026-12-21 根修：_plan_material_names）；fix=升级后重填段名（仅字母/数字/下划线/短横线，纯中文不支持——段名即素材目录名） |
+| 添加素材显示文件名而非填写的段名 | problem=单选填写段名被忽略；cause=段名规划缺「单选且填写=直接使用」分支（2026-12-21 根修：_plan_material_names）；fix=升级后填写素材名即作显示名（支持中文，2026-12-21 三批），界面显示显示名 |
+| 删除素材控制台报 slot 已删除 | problem=删除/改类型/重处理确认后控制台 RuntimeError（slot belongs to has been deleted）；cause=操作对话框与反馈原挂素材行操作菜单 slot，清单刷新（8s 心跳/删除后刷新）重渲染销毁该 slot（2026-12-21 三批加固：对话框与后续 UI 操作统一挂素材卡片恒存活 slot）；fix=升级后复现仍报错请回传控制台完整栈 |
 | 删除规则后刷新页面规则又出现 | problem=删除未持久化；cause=删除只改页面快照，落盘依赖手动「应用」（2026-12-21 根修：删除即走应用链，守卫 test_choreo_user_edits_20261221.py::test_rule_delete_persists_and_button_has_text）；fix=升级后删除即生效，无需再点「应用」 |
 
 **回滚**：`choreography.enable=false` + 重启（分钟级）；模块隔离，git revert 可整体退役。
@@ -153,7 +154,8 @@ curl -s http://127.0.0.1:8082/choreography/status
 1. **素材段名单选填写生效**（用户报障：填写段名后前端仍显示视频文件名）：
    段名规划提为纯函数 `_plan_material_names`（frontend/ui/tabs/choreography.py），
    补齐「单选且填写=直接使用（清洗为后端白名单 ^[A-Za-z0-9_-]{1,64}$）」分支；
-   清洗后为空（纯中文段名——段名即素材目录名，后端不支持）回退文件名派生并 notify 提示。
+   清洗后为空（纯中文段名——段名即素材目录名，后端不支持）回退文件名派生并 notify 提示
+   （同批次后续：纯中文填写改走显示名分层，见批次 5）。
 2. **已有规则可修改**（用户报障：修改已有规则点应用显示已保存/已生效，刷新与重启后回到原配置）：
    根因=规则序列四下拉（上场/主线/切换方式/离场）on_change 闭包晚绑定——裸引用
    `seq` 在 `_render_rules` 循环后恒指向末位规则，非末位规则的段修改实际写进末位
@@ -175,3 +177,26 @@ curl -s http://127.0.0.1:8082/choreography/status
    先重渲染会销毁 slot 使应用链 notify 抛 RuntimeError——探针实测复现）。
    同批次：删除按钮改带文字（`ui.button("删除", icon="delete", ...)`，用户直接 UI 诉求，
    曾仅图标不显眼）；新增规则与档位增删仍走手动「应用」（未列入本批次口径）。
+5. **素材显示名/目录名分层**（用户诉求：可用中文命名片段，便于创建规则时识别；
+   后台仍需英文字符目录名供系统调用）：
+   - 显示名与目录名两层：目录名不变（orifra/ 目录名，英文白名单 ^[A-Za-z0-9_-]{1,64}$，
+     规则配置/运行链/热上下线全按目录名）；显示名允许中文（≤64 字符，
+     `normalize_display_name` 校验），存素材元数据 sidecar（data/
+     realface_materials_meta.json 的 display 字段；None=回退目录名——存量素材
+     天然兼容）。
+   - 添加链：填写的名字一律作显示名（`_plan_material_displays` 纯函数与目录名规划
+     对齐：留空=无显示名、多选=填写名_i、单选=原样）；合法英文名同时用作目录名
+     （原语义保持），纯中文填写目录名自动文件名派生（不再拒绝/警告）；
+     publish 载荷与后端 `publish_material(display=...)` 直达 sidecar 落盘。
+   - 展示链：素材列表行、规则步骤下拉、默认画面池下拉一律显示显示名（tooltip
+     保留目录名可溯源），下拉 value 仍为目录名——规则配置与运行链零变化。
+   - 删除素材时 sidecar 条目随删（既有 delete 链），显示名一并清理。
+6. **素材操作 slot 加固**（用户实测：删除素材后控制台 RuntimeError「The parent
+   element this slot belongs to has been deleted.」）：_delete_material/_change_type/
+   _reprocess 的对话框与后续 UI 操作原挂素材行操作菜单 item 的 slot 上下文，
+   清单刷新重渲染销毁该 slot。加固=三者统一挂素材卡片 default_slot（永不重渲染）。
+   取证注记：NiceGUI 3.16 的 ui.notify 走 context.client 出队、不触 slot
+   （functions/notify.py），模拟复现（删除窗口内清单刷新+GC 销毁菜单 slot）未能在
+   修复前复现该报错——精确根因待用户控制台完整栈回传确认；本加固对「操作期间
+   slot 被销毁」一类时序结构性免疫，守卫 test_delete_material_no_slot_error 作
+   回归监测。

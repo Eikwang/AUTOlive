@@ -38,6 +38,7 @@ _META_LOCK = threading.Lock()
 # sidecar 字段缺省（R-ceo9 几何契约：固定默认值，UI 后置；F-M3 单一来源=本文件）
 _META_DEFAULTS = {
     "type": "main",        # enter|main|exit（X3 迁移默认=主线）
+    "display": None,       # 显示名（2026-12-21 三批：支持中文便于规则创建识别；None=回退目录名）
     "lip_flag": True,      # 口型推理（R-ceo2② 存量迁移素材视为 on）
     "duration_s": None,    # total_frames/target_fps（X2：规则引擎播放时长来源）
     "fps": 25.0,           # 渲染目标帧率（realface_realtime.target_fps，F-L2① sidecar 另存）
@@ -56,6 +57,22 @@ _META_DEFAULTS = {
 
 class MaterialError(Exception):
     """素材操作语义失败（problem/cause/fix 三段式消息；API 层映射 4xx）。"""
+
+
+def normalize_display_name(display) -> str:
+    """显示名清洗（2026-12-21 三批：段名显示层支持中文）。
+
+    显示名与目录名分层——目录名仍受 _SEG_NAME_RE 英文白名单约束（系统调用
+    不变），显示名允许中文（便于用户在创建规则时识别片段内容）。清洗=去首尾
+    空白；空串=未设置（前端回退目录名）；超 64 字符拒绝（与目录名长度上限
+    对齐，UI 输入约束同值）。
+    """
+    name = str(display or "").strip()
+    if len(name) > 64:
+        raise MaterialError(
+            f"problem=显示名过长；cause={len(name)} 字符；"
+            "fix=显示名不超过 64 字符")
+    return name
 
 
 # ----------------------------------------------------------------------
@@ -105,9 +122,10 @@ def get_material_meta(segment: str) -> dict:
 
 
 def set_material_meta(segment: str, **fields) -> dict:
-    """更新单素材元数据（改类型/口型重处理/背景换绑共用入口；R-dsg3）。
+    """更新单素材元数据（改类型/口型重处理/背景换绑/显示名共用入口；R-dsg3）。
 
-    白名单字段写入；未知字段拒绝（枚举校验：type 值域）。返回更新后全量。
+    白名单字段写入；未知字段拒绝（枚举校验：type 值域；display 长度）。
+    返回更新后全量。
     """
     unknown = set(fields) - set(_META_DEFAULTS)
     if unknown:
@@ -118,6 +136,9 @@ def set_material_meta(segment: str, **fields) -> dict:
         raise MaterialError(
             f"problem=素材类型值域外；cause={fields['type']!r}；"
             f"fix=仅允许 {'/'.join(_VALID_MATERIAL_TYPES)}")
+    if "display" in fields:
+        fields = dict(fields)
+        fields["display"] = normalize_display_name(fields["display"]) or None
     with _META_LOCK:
         meta = _load_meta()
         entry = meta.get(segment) or {}
@@ -441,18 +462,23 @@ def _set_task(**kw) -> None:
 
 def publish_material(config: dict, video_path: str, segment: str,
                      device: str = "cuda", material_type: str = "main",
-                     lip_flag: bool = True, background: str = None) -> dict:
+                     lip_flag: bool = True, background: str = None,
+                     display: str = None) -> dict:
     """发起素材添加（后台线程执行；单飞行）。返回任务快照（含排队失败原因）。
 
     R-ceo3/R-ceo2：material_type∈{enter,main,exit}（D1 三分类）；
     lip_flag=口型推理勾选（True→crop_head_video 完整人脸链；False→桩四件套，
-    T2/R-eng4①）；background=可选背景画布图（uc3a/R-dsg11，None=默认背景）。
+    T2/R-eng4①）；background=可选背景画布图（uc3a/R-dsg11，None=默认背景）；
+    display=可选中文显示名（2026-12-21 三批：目录名仍英文白名单，显示名入
+    sidecar 供前端展示，None=回退目录名）。
     """
     segment = str(segment or "").strip()
     if not _SEG_NAME_RE.match(segment):
         raise MaterialError(
             "problem=素材段名非法；cause=仅允许字母/数字/下划线/短横线（1-64 位）；"
-            "fix=修改段名（将作为 orifra/ 目录名，编排里按此名引用）")
+            "fix=修改段名（将作为 orifra/ 目录名，编排里按此名引用；"
+            "中文请走显示名，目录名可留空由文件名派生）")
+    display = normalize_display_name(display) or None
     if material_type not in _VALID_MATERIAL_TYPES:
         raise MaterialError(
             f"problem=素材类型值域外；cause={material_type!r}；"
@@ -494,7 +520,7 @@ def publish_material(config: dict, video_path: str, segment: str,
                       "started_at": time.time(), "finished_at": None})
     threading.Thread(target=_publish_worker,
                      args=(config, str(video_path), segment, device,
-                           material_type, bool(lip_flag), background),
+                           material_type, bool(lip_flag), background, display),
                      daemon=True).start()
     return get_task_status()
 
@@ -509,10 +535,11 @@ def _training_running() -> bool:
 
 def _publish_worker(config: dict, video_path: str, segment: str,
                     device: str, material_type: str = "main",
-                    lip_flag: bool = True, background: str = None) -> None:
+                    lip_flag: bool = True, background: str = None,
+                    display: str = None) -> None:
     try:
         _publish_sync(config, video_path, segment, device,
-                      material_type, lip_flag, background)
+                      material_type, lip_flag, background, display)
         _set_task(state="done", stage="完成", ok=True,
                   message=f"素材 '{segment}' 已上线",
                   finished_at=time.time())
@@ -526,7 +553,8 @@ def _publish_worker(config: dict, video_path: str, segment: str,
 
 def _publish_sync(config: dict, video_path: str, segment: str,
                   device: str, material_type: str = "main",
-                  lip_flag: bool = True, background: str = None) -> None:
+                  lip_flag: bool = True, background: str = None,
+                  display: str = None) -> None:
     ed_root = realface_root()
     char_dir = resolve_character_dir(config)
     stage = staging_dir(segment)
@@ -675,6 +703,8 @@ def _publish_sync(config: dict, video_path: str, segment: str,
         "composite": True,
         "server_background": bg_char_path,  # A 方案契约：character_dir/backgrounds/ 路径
     })
+    if display:
+        meta_fields["display"] = str(display)  # 显示名（中文；None=回退目录名）
     set_material_meta(segment, **meta_fields)
 
     # 7) 预览缩略（R-dsg11 D2-6：首帧+背景合成，S 级；PIL 在主环境可用）
@@ -968,7 +998,8 @@ def register_material_routes(app, config) -> None:
                 device=str(payload.get("device", "cuda")),
                 material_type=str(payload.get("material_type", "main")),
                 lip_flag=bool(payload.get("lip_flag", True)),
-                background=payload.get("background") or None)
+                background=payload.get("background") or None,
+                display=payload.get("display") or None)
         except MaterialError as e:
             raise HTTPException(status_code=422, detail={"message": str(e)})
         return {"accepted": True, "task": task}
