@@ -127,13 +127,20 @@ def _run_binding_child() -> bool:
 
         created = []
         _real_select = nui.select
+        _real_input = nui.input
 
         def _recording_select(*a, **k):
             el = _real_select(*a, **k)
             created.append(el)
             return el
 
+        def _recording_input(*a, **k):
+            el = _real_input(*a, **k)
+            created.append(el)
+            return el
+
         nui.select = _recording_select
+        nui.input = _recording_input
 
         config = {"api_port": 8082, "choreography": _TWO_RULES}
 
@@ -153,6 +160,7 @@ def _run_binding_child() -> bool:
             await user.open("/choreo-binding")
 
         nui.select = _real_select
+        nui.input = _real_input
 
         # 按标签定位四个序列下拉（每规则各一；创建序=规则序）
         def _selects(label):
@@ -164,6 +172,17 @@ def _run_binding_child() -> bool:
         r1_switch = _selects("切换方式（主线）")[0]
         r1_exit = _selects("离场（可选）")[0]
 
+        # 模拟用户在规则 1（非末位）编辑参数：匹配值（FormField.create_input
+        # = ui.input；2026-12-21 回归批次补充——用户措辞「编辑已有规则的参数」）
+        def _inputs(label_prefix):
+            return [el for el in created
+                    if getattr(el, "label", "") and
+                    str(getattr(el, "label", "")).startswith(label_prefix)]
+
+        r1_match = _inputs("匹配值")[0]
+        r2_match = _inputs("匹配值")[1]
+        r1_match._handle_value_change("NEW_KEYWORD")
+
         # 模拟用户在规则 1（非末位）改三段+切换方式
         r1_enter._handle_value_change("NEW_E")
         r1_main._handle_value_change("NEW_M")
@@ -171,6 +190,11 @@ def _run_binding_child() -> bool:
         r1_exit._handle_value_change("NEW_X")
 
         rules = config["choreography"]["rules"]
+        assert rules[0]["match"] == "NEW_KEYWORD", (
+            f"规则1匹配值修改丢失（落点={rules[0]['match']}）——参数输入闭包未绑定 rule")
+        assert rules[1]["match"] == "hi", (
+            f"末位规则被误写（match={rules[1]['match']}）")
+        assert r2_match.value == "hi"
         assert rules[0]["sequence"]["enter"]["segment"] == "NEW_E", (
             f"规则1上场修改丢失（落点={rules[0]['sequence']['enter']['segment']}）"
             "——序列下拉 on_change 闭包未绑定 seq（晚绑定写进末位规则）")
@@ -303,6 +327,142 @@ def test_hot_restart_no_peripheral_exception_for_cam_daemon(tmp_path, monkeypatc
         for c in nicegui_ui.NOTIFY_CALLS), "cam_daemon 计划内停服仍弹 notify"
 
 
+def _run_delete_child() -> bool:
+    """子进程断言主体：删除规则 → 断言配置落盘 → 重载不再出现。
+
+    2026-12-21 用户实测回归（部署已在 b0ffac29）：删除只改页面快照
+    choreo_node，持久化依赖用户手动点「应用」——删除后刷新页面规则重现。
+    守卫=点删除按钮 → 自动走应用链（main 不可达=降级窄写）→ tmp 落盘
+    断言 + 重载断言。
+    """
+    import asyncio
+    import json as _json
+    import tempfile
+
+    async def _delete_and_assert() -> None:
+        import nicegui.ui as nui
+        from nicegui.testing.user_simulation import user_simulation
+        import requests as _requests
+
+        import frontend.config.settings as _settings
+        import frontend.ui.tabs.choreography as ch
+
+        ch._copy = SimpleNamespace(deepcopy=lambda x: x)
+
+        created = []
+        buttons = []
+        _real_select = nui.select
+        _real_button = nui.button
+
+        def _recording_select(*a, **k):
+            el = _real_select(*a, **k)
+            created.append(el)
+            return el
+
+        def _recording_button(*a, **k):
+            el = _real_button(*a, **k)
+            buttons.append(el)
+            return el
+
+        nui.select = _recording_select
+        nui.button = _recording_button
+
+        # main 不可达 → 走 webui 降级窄写（守卫断言的就是这条落盘链）
+        real_post = _requests.post
+
+        def _conn_refused(*a, **k):
+            raise _requests.exceptions.ConnectionError("refused")
+
+        _requests.post = _conn_refused
+
+        # 隔离的 tmp config.json（webui 降级窄写的目标）；用真实 Settings
+        # init_config 指向 tmp（打桩 get_config 会被子进程内真实调用绕过）
+        node = _json.loads(_json.dumps(_TWO_RULES))
+        full_cfg = {"api_port": 8082, "choreography": node}
+        tmpdir = tempfile.mkdtemp()
+        cfg_path = os.path.join(tmpdir, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            _json.dump(full_cfg, f, ensure_ascii=False)
+
+        _settings.init_config(cfg_path)
+
+        config = {"api_port": 8082, "choreography": node}
+
+        try:
+            from nicegui import ui
+
+            async with user_simulation() as user:
+                @ui.page("/choreo-delete")
+                def _page():
+                    ch.create_choreography_tab(
+                        config=config,
+                        theme_config={"card": "", "switch_internal": ""},
+                        set_config_callback=lambda *a, **k: None,
+                    )
+
+                await user.open("/choreo-delete")
+
+                # 删除按钮定位：icon=delete，创建序=规则序（问题 2 诉求：带文字）
+                del_btns = [b for b in buttons if b._props.get("icon") == "delete"]
+                assert len(del_btns) == 2, f"删除按钮数异常：{len(del_btns)}"
+                # UI 改动诉求守卫：删除按钮必须带文字（曾仅图标不显眼）
+                label = str(del_btns[0]._props.get("label")
+                            or getattr(del_btns[0], "text", "") or "")
+                assert label == "删除", (
+                    f"删除按钮无文字（label={label!r}）——用户要求带文字按钮")
+
+                # 触发规则 1（首条）的删除按钮 click
+                # （_event_listeners 是 dict[id, Listener]；交互须在
+                # user_simulation 上下文内进行——上下文退出后 client/slot
+                # 状态不再代表生产运行态，调度任务会静默夭折）
+                from nicegui.events import GenericEventArguments
+                for l in list(del_btns[0]._event_listeners.values()):
+                    if getattr(l, "type", "") == "click" and callable(getattr(l, "handler", None)):
+                        l.handler(GenericEventArguments(sender=del_btns[0],
+                                                        client=del_btns[0].client, args={}))
+
+                # 删除即走应用链（async 任务被 handle_event 调度）——让出循环执行
+                for _ in range(50):
+                    await asyncio.sleep(0.02)
+
+                # 页面快照已删
+                rules_now = config["choreography"]["rules"]
+                assert [r["rule_id"] for r in rules_now] == ["r2"], (
+                    f"删除后页面规则={[r.get('rule_id') for r in rules_now]}")
+                # 配置落盘（降级窄写目标=tmp config.json）
+                with open(cfg_path, encoding="utf-8") as f:
+                    disk = _json.load(f)
+                disk_rules = (disk.get("choreography") or {}).get("rules") or []
+                assert [r["rule_id"] for r in disk_rules] == ["r2"], (
+                    f"删除未落盘（磁盘规则={[r.get('rule_id') for r in disk_rules]}）——"
+                    "删除只改 UI 未写配置（用户实测：刷新页面规则重现）")
+                # 重载页面状态不再出现（新快照读盘面）
+                reloaded = _json.loads(_json.dumps(disk["choreography"]))
+                assert all(r["rule_id"] != "r1" for r in reloaded["rules"])
+        finally:
+            nui.select = _real_select
+            nui.button = _real_button
+            _requests.post = real_post
+
+    return asyncio.run(_delete_and_assert())
+
+
+def test_rule_delete_persists_and_button_has_text():
+    """守卫（2026-12-21 回归批次）：删除规则必须走应用链落盘（重载不再出现）；
+    删除按钮必须带文字（用户直接 UI 诉求）。子进程隔离沿 smoke 模式。"""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = ROOT + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    r = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "--delete-child"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=180, env=env, cwd=ROOT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert r.returncode == 0, (
+        f"删除持久化守卫子进程失败（rc={r.returncode}）"
+        + str(getattr(r, "stdout", "")[-2000:]) + str(getattr(r, "stderr", "")[-2000:]))
+
+
 if __name__ == "__main__":
     if "--binding-child" in sys.argv:
         try:
@@ -311,5 +471,13 @@ if __name__ == "__main__":
             print(f"[binding] FAILED: {e}", file=sys.stderr)
             sys.exit(1)
         print("[binding] ok", file=sys.stderr)
+        sys.exit(0)
+    if "--delete-child" in sys.argv:
+        try:
+            _run_delete_child()
+        except AssertionError as e:
+            print(f"[delete] FAILED: {e}", file=sys.stderr)
+            sys.exit(1)
+        print("[delete] ok", file=sys.stderr)
         sys.exit(0)
     sys.exit(0)

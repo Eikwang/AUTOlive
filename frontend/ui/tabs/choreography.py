@@ -739,8 +739,9 @@ def create_choreography_tab(
                                 "他键触发清零），从第 N 次起的触发使用该档片段"
                                 "（示例：档位一 1 次/档位二 4 次/"
                                 "档位三 7 次 → 第 1~3 次档一、第 4~6 次档二、第 7 次起档三）")
-                            ui.button(icon="delete", on_click=lambda i=idx: _delete_rule(i)).props(
-                                "outline color=negative dense").tooltip("删除本规则")
+                            ui.button("删除", icon="delete",
+                                      on_click=lambda i=idx: _delete_rule_and_apply(i)).props(
+                                "outline color=negative dense").tooltip("删除本规则（立即生效并保存）")
                     # 第二行：上场|主线|切换方式|离场 一行四参数（2026-10-27 用户裁决重排；
                     # 时长/音轨删除——新语义由系统接管，存量语义重存后自动转换）
                     seq = rule.setdefault("sequence", {})
@@ -876,13 +877,34 @@ def create_choreography_tab(
             return
         _render_rules()
 
-    def _delete_rule(idx: int):
+    def _remove_rule(idx: int):
         try:
             rule = choreo_node["rules"].pop(idx)
             _rule_expanded.discard(id(rule))  # 显式回收，防 id 复用误命中
+            return rule
         except Exception:
+            return None
+
+    def _delete_rule(idx: int):
+        if _remove_rule(idx) is None:
             return
         _render_rules()
+
+    async def _delete_rule_and_apply(idx: int):
+        """删除规则并立即走应用链（2026-12-21 用户实测根修）：原删除只改
+        页面快照 choreo_node，持久化依赖用户手动点「应用」且无提示——删除
+        后刷新页面规则重现（用户实测复现）。删除语义=即时生效（与规则修改
+        同一验收口径），复用 _apply_choreography 的校验+热生效+落盘链
+        （main 可达走主写者，不可达降级窄写，两路均有 notify 反馈）。
+        重渲染必须放在应用之后：本协程运行在删除按钮所在 slot 上下文里，
+        先重渲染会销毁该 slot，应用链的 ui.notify 随即抛 RuntimeError
+        （探针实测复现），删除反馈丢失。"""
+        if _remove_rule(idx) is None:
+            return
+        try:
+            await _apply_choreography()
+        finally:
+            _render_rules()
 
     def _add_rule():
         """新增规则并自动展开进入编辑态（2026-11-05 修复：曾新建后呈折叠态

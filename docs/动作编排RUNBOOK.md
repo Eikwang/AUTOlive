@@ -14,7 +14,9 @@
 刷新可用段 → 配规则 → 点「应用」（=校验+热生效+写回 config，序列执行中会拒绝 409；
 **初始关闭状态点「应用」启用=worker 热启动（GAP-1 修复），返回体含 worker_started/ready 字段**）。
 状态条实时显示执行中规则/步骤/情绪档/计数/降级/重排待执行/步剩余秒（GAP-4）。
-配置后可用「模拟触发」（§5）即时验证，无需等待真实礼物。
+配置后可用「模拟触发」（§5）即时验证，无需等待真实礼物。**规则删除（「删除」按钮）
+即时生效**：点删除即走应用链（校验+热生效+落盘，main 未启动自动降级窄写 config），
+无需再点「应用」（2026-12-21 根修）；规则内容修改与新增仍需点「应用」。
 
 **启用步骤（方式二：手编 config）**：
 1. EDTalk realtime_serve 运行中（编排前置 = `is_edtalk_active`，本地播放模式不适用——§3 边界）
@@ -142,6 +144,7 @@ curl -s http://127.0.0.1:8082/choreography/status
 | 模拟触发未生效 | problem=模拟触发被拒绝；cause=reason 字段（no_match/below_min_price/queued/queued_full/in_progress/disabled——见 decide_trigger docstring；type_throttled 已退役）；fix=按响应体 fix 字段处置 |
 | 修改已有规则不生效/重启回原配置 | problem=规则编辑未落进被编辑规则；cause=序列下拉 on_change 闭包晚绑定（2026-12-21 根修：s=seq 默认参绑定，守卫 test_choreo_user_edits_20261221.py）；fix=升级后重新编辑并应用 |
 | 添加素材显示文件名而非填写的段名 | problem=单选填写段名被忽略；cause=段名规划缺「单选且填写=直接使用」分支（2026-12-21 根修：_plan_material_names）；fix=升级后重填段名（仅字母/数字/下划线/短横线，纯中文不支持——段名即素材目录名） |
+| 删除规则后刷新页面规则又出现 | problem=删除未持久化；cause=删除只改页面快照，落盘依赖手动「应用」（2026-12-21 根修：删除即走应用链，守卫 test_choreo_user_edits_20261221.py::test_rule_delete_persists_and_button_has_text）；fix=升级后删除即生效，无需再点「应用」 |
 
 **回滚**：`choreography.enable=false` + 重启（分钟级）；模块隔离，git revert 可整体退役。
 
@@ -164,3 +167,11 @@ curl -s http://127.0.0.1:8082/choreography/status
    my_subprocesses 被监控报「外围程序退出」。修复=cam_daemon 入 stop_programs ②
    计划内停服清单（kill+句柄出表，监控静默——受控退出不再算异常；既有异常条目
    保留不清理，重启清空列表的备选方案未采纳）。
+4. **删除规则即时生效**（用户实测：删除后刷新页面规则重现——部署在含批次 1-3 的
+   b0ffac29 上复现，独立缺陷）：根因=`_delete_rule` 只对页面快照 `choreo_node`
+   pop 并重渲染，持久化完全依赖用户手动点「应用」且无提示。修复=删除按钮改走
+   `_delete_rule_and_apply`：先 pop，再 `await _apply_choreography()`（校验+热生效+
+   落盘链，main 不可达自动降级窄写），重渲染放应用之后（协程运行在按钮 slot 上下文，
+   先重渲染会销毁 slot 使应用链 notify 抛 RuntimeError——探针实测复现）。
+   同批次：删除按钮改带文字（`ui.button("删除", icon="delete", ...)`，用户直接 UI 诉求，
+   曾仅图标不显眼）；新增规则与档位增删仍走手动「应用」（未列入本批次口径）。
