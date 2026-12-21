@@ -140,5 +140,27 @@ curl -s http://127.0.0.1:8082/choreography/status
 | 编排器无响应 | problem=worker 未启动；cause=enable=false 或 EDTalk 客户端缺失；fix=检查配置与 EDTalk 启用状态 |
 | 已启用但状态条显示 worker 未运行 | problem=worker 启动失败或死亡；cause=见启动日志 `[编排] worker 启动失败` 三段式；fix=按日志修复后管理页重新「应用」（热启动） |
 | 模拟触发未生效 | problem=模拟触发被拒绝；cause=reason 字段（no_match/below_min_price/queued/queued_full/in_progress/disabled——见 decide_trigger docstring；type_throttled 已退役）；fix=按响应体 fix 字段处置 |
+| 修改已有规则不生效/重启回原配置 | problem=规则编辑未落进被编辑规则；cause=序列下拉 on_change 闭包晚绑定（2026-12-21 根修：s=seq 默认参绑定，守卫 test_choreo_user_edits_20261221.py）；fix=升级后重新编辑并应用 |
+| 添加素材显示文件名而非填写的段名 | problem=单选填写段名被忽略；cause=段名规划缺「单选且填写=直接使用」分支（2026-12-21 根修：_plan_material_names）；fix=升级后重填段名（仅字母/数字/下划线/短横线，纯中文不支持——段名即素材目录名） |
 
 **回滚**：`choreography.enable=false` + 重启（分钟级）；模块隔离，git revert 可整体退役。
+
+## 7. 2026-12-21 用户实测三问题根修批次
+
+1. **素材段名单选填写生效**（用户报障：填写段名后前端仍显示视频文件名）：
+   段名规划提为纯函数 `_plan_material_names`（frontend/ui/tabs/choreography.py），
+   补齐「单选且填写=直接使用（清洗为后端白名单 ^[A-Za-z0-9_-]{1,64}$）」分支；
+   清洗后为空（纯中文段名——段名即素材目录名，后端不支持）回退文件名派生并 notify 提示。
+2. **已有规则可修改**（用户报障：修改已有规则点应用显示已保存/已生效，刷新与重启后回到原配置）：
+   根因=规则序列四下拉（上场/主线/切换方式/离场）on_change 闭包晚绑定——裸引用
+   `seq` 在 `_render_rules` 循环后恒指向末位规则，非末位规则的段修改实际写进末位
+   规则，应用提交的是未修改数据（运行中=假生效、落盘=旧值、重启=回原配置）。
+   修复=默认参绑定（`s=seq`，沿同函数 r=rule/tr=tier 既有模式）。持久化/热生效/
+   重启装载链本身无缺陷（11:26-11:33 写盘审计与重启装载日志实证），修编辑落点即全链通。
+3. **热重启异常堆积**（用户报障：每次热重启前端多一条「realface_cam_daemon 外围程序
+   退出（exit=15）」）：根因=stop_programs 未按设计注释显式停 cam_daemon，其被
+   `_reap_orphan_processes` 按 cmdline 特征（realtime_serve+仓库根路径）收尸误杀
+   （psutil kill 在 Windows=TerminateProcess(SIGTERM)→实测退出码 15），死句柄滞留
+   my_subprocesses 被监控报「外围程序退出」。修复=cam_daemon 入 stop_programs ②
+   计划内停服清单（kill+句柄出表，监控静默——受控退出不再算异常；既有异常条目
+   保留不清理，重启清空列表的备选方案未采纳）。
