@@ -35,6 +35,64 @@ from frontend.ui.components.config_helper import get_nested_value
 from frontend.ui.components.local_file_picker import LocalFilePicker
 
 
+def _derive_segment_name(video_path: str, used: set) -> str:
+    """段名缺省派生：视频文件名清洗为段名白名单字符（批内去重）。
+
+    后端段名白名单=^[A-Za-z0-9_-]{1,64}$，非白名单字符替换为下划线，
+    清洗后为空则用时间戳兜底。（2026-12-21 提升为模块级：_plan_material_names
+    纯函数复用；行为逐行不变。）
+    """
+    stem = os.path.splitext(os.path.basename(video_path))[0]
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", stem).strip("_")[:64]
+    if not name:
+        name = "mat_" + time.strftime("%Y%m%d%H%M%S")
+    candidate, i = name, 2
+    while candidate in used:
+        candidate = f"{name}_{i}"
+        i += 1
+    used.add(candidate)
+    return candidate
+
+
+def _sanitize_segment_name(name: str) -> str:
+    """用户填写段名清洗为后端白名单字符（^[A-Za-z0-9_-]{1,64}$）。
+
+    非白名单字符替换为下划线、首尾下划线剥离、截断 64 位；清洗后为空
+    （如纯中文段名——段名即 orifra/ 目录名，后端不支持中文）返回空串，
+    调用方回退文件名派生并提示。
+    """
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", str(name or "").strip()).strip("_")[:64]
+    return name
+
+
+def _plan_material_names(videos: list, seg_input: str) -> list:
+    """段名规划纯函数（2026-12-21 根修：单选且填写=直接使用）。
+
+    规则（与卡片 1 说明文案一致）：
+    - 留空 → 视频文件名派生（单选/多选一致，批内去重）；
+    - 多选且填写 → 段名作前缀（前缀_1.._N，逐个清洗）；
+    - 单选且填写 → 直接使用清洗后的段名——曾缺失此分支（ternary 只写了
+      前缀与派生两形态），用户填写的段名恒被文件名派生名覆盖（用户实测
+      「填写了片段名字，添加后显示的依然是视频文件名」）。
+
+    Returns: [(segment, video_path), ...]，与 _publish_material 消费序一致。
+    """
+    seg_input = str(seg_input or "").strip()
+    cleaned = _sanitize_segment_name(seg_input) if seg_input else ""
+    prefix_mode = len(videos) > 1 and bool(cleaned)
+    used: set = set()
+    plan = []
+    for i, v in enumerate(videos, start=1):
+        if prefix_mode:
+            seg = f"{cleaned}_{i}"
+        elif cleaned:
+            seg = cleaned
+        else:
+            seg = _derive_segment_name(v, used)
+        plan.append((seg, v))
+    return plan
+
+
 def _persist_choreo_node_fallback(node: dict, config_path: str = None) -> tuple:
     """main 进程不可达时的降级持久化（webui 进程窄写者；2026-11-04 二批）。
 
@@ -120,6 +178,7 @@ def create_choreography_tab(
         ui.label("选本地视频（可多选批量处理）→ 指定类型（上场/主线/离场，整批共用）→ "
                  "口型推理预处理开关决定预处理链（开启=拆帧+人脸检测；关闭=仅拆序列帧，"
                  "播放时作画外音直通）→ 上线。素材段名可留空（用视频文件名作段名）；"
+                 "单选时填写则直接使用该段名（仅允许字母/数字/下划线/短横线）；"
                  "批量处理按队列逐个执行，预处理耗时与视频长度成正比，"
                  "完成自动出现在下方素材列表").style(
             "color: var(--text-hint); font-size: var(--font-size-body)")
@@ -149,23 +208,6 @@ def create_choreography_tab(
                     "\n".join(str(p) for p in result)).style(
                     "color: var(--text-body); font-size: var(--font-size-body)")
 
-        def _derive_segment_name(video_path: str, used: set) -> str:
-            """段名缺省派生：视频文件名清洗为段名白名单字符（批内去重）。
-
-            后端段名白名单=^[A-Za-z0-9_-]{1,64}$，非白名单字符替换为下划线，
-            清洗后为空则用时间戳兜底。
-            """
-            stem = os.path.splitext(os.path.basename(video_path))[0]
-            name = re.sub(r"[^A-Za-z0-9_-]", "_", stem).strip("_")[:64]
-            if not name:
-                name = "mat_" + time.strftime("%Y%m%d%H%M%S")
-            candidate, i = name, 2
-            while candidate in used:
-                candidate = f"{name}_{i}"
-                i += 1
-            used.add(candidate)
-            return candidate
-
         with ui.row().style("width:100%;align-items:center;gap:10px"):
             mat_pick_btn = ui.button("选择视频文件", icon="movie", on_click=_open_video_picker).props("outline")
             # 「添加素材」与「选择视频文件」并列同行（2026-11-05 用户要求）；
@@ -176,7 +218,7 @@ def create_choreography_tab(
                 "max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap")
         with ui.grid(columns=3):
             mat_seg_input = FormField.create_input(
-                label='素材段名（可选：留空=用视频文件名；多选时填写=作段名前缀）',
+                label='素材段名（可选：留空=用视频文件名；单选填写=直接使用该名；多选填写=作段名前缀）',
                 value="", style="width:100%;")
             mat_type_select = FormField.create_select(
                 label='素材类型（规则步骤按此过滤候选）',
@@ -207,24 +249,29 @@ def create_choreography_tab(
                 ui.notify(position="top", type="warning", message="先选择视频文件")
                 return
             seg_input = (mat_seg_input.value or "").strip()
-            # 段名规划：留空=视频文件名派生（单选/多选一致）；
-            # 多选且填写=作为前缀（前缀_1.._N），单选且填写=直接使用
-            used: set = set()
-            prefix_mode = len(videos) > 1 and bool(seg_input)
-            plan = []
-            for i, v in enumerate(videos, start=1):
-                seg = f"{seg_input}_{i}" if prefix_mode else _derive_segment_name(v, used)
-                plan.append((v, seg))
-            if prefix_mode:
+            # 段名规划（2026-12-21 根修：单选且填写=直接使用）——原内联
+            # ternary 只实现了「多选=前缀」与「留空=文件名派生」，单选填写
+            # 的段名被静默忽略（用户实测恒显示视频文件名）。规划提为纯函数
+            # _plan_material_names（守卫 tests/test_choreo_user_edits_20261221.py）。
+            # 清洗后为空（如纯中文段名——后端白名单不支持）回退文件名派生并提示。
+            cleaned = _sanitize_segment_name(seg_input) if seg_input else ""
+            plan = _plan_material_names(videos, seg_input)
+            if seg_input and not cleaned:
+                first_seg = plan[0][0] if plan else ""
+                ui.notify(position="top", type="warning", duration=8,
+                          message=f"填写的段名含后端不支持的字符（段名即素材目录名，"
+                                  f"仅允许字母/数字/下划线/短横线），已回退为文件名派生"
+                                  f"「{first_seg}」；请改用合法段名后重新添加")
+            elif len(videos) > 1 and cleaned:
                 ui.notify(position="top", type="info", duration=6,
-                          message=f"批量模式：段名使用前缀 {seg_input}_1.._{len(videos)}")
+                          message=f"批量模式：段名使用前缀 {cleaned}_1.._{len(videos)}")
             total = len(plan)
             _batch_running[0] = True
             mat_add_btn.set_enabled(False)  # 整批单飞行：处理中禁用防叠发
             ok_segs, fails = [], []
             try:
                 import requests
-                for idx, (video, seg) in enumerate(plan, start=1):
+                for idx, (seg, video) in enumerate(plan, start=1):
                     mat_task_label.set_text(f"[{idx}/{total}] 提交：{seg}……")
                     try:
                         resp = await asyncio.to_thread(
@@ -702,8 +749,13 @@ def create_choreography_tab(
                             options=_seg_options(str((seq.get("enter") or {}).get("segment", "")), "enter"),
                             value=str((seq.get("enter") or {}).get("segment", "")) or None,
                             label="上场（可选）", clearable=True,
-                            on_change=lambda e: (seq.setdefault("enter", {})
-                                                 .__setitem__("segment", e.value or "")),
+                            # s=seq 默认参绑定（2026-12-21 根修）：裸引用 seq 是
+                            # _render_rules 函数级单绑定——循环结束后所有规则的
+                            # 序列下拉闭包恒指向末位规则，非末位规则的段修改
+                            # 实际写进末位规则（应用提交未修改数据=假生效/重启
+                            # 回原配置）。沿本函数 r=rule/tr=tier 绑定模式。
+                            on_change=lambda e, s=seq: (s.setdefault("enter", {})
+                                                        .__setitem__("segment", e.value or "")),
                         ).style("min-width:200px;flex:1").tooltip(
                             "过渡片段（可空=跳过该步，默认画面→主线直连）；固定播完接主线，不设切换方式；"
                             "标「画外音」的段播放时画面原样+语音照常")
@@ -711,8 +763,8 @@ def create_choreography_tab(
                             options=_seg_options(str((seq.get("main") or {}).get("segment", "")), "main"),
                             value=str((seq.get("main") or {}).get("segment", "")) or None,
                             label="主线（必选）",
-                            on_change=lambda e: (seq.setdefault("main", {})
-                                                 .__setitem__("segment", e.value or "")),
+                            on_change=lambda e, s=seq: (s.setdefault("main", {})
+                                                        .__setitem__("segment", e.value or "")),
                         ).style("min-width:200px;flex:1").tooltip(
                             "主线片段必选；候选=主线素材∪已引用段∪服务可用段")
                         ui.select(
@@ -720,8 +772,8 @@ def create_choreography_tab(
                                      "immediate": "立刻切换（触发即切）"},
                             value=str((seq.get("main") or {}).get("switch_at", "segment_end")),
                             label="切换方式（主线）",
-                            on_change=lambda e: (seq.setdefault("main", {})
-                                                 .__setitem__("switch_at", e.value)),
+                            on_change=lambda e, s=seq: (s.setdefault("main", {})
+                                                        .__setitem__("switch_at", e.value)),
                         ).style("min-width:180px").tooltip(
                             "无缝切换=等当前片段播放完成后再切换；且主线完整播放后才"
                             "响应其它规则（主线播完→旧离场→新规则入场）；"
@@ -730,8 +782,8 @@ def create_choreography_tab(
                             options=_seg_options(str((seq.get("exit") or {}).get("segment", "")), "exit"),
                             value=str((seq.get("exit") or {}).get("segment", "")) or None,
                             label="离场（可选）", clearable=True,
-                            on_change=lambda e: (seq.setdefault("exit", {})
-                                                 .__setitem__("segment", e.value or "")),
+                            on_change=lambda e, s=seq: (s.setdefault("exit", {})
+                                                        .__setitem__("segment", e.value or "")),
                         ).style("min-width:200px;flex:1").tooltip(
                             "过渡片段（可空=主线播完直接回默认画面）；固定播完接下一步，不设切换方式")
                     # 档位编辑器（R-dsg4 D2-1/2/3/4：第 1 行=基础档同源，第 2 行起=覆盖档）

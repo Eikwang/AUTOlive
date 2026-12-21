@@ -1883,8 +1883,15 @@ class AutoliveApp:
                     logger.error(f"[stop] 托管服务 {svc.name} 停止失败（继续）: {e}")
         except Exception as e:
             logger.warning(f"[stop] ServiceRegistry 不可用（跳过①）: {e}")
-        # ②外围程序（realface/fastrag——原实现漏停的直接根源）
-        for name in ("realface_realtime", "fastrag"):
+        # ②外围程序（realface/fastrag/cam_daemon——原实现漏停 realface 与
+        #   cam_daemon 的直接根源）。cam_daemon 2026-12-21 根修加入：设计注释
+        #   「独立 ManagedProcess 注册，stop_programs 独立停止」从未接线，其
+        #   cmdline 含 realtime_serve 特征+仓库根路径，被下方④收尸按孤儿误杀
+        #   （psutil kill 在 Windows=TerminateProcess(SIGTERM) → exit=15），
+        #   死句柄滞留 my_subprocesses 被监控报「外围程序退出（exit=15）」——
+        #   每次热重启累积一条（用户实测 4 次重启 4 条）。显式停+句柄出表=
+        #   计划内停服，监控静默（fastrag 计划内停服同款语义）。
+        for name in ("realface_realtime", "realface_cam_daemon", "fastrag"):
             self.stop_program(name)
         # ③主系统树
         self.stop_program("main")
