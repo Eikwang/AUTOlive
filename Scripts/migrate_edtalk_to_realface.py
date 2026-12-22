@@ -24,7 +24,25 @@ import subprocess
 import sys
 import time
 
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_THIS = os.path.abspath(__file__)
+_PARENT = os.path.dirname(_THIS)
+
+
+def _resolve_repo_root() -> str:
+    """安装根解析：仓库 Scripts/ 布局与发行包根平铺布局双兼容（Eng F14）。
+
+    仓库内：Scripts/x.py → 父目录即仓库根。发行包：build_dist ROOT_FILES 按
+    basename 平铺到包根，脚本与 AUTOlive.exe/runtime312 同级——安装根=脚本
+    所在目录（此前固定取祖父目录，包内解析到盘根，升级命令必败）。"""
+    for candidate in (_PARENT, os.path.dirname(_PARENT)):
+        if (os.path.isdir(os.path.join(candidate, 'models'))
+                and (os.path.isfile(os.path.join(candidate, 'AUTOlive.exe'))
+                     or os.path.isdir(os.path.join(candidate, 'runtime312')))):
+            return candidate
+    return os.path.dirname(_PARENT)
+
+
+REPO = _resolve_repo_root()
 
 PAIRS = [
     ('models/edtalk', 'models/realface'),
