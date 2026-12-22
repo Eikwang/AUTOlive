@@ -191,12 +191,16 @@ def handler(monkeypatch):
     return EventHandler(mh), mh
 
 
-def _fake_choreo(accepted=False, raises=False):
+def _fake_choreo(accepted=False, raises=False, reason=None):
+    """编排桩（2026-12-22 用户实测根修批次）：消费点改用判定细分版
+    on_dynamic_text_reason（回退收紧为仅 no_match），桩返回 (accepted, reason)。"""
     ch = MagicMock()
     if raises:
-        ch.on_dynamic_text = MagicMock(side_effect=Exception("编排器异常"))
+        ch.on_dynamic_text_reason = MagicMock(side_effect=Exception("编排器异常"))
     else:
-        ch.on_dynamic_text = MagicMock(return_value=accepted)
+        ch.on_dynamic_text_reason = MagicMock(return_value=(
+            accepted, reason or ("accepted" if accepted else "no_match")))
+    ch.on_dynamic_text = MagicMock(return_value=accepted)
     return ch
 
 
@@ -214,7 +218,7 @@ class TestHandlerConsumption:
                 "content": "这款水杯的容量是550ml.比水壶还大", "choreo_keyword": "水杯"}
         eh.idle_time_task_handle(data)
         mh.keyword_recognize.assert_not_called()
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "水杯", completion_text="这款水杯的容量是550ml.比水壶还大")
         mh.audio_synthesis_handle.assert_called_once()
         sent = mh.audio_synthesis_handle.call_args[0][0]
@@ -230,7 +234,7 @@ class TestHandlerConsumption:
         data = {"platform": "douyin", "username": "闲时任务",
                 "content": "照常播放的文案", "choreo_keyword": "未命中词"}
         eh.idle_time_task_handle(data)
-        assert [c.args[0] for c in fake.on_dynamic_text.call_args_list] == [
+        assert [c.args[0] for c in fake.on_dynamic_text_reason.call_args_list] == [
             "未命中词", "照常播放的文案"]
         mh.keyword_recognize.assert_not_called()
         mh.audio_synthesis_handle.assert_called_once()
@@ -244,7 +248,37 @@ class TestHandlerConsumption:
         data = {"platform": "douyin", "username": "闲时任务",
                 "content": "文案部分", "choreo_keyword": "命中词"}
         eh.idle_time_task_handle(data)
-        assert fake.on_dynamic_text.call_count == 1
+        assert fake.on_dynamic_text_reason.call_count == 1
+
+    def test_in_progress_does_not_fall_back(self, handler, monkeypatch):
+        """2026-12-22 用户实测根修批次：关键词命中但 main 未完成（in_progress）
+        不回退整段文案——整段文案含其它关键词，回退会误触发他规则
+        （log 实证 2026-12-22 10:27:02：关键词命中 new_rule in_progress 后
+        回退误匹配「测试一」登记抢占）。"""
+        eh, mh = handler
+        import utils.orchestration as orch_mod
+        fake = _fake_choreo(False, reason="in_progress")
+        monkeypatch.setattr(orch_mod, "get_choreographer", lambda: fake)
+        data = {"platform": "douyin", "username": "闲时任务",
+                "content": "第4句闲时任务测试一文案模式", "choreo_keyword": "闲时测一"}
+        eh.idle_time_task_handle(data)
+        # 仅关键词一次派发，无整段文案回退
+        assert [c.args[0] for c in fake.on_dynamic_text_reason.call_args_list] == [
+            "闲时测一"]
+        mh.audio_synthesis_handle.assert_called_once()
+
+    def test_preempt_pending_does_not_fall_back(self, handler, monkeypatch):
+        """无缝保护登记（preempt_pending）同样不回退整段文案。"""
+        eh, mh = handler
+        import utils.orchestration as orch_mod
+        fake = _fake_choreo(False, reason="preempt_pending")
+        monkeypatch.setattr(orch_mod, "get_choreographer", lambda: fake)
+        data = {"platform": "douyin", "username": "闲时任务",
+                "content": "第4句闲时任务测试一文案模式", "choreo_keyword": "闲时测一"}
+        eh.idle_time_task_handle(data)
+        assert [c.args[0] for c in fake.on_dynamic_text_reason.call_args_list] == [
+            "闲时测一"]
+        mh.audio_synthesis_handle.assert_called_once()
 
     def test_choreo_exception_does_not_block_playback(self, handler, monkeypatch):
         """正交声明：编排异常只影响画面，文案照常入播放链。"""
@@ -308,7 +342,7 @@ class TestEndToEnd:
 
         eh.idle_time_task_handle(captured["data"])
         handler_mh.keyword_recognize.assert_not_called()
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "水杯", completion_text="这款水杯的容量是550ml.比水壶还大")
         handler_mh.audio_synthesis_handle.assert_called_once()
         sent = handler_mh.audio_synthesis_handle.call_args[0][0]

@@ -1,5 +1,6 @@
 ```mermaid
 flowchart TD
+    %% 图头 v2.13.4（2026-12-22 闲时文案实测根修批次）：拓扑不变——文案源触发（dynamic_text 直投）序列挂 copy_tether，「文案播完→主线终结→离场回默认」copy_done 终结与规则类型解耦（keyword 型规则被文案触发不再按素材全时长阻塞一切触发，log 实测 main=491.64s 案例）；回执识别按单源表 COPY_SOURCE_QTYPES（trends_copywriting + idle_time_task）收编 on_audio_complete/copy_pipeline_alive/copy_groups_pending/挂起续期各判定点，闲时文案回执同样驱动文案终结；resident 让位/抢占语义零变化（copy_tether 为独立锚）；编排直投回退收紧为仅 no_match（in_progress/preempt_pending 不回退——整段文案含其它关键词会误触发他规则，动态文案 T3 同语义同步）
     %% 图头 v2.13.3（2026-12-22 闲时文案「关键词|文案」批次）：新增 Idle→Compile 带标签直投边——闲时任务-文案模式格式化条目（「关键词|文案」，单源 split_kw_copy 拆分）关键词直投编排（跳过 Keyword 中枢子串识别，文案内其它关键词不识别防误触发；未命中回退整段文案），文案部分直通播放链；无竖线条目走既有 Idle→Keyword 中枢识别链不变（brackets 随机段 [a|b] 在拆分前已解析，不误拆）
     %% 图头 v2.13.2（2026-11-17 弹幕表情漏网根修批次）：拓扑不变——Filter 清洁链 remove_emoji 升级三级处理：表情括号三族匹配上限 16→32 + 迭代剥离至不动点（嵌套 [[爱心]）+ 未闭合标签兜底（开口+短标签直达串尾/空白，覆盖平台畸形标签与 max_char_len 截断截半形态——截断先于清洁，"...[爱"漏标签汉字）+ Unicode 补带（1F000-1F2FF/2300-23FF/20E3）。抖音实测 [爱心]/[赞]/[呲牙] 标准形态原链已覆盖，漏网通道=上述四类
     %% 图头 v2.13.1（2026-11-17 动作编排审查批次，用户裁决 B/B）：拓扑不变——⑨-B 歌队列逐歌对应（on_song_started 命中不同 song 规则=直切新规则主线 hold，新规则计数+1/旧规则保留，受理 max 不收缩 deadline）；⑦-B resident 文案消费精确对齐（挂起登记 copy 锚点，trends_copywriting 完成回执挂起期登记 copy_done/恢复期 hold 精确提前结束，qtype 过滤+归一化包含守卫）；⑧ song hold 放弃补齐 queue 模式。机制注记第 7/8 条

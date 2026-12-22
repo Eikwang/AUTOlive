@@ -222,17 +222,25 @@ class PlaybackMixin:
     def copy_pipeline_alive(self) -> bool:
         """R-3（2026-12-01 用户实测二案例根修）文案消费管线活跃快照（编排
         主线循环保险丝续期数据源，provider 模式同 song_hold_alive）：两队列
-        仍有动态文案段 或 内联编组在产含文案 gid → True。锁外快照（[:] 惯例），
-        异常 fail-open False（编排侧保险丝语义保底）。"""
+        仍有文案源段 或 内联编组在产含文案 gid → True。锁外快照（[:] 惯例），
+        异常 fail-open False（编排侧保险丝语义保底）。
+
+        2026-12-22 用户实测根修批次：文案源按单源表 COPY_SOURCE_QTYPES 识别
+        （闲时文案 qtype=idle_time_task 同样计入，log 实证缺口：只认
+        trends_copywriting 时闲时文案在播=管线判死，保险丝提前收尾）。"""
+        try:
+            from utils.orchestration.choreographer import COPY_SOURCE_QTYPES
+        except Exception:
+            COPY_SOURCE_QTYPES = ("trends_copywriting", "idle_time_task")
         try:
             for e in list(self.voice_tmp_path_queue):
-                if isinstance(e, dict) and e.get("type") == "trends_copywriting":
+                if isinstance(e, dict) and e.get("type") in COPY_SOURCE_QTYPES:
                     return True
             for e in list(self.message_queue):
-                if isinstance(e, dict) and e.get("type") == "trends_copywriting":
+                if isinstance(e, dict) and e.get("type") in COPY_SOURCE_QTYPES:
                     return True
             for gid in QueueMixin._inline_groups_inflight:
-                if str(gid).startswith("trends_copywriting"):
+                if any(str(gid).startswith(qt) for qt in COPY_SOURCE_QTYPES):
                     return True
         except Exception:
             pass
@@ -2433,6 +2441,10 @@ class PlaybackMixin:
             from utils.orchestration import get_choreographer
             _choreo = get_choreographer()
             if _choreo is not None:
+                try:
+                    from utils.orchestration.choreographer import COPY_SOURCE_QTYPES
+                except Exception:
+                    COPY_SOURCE_QTYPES = ("trends_copywriting", "idle_time_task")
                 _group_pending = 0
                 _other_group_ids = set()
                 sg = data_json.get("split_group")
@@ -2447,7 +2459,7 @@ class PlaybackMixin:
                         _other_group_ids |= {
                             d["split_group"].get("id") for d in self.message_queue
                             if isinstance(d, dict)
-                            and d.get("type") == "trends_copywriting"
+                            and d.get("type") in COPY_SOURCE_QTYPES
                             and isinstance(d.get("split_group"), dict)
                             and d["split_group"].get("id")
                             and d["split_group"].get("id") != gid}
@@ -2460,7 +2472,7 @@ class PlaybackMixin:
                         _other_group_ids |= {
                             d["split_group"].get("id") for d in self.voice_tmp_path_queue
                             if isinstance(d, dict)
-                            and d.get("type") == "trends_copywriting"
+                            and d.get("type") in COPY_SOURCE_QTYPES
                             and isinstance(d.get("split_group"), dict)
                             and d["split_group"].get("id")
                             and d["split_group"].get("id") != gid}
