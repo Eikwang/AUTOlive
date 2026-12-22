@@ -5,6 +5,28 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-22（发行 1.1.1 重新发行：native 窗口根修，#10 ca79d551）
+
+1.1.0 装机实测（目标机=开发机，WebView2 在位）：8086 可进、**无独立窗口**、双
+AUTOlive.exe 存活、日志零报错。根修与守卫：
+
+- **根因**：config.json `webui.port` 是字符串 `"8086"`，frontend/main.py run()
+  直读未收敛 → `ui.run(port="8086")` → nicegui native 窗口子进程
+  `helpers.is_port_open` 的 `socket.connect((host, "8086"))` 在 Nuitka frozen
+  环境抛 `TypeError`（str 不可作整数；源码 getaddrinfo 路径容忍 str，开发期
+  从不暴露）→ 异常被吞、子进程永久卡端口等待循环（py-spy 钉死该行、无 CLR
+  加载）→ `webview.create_window` 永不执行。
+- **修复**：`_coerce_webui_port`（str→int 收敛，异常/越界回退 8086）+ run()
+  调用点收敛；守卫 test_coerce_webui_port（映射矩阵+调用点源码断言）。
+- **同批（#10 前序提交）**：native 预检回退态用户可见化——frozen 回退态弹一次
+  可行动 MessageBox（webview2_missing/webview_missing/precheck_error 三类文案，
+  含 Evergreen Runtime 下载链接）+ webview2_missing 日志修复指引；装机指南
+  环境要求表补 WebView2 行、FAQ #8 弹窗行为、#9 双进程设计说明。
+- **冒烟盲区补上**：发版流程冒烟一轮新增「窗口可见性断言」——不得只看
+  「native 窗口模式启用」日志行，必须 EnumWindows/MainWindowTitle 实证可见
+  （修复版装机目录实测：`title='AUTOlive' vis=True rect=(290,290)-(1756,1206)`）。
+- 1.1.0 分卷含缺陷 exe，由本版 1.1.1 取代（旧分卷留存）。
+
 ### 2026-12-22（闲时文案实测根修批次：文案源序列终结与规则类型解耦）
 
 - **用户实测根修（log 实证 2026-12-22 10:25-10:35）**：闲时文案「关键词|文案」
