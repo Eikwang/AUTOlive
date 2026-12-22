@@ -173,9 +173,18 @@ def test_native_fallback_message_mapping(fm):
     assert "precheck_error:OSError:x" in m("precheck_error:OSError:x")
     assert m("source_mode") == ""
     assert m("config_disabled") == ""
-    # 弹窗包装对空串为 no-op、对异常不阻断（无窗口环境 smoke）
+    # 弹窗包装：mock Win32（真弹窗会挂死无人值守跑批）验证成功/异常两路
+    import ctypes
+    calls = []
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW",
+                        lambda *a, **k: calls.append(a) or 1)
     fm._alert_native_fallback("config_disabled")
+    assert calls == []  # 合法态 no-op
     fm._alert_native_fallback("webview2_missing")
+    assert len(calls) == 1 and "WebView2" in calls[0][1]
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("no dialog")))
+    fm._alert_native_fallback("webview2_missing")  # 异常被吞，不阻断
 
 
 def test_resolve_favicon_path_two_mode(fm):
