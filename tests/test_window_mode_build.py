@@ -161,6 +161,23 @@ def test_resolve_native_mode_matrix(fm):
     assert r(True, True, (True, True, "")) == (True, "ok")
 
 
+def test_coerce_webui_port(fm):
+    """装机实测 2026-12-22 根修守卫：config.json 的 webui.port 是字符串（"8086"），
+    uvicorn bind 容忍 str，但 native 窗口子进程 helpers.is_port_open 的
+    socket.connect((host, "8086")) 在 Nuitka frozen 环境抛 TypeError →
+    窗口子进程永久卡端口等待、窗口永不创建（8086 可进/无窗口/日志无错）。
+    ui.run 的端口必须 int 收敛。"""
+    c = fm._coerce_webui_port
+    assert c("8086") == 8086 and c(8086) == 8086
+    assert c("bad") == 8086 and c(None) == 8086 and c("") == 8086
+    assert c("99999") == 8086 and c("0") == 8086 and c("-1") == 8086
+    assert c(" 9000 ") == 9000 and c("0x10") == 8086  # 非十进制字面值不静默通过
+    # 调用点防回归：run() 的端口必须经 _coerce_webui_port 收敛，不得直读 get_nested_value
+    src = (fm.__file__ and open(fm.__file__, encoding="utf-8").read()) or ""
+    assert "webui_port = _coerce_webui_port(" in src, \
+        "run() 的 webui_port 必须经 _coerce_webui_port 收敛（frozen 子进程 str 端口 connect 必败）"
+
+
 def test_native_fallback_message_mapping(fm, monkeypatch):
     """回退文案映射：webview2_missing 给可行动指引（Runtime 下载+重启）；
     webview_missing/precheck_error 给反馈指引；source_mode/config_disabled

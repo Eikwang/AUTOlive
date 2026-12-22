@@ -292,6 +292,23 @@ def _probe_webview_stack() -> tuple:
     return True, _webview2_runtime_present(), ""
 
 
+def _coerce_webui_port(value, default: int = 8086) -> int:
+    """webui 端口收敛为 int（装机实测 2026-12-22 根修）。
+
+    config.json 的 webui.port 历史上是字符串（"8086"）——uvicorn bind 接受 str
+    正常监听，但 native 窗口子进程 nicegui helpers.is_port_open 里
+    socket.connect((host, "8086")) 在 Nuitka frozen 环境抛 TypeError
+    （str 不可作整数）→ 窗口子进程永久卡在端口等待循环、窗口永不创建
+    （装机表现：8086 可进、无独立窗口、双进程存活、日志无错）。
+    源码模式 getaddrinfo 路径容忍 str 端口，故开发期从未暴露。
+    """
+    try:
+        port = int(str(value))
+    except (TypeError, ValueError):
+        return default
+    return port if 0 < port < 65536 else default
+
+
 def _resolve_favicon_path(is_frozen: bool) -> str | None:
     """logo.ico 两态分流（Eng F10）：frozen=exe 目录（sys.executable），源码=仓库根
     （frontend/main.py 上级）。快捷方式/异 cwd 双击不受影响；缺失返回 None
@@ -2818,7 +2835,8 @@ class AutoliveApp:
                 "确认需要局域网访问请保留；否则请在 webui 配置页把 IP 改回 127.0.0.1。"
                 "（token 鉴权已登记 TODOS）"
             )
-        webui_port = get_nested_value(self.config._config, "webui", "port", default=8086)
+        webui_port = _coerce_webui_port(
+            get_nested_value(self.config._config, "webui", "port", default=8086))
         webui_title = get_nested_value(self.config._config, "webui", "title", default="AUTOlive")
 
         # 设置页面标题
