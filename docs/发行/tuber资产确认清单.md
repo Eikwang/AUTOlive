@@ -17,8 +17,9 @@ models/tuber/ 下全部角色包（执行时自动列出）：
 ## 裁决规则（计划义务块 T0c/M2）
 
 - **归属者已确认 → 全带**：机构开箱即用现成角色
-- **未确认 → 裁剪（默认分支）**：assemble 自动清空 dist/models/tuber
-  （validate 允许空+BUILD_MANIFEST 标注 `tuber_trimmed=true`），
+- **未确认 → 裁剪（默认分支）**：发版操作员在打包前**手工**从 models/tuber
+  删除/移出未确认角色目录（assemble 不做裁决性裁剪——validate 允许空 +
+  BUILD_MANIFEST 按实际状态标注 `tuber_trimmed=true`），
   机构侧按 docs/发行/装机指南 自训或导入
 - 混合方案：部分角色全带+其余裁剪（按上表逐角色勾选）
 
