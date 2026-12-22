@@ -305,6 +305,7 @@ docs/*
 !docs/architecture/
 !docs/flowchartTD.md
 !docs/flowchart-detail.md
+!docs/发行/
 !docs/动作编排RUNBOOK.md
 !docs/字幕与内置播放器接入.md
 !docs/知识库撰写指南.md
