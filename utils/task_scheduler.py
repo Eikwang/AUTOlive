@@ -1008,18 +1008,23 @@ class TaskScheduler:
                                     # T3 关键词路径传文案全文作完成对齐锚
                                     # （resident_copy），否则分段回执对关键词
                                     # 永不命中——文案消费完画面滞留至保险丝
-                                    _accepted = bool(_choreo.on_dynamic_text(
+                                    _accepted, _reason = _choreo.on_dynamic_text_reason(
                                         t3_keyword,
-                                        completion_text=resp_content))
-                                    if not _accepted:
-                                        _accepted = bool(_choreo.on_dynamic_text(
+                                        completion_text=resp_content)
+                                    if not _accepted and _reason == "no_match":
+                                        # 2026-12-22 用户实测根修批次：回退收紧为
+                                        # 仅 no_match——关键词命中但 main 未完成/
+                                        # 无缝保护（in_progress/preempt_pending）
+                                        # 不回退，整段文案含其它关键词会误触发
+                                        # 他规则（与闲时文案消费点同语义）
+                                        _accepted, _reason = _choreo.on_dynamic_text_reason(
                                             resp_content,
-                                            completion_text=resp_content))
+                                            completion_text=resp_content)
                                     if _accepted:
                                         logger.info(f"动态文案已触发动作编排（关键词={t3_keyword}）")
                                     else:
                                         # Eng H1：no_match/未启用分支降 debug 防刷屏
-                                        logger.debug("动态文案未触发编排（no_match/未启用）")
+                                        logger.debug(f"动态文案未触发编排（reason={_reason}）")
                                 else:
                                     logger.debug("动态文案编排器未装配（跳过画面触发）")
                             except Exception as _t3_err:

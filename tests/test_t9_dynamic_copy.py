@@ -217,12 +217,16 @@ def _set_copy(ts, entries):
     ts.config._cfg["trends_copywriting"]["copy"] = list(entries)
 
 
-def _fake_choreo(accepted=False):
+def _fake_choreo(accepted=False, reason=None):
     ch = MagicMock()
     ch.on_keyword = MagicMock(return_value=accepted)
     # 2026-11-21 语义修正批次：显式设定 on_dynamic_text 返回值——自动
     # MagicMock 返回 truthy，accepted=False（no_match）场景从未真正模拟过
     ch.on_dynamic_text = MagicMock(return_value=accepted)
+    # 2026-12-22 用户实测根修批次：消费点改用判定细分版 on_dynamic_text_reason
+    # （回退收紧为仅 no_match）——桩返回 (accepted, reason) 元组
+    ch.on_dynamic_text_reason = MagicMock(
+        return_value=(accepted, reason or ("accepted" if accepted else "no_match")))
     return ch
 
 
@@ -245,7 +249,7 @@ class TestKeywordCopySplit:
         fake = _fake_choreo(True)
         with _mock_patch("utils.orchestration.get_choreographer", return_value=fake):
             _run_one_cycle(ts)
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "一号链接", completion_text="给大家介绍洗洁精")  # 2026-11-21 关键词直连；2026-11-25 画面同步批次补 completion_text
         sent = mh.audio_synthesis_handle.call_args[0][0]
         assert sent["content"] == "给大家介绍洗洁精"
@@ -257,7 +261,7 @@ class TestKeywordCopySplit:
         fake = _fake_choreo(True)
         with _mock_patch("utils.orchestration.get_choreographer", return_value=fake):
             _run_one_cycle(ts)
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "关键词", completion_text="第一段|第二段")  # 2026-11-21 首个分隔符前关键词直连；2026-11-25 补 completion_text
         sent = mh.audio_synthesis_handle.call_args[0][0]
         assert sent["content"] == "第一段|第二段"
@@ -269,7 +273,7 @@ class TestKeywordCopySplit:
         fake = _fake_choreo(True)
         with _mock_patch("utils.orchestration.get_choreographer", return_value=fake):
             _run_one_cycle(ts)
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "1号链接", completion_text="文案内容")  # 2026-11-21 规范化关键词直连；2026-11-25 补 completion_text
 
     def test_empty_keyword_falls_back_to_full_chain(self, config_chain_scheduler):
@@ -308,7 +312,7 @@ class TestKeywordCopyOrthogonal:
             _run_one_cycle(ts)
         # 2026-11-21 语义修正：关键词未命中 → 回退整段文案（d4 内容匹配兼容），
         # 两次调用都执行且不重复派发（关键词命中即返回）
-        assert [c.args[0] for c in fake.on_dynamic_text.call_args_list] == [
+        assert [c.args[0] for c in fake.on_dynamic_text_reason.call_args_list] == [
             "未命中词", "照常播放的文案"]
         mh.keyword_recognize.assert_not_called()  # 文案部分不进 hub
         sent = mh.audio_synthesis_handle.call_args[0][0]
@@ -402,7 +406,7 @@ class TestKeywordCopyDegrade:
         fake = _fake_choreo(True)
         with _mock_patch("utils.orchestration.get_choreographer", return_value=fake):
             _run_one_cycle(ts)
-        fake.on_dynamic_text.assert_called_once_with(
+        fake.on_dynamic_text_reason.assert_called_once_with(
             "关键词", completion_text="改写后|含竖线|的输出")  # 2026-11-21 关键词优先直连（LLM 改写不影响触发词）；2026-11-25 补 completion_text
         sent = mh.audio_synthesis_handle.call_args[0][0]
         assert sent["content"] == "改写后|含竖线|的输出"

@@ -432,9 +432,12 @@ class EventHandler:
 
             # 「关键词|文案」格式化条目（2026-12-22 批次，与动态文案 T3 同消费
             # 语义）：关键词优先直投编排（on_dynamic_text，触发匹配用关键词、
-            # 完成对齐用文案全文），未命中回退整段文案（d4 内容匹配规则兼容，
-            # 关键词命中即返回不重复派发）；不进关键词识别中枢——文案内其它
-            # 关键词不识别，防多关键词误触发。正交声明：no_match/未启用/异常
+            # 完成对齐用文案全文），**仅 no_match** 回退整段文案（d4 内容匹配
+            # 规则兼容）；关键词命中但 main 未完成/无缝保护（in_progress/
+            # preempt_pending）不回退——整段文案含其它关键词，回退会重新引入
+            # 多关键词误触发（log 实证 2026-12-22 10:27:02：关键词命中 new_rule
+            # in_progress 后回退误匹配「测试一」登记抢占）。不进关键词识别
+            # 中枢——文案内其它关键词不识别。正交声明：no_match/未启用/异常
             # 只影响画面，文案照常入播放链。
             # 未格式化条目（无竖线，不携带 choreo_keyword）=向下兼容：整条文案
             # 照旧进关键词识别中枢（idle_time_task 源，识别即触发编排）。
@@ -444,17 +447,17 @@ class EventHandler:
                     from utils.orchestration import get_choreographer
                     _choreo = get_choreographer()
                     if _choreo is not None:
-                        _accepted = bool(_choreo.on_dynamic_text(
+                        _accepted, _reason = _choreo.on_dynamic_text_reason(
                             choreo_keyword,
-                            completion_text=content))
-                        if not _accepted:
-                            _accepted = bool(_choreo.on_dynamic_text(
+                            completion_text=content)
+                        if not _accepted and _reason == "no_match":
+                            _accepted, _reason = _choreo.on_dynamic_text_reason(
                                 content,
-                                completion_text=content))
+                                completion_text=content)
                         if _accepted:
                             logger.info(f"[闲时任务] 已触发动作编排（关键词={choreo_keyword}）")
                         else:
-                            logger.debug("[闲时任务] 未触发编排（no_match/未启用）")
+                            logger.debug(f"[闲时任务] 未触发编排（reason={_reason}）")
                     else:
                         logger.debug("[闲时任务] 编排器未装配（跳过画面触发）")
                 except Exception as _choreo_err:

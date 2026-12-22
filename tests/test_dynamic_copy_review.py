@@ -229,9 +229,13 @@ class TestTaskSchedulerRewrite:
         （不含关键词）→ 按关键词配置的规则恒 no_match（10:22 实证日志）。"""
         src = self._src()
         # 2026-11-25 画面同步批次：关键词路径传文案全文作 completion_text
-        # （resident_copy 完成对齐锚），回退路径同锚
-        assert "_choreo.on_dynamic_text(\n                                        t3_keyword,\n                                        completion_text=resp_content)" in src
-        assert "_choreo.on_dynamic_text(\n                                            resp_content,\n                                            completion_text=resp_content)" in src
+        # （resident_copy 完成对齐锚），回退路径同锚。
+        # 2026-12-22 用户实测根修批次：改用判定细分版 on_dynamic_text_reason
+        # ——回退收紧为仅 no_match（in_progress/preempt_pending 不回退，
+        # 防整段文案含其它关键词误触发他规则）
+        assert "_choreo.on_dynamic_text_reason(\n                                        t3_keyword,\n                                        completion_text=resp_content)" in src
+        assert "_choreo.on_dynamic_text_reason(\n                                            resp_content,\n                                            completion_text=resp_content)" in src
+        assert "not _accepted and _reason == \"no_match\"" in src
         assert "动态文案已触发动作编排（关键词={t3_keyword}）" in src
 
 

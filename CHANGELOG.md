@@ -5,6 +5,45 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-22（闲时文案实测根修批次：文案源序列终结与规则类型解耦）
+
+- **用户实测根修（log 实证 2026-12-22 10:25-10:35）**：闲时文案「关键词|文案」
+  触发 keyword 型规则后画面规则"永不完成"——后续触发全部
+  `未触发[in_progress]`（同规则 main 未完成）或 `preempt_pending`（无缝主线
+  保护登记抢占）。根因三层：
+  1. **主因（编排存量缺口，动态文案 T3 路径 keyword 型规则同样存在）**：
+     文案消费终结机制（copy_done，"文案播完→主线终结→离场回默认"）只在
+     dynamic_text 型规则（resident 序列）生效——keyword 型规则被文案触发
+     序列非 resident，主线按素材全时长播放（实测配置 main=491.64s 长视频，
+     阻塞一切触发 8 分钟）。
+  2. **次因（闲时路径新缺口）**：copy_done 回执识别链硬编码
+     `qtype=="trends_copywriting"`（on_audio_complete 两处门、
+     copy_pipeline_alive、copy_groups_pending、resident 挂起回执续期）——
+     闲时文案回执 qtype=`idle_time_task` 不被识别，即使 dynamic_text 型
+     规则被闲时文案触发，也只能靠 60s 保险丝收尾。
+  3. **三因（本批直投分支缺陷）**：关键词命中但 main 未完成/无缝保护
+     （in_progress/preempt_pending）也触发整段文案回退——整段文案含其它
+     关键词会误触发他规则（log 实证 10:27:02：关键词命中 new_rule
+     in_progress 后回退误匹配「测试一」登记抢占）。
+- **修复**：
+  - `utils/orchestration/choreographer.py`：文案源触发（dynamic_text）启动的
+    序列挂 `copy_tether`——copy_done 终结与规则类型解耦（keyword 型规则被
+    文案触发同样按「文案播完→主线终结→离场」收尾）；`resident` 让位/抢占
+    语义零变化（copy_tether 为独立新增锚，_start_sequence/_interrupt_sequence/
+    _suspend_hold_for 三启动点统一挂锚；resident_copy 完成对齐锚注入与
+    刷新同步放宽到 copy_tether 序列）；主线循环扩展到 copy_tether 序列。
+  - **`COPY_SOURCE_QTYPES` 单源常量**：文案源队列类型
+    （trends_copywriting + idle_time_task）收编全部回执识别门
+    （on_audio_complete/copy_pipeline_alive/copy_groups_pending/挂起回执
+    续期）；新增文案源在此登记，禁止各判定点再写死单类型。
+  - `utils/handlers/event_handler.py` + `utils/task_scheduler.py`（动态文案
+    同语义同步修复）：编排直投改判定细分版 `on_dynamic_text_reason`，
+    **仅 no_match 回退整段文案**；in_progress/preempt_pending 不回退。
+- **守卫测试**：`tests/test_choreo_copy_tether_termination_20261222.py` 17 项
+  （copy_tether 挂锚与规则类型解耦/闲时回执识别与主线终结/B1 结构条件保持/
+  循环扩展与保险丝收尾/copy_pipeline_alive 与 copy_groups_pending 单源收编）；
+  闲时文案消费链守卫补 in_progress/preempt_pending 不回退 2 项。
+
 ### 2026-12-22（闲时文案「关键词|文案」接入批次）
 
 - **闲时任务-文案模式接入「关键词|文案」指定识别**（与动态文案 T3 同格式同语义，
