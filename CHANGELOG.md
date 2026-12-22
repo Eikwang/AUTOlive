@@ -65,6 +65,48 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
   （改链必改图）；动作编排 RUNBOOK 浸泡验收清单补同格式联动项；参数生效语义矩阵
   闲时任务行补 ⑤b 格式语义；闲时文案列表 UI 补格式提示 tooltip。
 
+### 2026-12-10（发行第二阶段：桌面图标+主程序窗口化，commit b0038432）
+
+- **图标三消费单源**：`--windows-icon-from-ico=logo.ico`（exe 资源）+ `ui.run`
+  favicon 参数兼浏览器 favicon 与 Windows native 窗口图标（ui_run.py），一文件单源。
+- **frozen 态 native 窗口**（pywebview+pythonnet）：`_resolve_native_mode` 纯函数
+  预检式回退 fail-closed（import webview + WebView2 注册表双查）；控制台退役
+  （`--windows-console-mode=disable` + `--force-stdout/stderr-spec`，窗口子进程
+  stderr 为唯一诊断源）+ `sys.excepthook` MessageBoxW + stdout devnull 兜底。
+- **spawn 重入双保险**：freeze_support 最前 + bootstrap_frozen 进 `__main__` 守卫；
+  窗口 watcher Process 子类模块级定义（spawn unpickle 拒绝闭包类）。
+- **重启路径重做**：Popen 新实例→destroy 主窗口→正常退出链收尸；端口预检 3s
+  宽限重试防双击/重启竞态；三处 Popen CREATE_NO_WINDOW（禁控制台后黑窗根修）；
+  主系统 stdout 落盘 log/main.log；on_shutdown 收尸条件化（仅 frozen+native）。
+- **构建管线**：nofollow 防洪闸扩展 torchvision/sklearn（nicegui 惰性导入在 conda
+  环境拖入 torch 家族 8.2GB，尖刀实测收窄到 762MB）；verify_dist 新增
+  Python.Runtime/WebView2Loader rglob 断言 + ui/ 退役反向断言；robocopy /XD .git。
+- **守卫**：tests/test_window_mode_build.py 34 项绿 + Scripts/spike_native.py
+  可复现验证工具。
+
+### 2026-12-08（发行版收尾批次：端到端打包管线+验证守卫+许可收口+发行文档，commit 3e655f4b，autoplan main-autoplan-20261205-100410 终门 p1a 批准）
+
+- **版本单源**：仓库根 VERSION 文件（build_dist.py 自动读取，缺失 fallback 1.0.0）。
+- **打包管线**（Scripts/build_dist.py + finalize_dist.py + license_audit.py +
+  merge_volumes.ps1）：config/ 运行时目录随包（缺目录=多文件配置静默降级+GSV
+  拉起即死，validate 增三断言）；models/rvc 自训声音模型文件级排除+反向断言；
+  磁盘预检每阶段入口（<135GB 早停）；`--package` 打包阶段清洁度 fail-closed
+  （config.json/log*/data/cookie/.nicegui/*.bak 出现即拒绝）→zip store→流式切分
+  8GB/卷→逐卷 SHA-256→volumes manifest；BUILD_MANIFEST 分层哈希（≥10MB 或关键
+  类型逐文件 86923 个，小帧图聚合——39 万文件全量哈希实测 2.5h+ 不可用）。
+- **守卫**：tests/test_dist_release_guards.py 9 项（编译面泄漏/example 干净度/
+  体积清单基线/切分合并纯逻辑）；冒烟两轮全绿（一轮 dist 拷贝干净环境首启
+  bootstrap 8 步；二轮装机端合并+tar 解压实测）；2026-12-08 机构目标机器装机
+  启动实测通过（北极星达成）。
+- **配置净化**：config.example.json 39 处开发机残留→0（paths/模型键/voice_profiles/
+  代理/房间号占位化）。
+- **许可收口**：licenses/ 7 份随包（GSV/RVC/AICoverGen MIT + Nuitka
+  AGPLv3/LICENSE-RUNTIME/NOTICE + Python PSF）；Scripts/license_audit.py 607 包
+  盘点（27 strict 实用面 0 命中，data/license_audit.json 随包）；VB-Cable 定案
+  不随包走装机指南引导下载；docs/发行/ 成文（装机指南/发版流程/nuitka许可结论/
+  tuber资产确认清单）。剩余：AUTOlive 自身许可声明待用户裁决（许可核查清单
+  第四节第 7 项）。
+
 ### 2026-10-27（助播并行消费线完整化批次，/autoplan main-20261026-214845 终门 rec 批准）
 
 - **T0 主匹配器热修（独立先行提交 19df2ca6）**：`Common.calculate_similarity`
