@@ -22,6 +22,39 @@ from utils.my_handle import My_handle
 import utils.my_global as my_global
 
 
+def split_kw_copy(entry: str):
+    """「关键词|文案」拆分（T3 义务块，2026-12-22 批次提升为模块级单源）。
+
+    动态文案（start_trends_copywriting）与闲时任务-文案模式（do_task）共用
+    同一实现——解析语义单源，防两处独立实现漂移（本仓库键集漂移先例教训）。
+
+    分隔符识别=半角"|"与全角"｜"(U+FF5C) 取行内首个（Eng E2：中文输入法
+    高频产出全角；义务块的"整行 NFKC 副本定位"以双 find 等价达成，避免
+    NFKC 兼容映射的长度漂移）。多个分隔符=首个生效，其余归文案部分。
+    返回 (keyword, copy_part)；无分隔符/关键词空/文案部分空 = None
+    （向下兼容：整行走既有全链）。关键词侧 NFKC+去空白规范化（义务块）。
+
+    Args:
+        entry: 单条文案原文（调用方先完成各自的模板预处理——闲时链在变量
+            替换与 brackets 随机段之后调用，[a|b] 段内"|"不误拆）
+
+    Returns:
+        tuple[str, str] | None: (关键词, 文案部分)；未格式化返回 None
+    """
+    import unicodedata
+    idx = entry.find("|")
+    fw = entry.find("｜")
+    if fw >= 0 and (idx < 0 or fw < idx):
+        idx = fw
+    if idx < 0:
+        return None
+    kw = unicodedata.normalize("NFKC", entry[:idx]).strip()
+    copy_part = entry[idx + 1:].strip()
+    if not kw or not copy_part:
+        return None
+    return kw, copy_part
+
+
 class TaskScheduler:
     """任务调度器类"""
     
@@ -433,7 +466,21 @@ class TaskScheduler:
                 return (last_mode, copywriting_copy_list, comment_copy_list, local_audio_path_list)
             copy_content = self._replace_variables(copy_content, self._build_variables())
             copy_content = self.common.brackets_text_randomize(copy_content)
+            # 「关键词|文案」拆分（2026-12-22 批次，与动态文案 T3 同格式同语义）：
+            # 单源 split_kw_copy 在变量替换与 brackets 随机段之后调用——模板段
+            # [a|b] 的"|"不误拆（先拆分后随机化会破坏存量 brackets 文案兼容性）；
+            # 无竖线/关键词空/文案部分空=整条文案照旧（向后兼容存量配置）。
+            _split = split_kw_copy(copy_content)
+            choreo_keyword = None
+            if _split is not None:
+                choreo_keyword, copy_content = _split
+                logger.info(f"[闲时任务] 文案启用「关键词|文案」格式：关键词={choreo_keyword}"
+                            f"（仅触发指定关键词，文案内其它关键词不识别）")
             data = {"platform": self.platform, "username": "闲时任务", "content": copy_content}
+            if choreo_keyword:
+                # 消费点（event_handler.idle_time_task_handle）按本键跳过中枢识别、
+                # 关键词直投编排——与动态文案 T3 消费语义一致
+                data["choreo_keyword"] = choreo_keyword
             self.my_handle.process_data(data, "idle_time_task")
 
         elif mode == "comment":
@@ -682,29 +729,9 @@ class TaskScheduler:
             return
 
         # ---------- "关键词|文案"拆分（T3，/autoplan main-20261101-213220 批次） ----------
-        _t3_new_format_logged = [False]  # 首次采用新格式 info 提示（CEO C2/F8）
-
-        def _split_kw_copy(entry: str):
-            """「关键词|文案」拆分（T3 义务块）。
-
-            分隔符识别=半角"|"与全角"｜"(U+FF5C) 取行内首个（Eng E2：中文输入法
-            高频产出全角；义务块的"整行 NFKC 副本定位"以双 find 等价达成，避免
-            NFKC 兼容映射的长度漂移）。多个分隔符=首个生效，其余归文案部分。
-            返回 (keyword, copy_part)；无分隔符/关键词空/文案部分空 = None
-            （向下兼容：整行走既有全链）。关键词侧 NFKC+去空白规范化（义务块）。
-            """
-            import unicodedata
-            idx = entry.find("|")
-            fw = entry.find("｜")
-            if fw >= 0 and (idx < 0 or fw < idx):
-                idx = fw
-            if idx < 0:
-                return None
-            kw = unicodedata.normalize("NFKC", entry[:idx]).strip()
-            copy_part = entry[idx + 1:].strip()
-            if not kw or not copy_part:
-                return None
-            return kw, copy_part
+        # 2026-12-22 批次：拆分实现提升为模块级单源 split_kw_copy（闲时任务-
+        # 文案模式复用同一解析语义，防两处独立实现漂移），此处保留首格式
+        # info 提示语义（CEO C2/F8，兜底路径 _t3_new_format_logged）。
 
         def _read_copy_file(path):
             """读文案文件：UTF-8 优先，失败回退 GBK，双双失败返回 None 不静默（E4 教训）。"""
@@ -758,7 +785,7 @@ class TaskScheduler:
                         else:
                             resp_content = direct_copy_list[pf_copy_cursor % len(direct_copy_list)]
                             pf_copy_cursor += 1
-                        _split = _split_kw_copy(resp_content)
+                        _split = split_kw_copy(resp_content)
                         if _split is not None:
                             t3_keyword, resp_content = _split
                         source_path = "config 文案列表"
@@ -882,7 +909,7 @@ class TaskScheduler:
                             else:
                                 resp_content = direct_copy_list[copy_cursor % len(direct_copy_list)]
                                 copy_cursor += 1
-                            _split = _split_kw_copy(resp_content)
+                            _split = split_kw_copy(resp_content)
                             if _split is not None:
                                 t3_keyword, resp_content = _split
                             if not _t3_new_format_logged[0]:

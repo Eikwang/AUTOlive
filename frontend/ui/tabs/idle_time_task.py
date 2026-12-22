@@ -59,7 +59,9 @@ def create_idle_time_task_tab(
             with ui.column().style("width:100%;"):
                 _auto_save(ui.switch('文案模式', value=get_nested_value(config, "idle_time_task", "copywriting", "enable")).style(switch_internal_css), ("idle_time_task", "copywriting", "enable"))
                 _auto_save(ui.switch('随机文案', value=get_nested_value(config, "idle_time_task", "copywriting", "random")).style(switch_internal_css), ("idle_time_task", "copywriting", "random"))
-                _auto_save(ui.textarea(label='文案列表', value=textarea_data_change(get_nested_value(config, "idle_time_task", "copywriting", "copy")), placeholder='文案列表，换行分隔').props('input-style="min-height: 16rem"').style("width:100%;"), ("idle_time_task", "copywriting", "copy"), split_lines=True)
+                # 2026-12-22 批次：「关键词|文案」格式语义的用户可见提示——
+                # 与动态文案同格式同语义（对齐 trends_copywriting T3/C2 提示先例）
+                _auto_save(ui.textarea(label='文案列表', value=textarea_data_change(get_nested_value(config, "idle_time_task", "copywriting", "copy")), placeholder='文案列表，换行分隔').props('input-style="min-height: 16rem"').style("width:100%;").tooltip('每行一条文案，换行分隔；保存后即时生效。\n支持「关键词|文案」格式（与动态文案一致）：| 前关键词仅用于触发动作编排画面，| 后文案照常播报，文案内其它关键词不再识别（防多关键词误触发）；不带 | 的行走原有全链（[1|2] 随机段不受影响）。'), ("idle_time_task", "copywriting", "copy"), split_lines=True)
             with ui.column().style("width:100%;"):
                 _auto_save(ui.switch('弹幕触发LLM模式', value=get_nested_value(config, "idle_time_task", "comment", "enable")).style(switch_internal_css), ("idle_time_task", "comment", "enable"))
                 _auto_save(ui.switch('随机弹幕', value=get_nested_value(config, "idle_time_task", "comment", "random")).style(switch_internal_css), ("idle_time_task", "comment", "random"))
