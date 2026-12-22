@@ -161,7 +161,7 @@ def test_resolve_native_mode_matrix(fm):
     assert r(True, True, (True, True, "")) == (True, "ok")
 
 
-def test_native_fallback_message_mapping(fm):
+def test_native_fallback_message_mapping(fm, monkeypatch):
     """回退文案映射：webview2_missing 给可行动指引（Runtime 下载+重启）；
     webview_missing/precheck_error 给反馈指引；source_mode/config_disabled
     为合法态返回空串（不弹窗）。"""
