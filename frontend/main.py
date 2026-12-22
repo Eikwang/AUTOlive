@@ -304,6 +304,41 @@ def _resolve_favicon_path(is_frozen: bool) -> str | None:
     return logo if os.path.isfile(logo) else None
 
 
+def _native_fallback_message(reason: str) -> str:
+    """预检回退的用户可行动文案（装机实测 2026-12-22：无 WebView2 装机机静默回退，
+    用户只看到「没开窗口」——log 里有 reason 但无人看日志）。source_mode/
+    config_disabled 是合法态，返回空串不弹窗。"""
+    if reason == "webview2_missing":
+        return ("AUTOlive 未打开独立窗口：本机缺少 Microsoft Edge WebView2 运行时。\n\n"
+                "本次将以浏览器模式运行（已自动打开浏览器，功能不受影响）。\n\n"
+                "恢复独立窗口：安装 WebView2 Evergreen Runtime（Evergreen Bootstrapper\n"
+                "或 Standalone x64）后重新启动 AUTOlive：\n"
+                "https://developer.microsoft.com/microsoft-edge/webview2/\n\n"
+                "诊断详见安装目录 log\\webui.log（native 窗口未启用 reason=webview2_missing）。")
+    if reason == "webview_missing":
+        return ("AUTOlive 未打开独立窗口：窗口组件（webview）缺失或加载失败。\n\n"
+                "本次将以浏览器模式运行（已自动打开浏览器）。\n\n"
+                "请重装发行包；仍复现请附安装目录 log\\webui.log 反馈。")
+    if reason.startswith("precheck_error"):
+        return ("AUTOlive 未打开独立窗口：窗口组件预检失败。\n\n"
+                "本次将以浏览器模式运行（已自动打开浏览器）。\n\n"
+                f"原因：{reason}\n请附安装目录 log\\webui.log 反馈。")
+    return ""
+
+
+def _alert_native_fallback(reason: str) -> None:
+    """frozen 回退态唯一用户可见信号（Eng F5 同款纪律：杜绝无声降级）。
+    仅 frozen 且非法回退原因时弹一次；任何失败不阻断启动。"""
+    message = _native_fallback_message(reason)
+    if not message:
+        return
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, message, "AUTOlive", 0x30)  # MB_ICONWARNING
+    except Exception:
+        pass
+
+
 def _alert_native_child_died(exitcode) -> None:
     """窗口子进程未正常 shown 即死亡（Eng F5）：frozen 下 CLR/WebView2 失败的唯一
     用户可见信号——loguru 告警（含退出码，尽力而为）+ MessageBox，杜绝双击后无声消失。"""
@@ -2912,6 +2947,11 @@ class AutoliveApp:
             )
         else:
             logger.warning(f"native 窗口未启用（reason={native_reason}）——回退浏览器模式")
+            if native_reason == "webview2_missing":
+                logger.warning("本机缺 WebView2 Runtime：安装 Evergreen Runtime 后重启可恢复"
+                               "独立窗口（https://developer.microsoft.com/microsoft-edge/webview2/）")
+            if _is_frozen:
+                _alert_native_fallback(native_reason)
             ui.run(
                 host=webui_ip,
                 port=webui_port,

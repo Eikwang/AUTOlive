@@ -161,6 +161,23 @@ def test_resolve_native_mode_matrix(fm):
     assert r(True, True, (True, True, "")) == (True, "ok")
 
 
+def test_native_fallback_message_mapping(fm):
+    """回退文案映射：webview2_missing 给可行动指引（Runtime 下载+重启）；
+    webview_missing/precheck_error 给反馈指引；source_mode/config_disabled
+    为合法态返回空串（不弹窗）。"""
+    m = fm._native_fallback_message
+    msg = m("webview2_missing")
+    assert "WebView2" in msg and "developer.microsoft.com/microsoft-edge/webview2" in msg
+    assert "浏览器模式" in msg
+    assert "webview" in m("webview_missing") and "重装" in m("webview_missing")
+    assert "precheck_error:OSError:x" in m("precheck_error:OSError:x")
+    assert m("source_mode") == ""
+    assert m("config_disabled") == ""
+    # 弹窗包装对空串为 no-op、对异常不阻断（无窗口环境 smoke）
+    fm._alert_native_fallback("config_disabled")
+    fm._alert_native_fallback("webview2_missing")
+
+
 def test_resolve_favicon_path_two_mode(fm):
     """Eng F10：源码态=仓库根 logo.ico（在位）；frozen 态=exe 目录（runtime312
     根无 logo.ico → None=静默退默认图标，不抛）。"""
