@@ -73,6 +73,7 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
         return False
 
     ready = threading.Event()
+    pump_failed = threading.Event()   # 泵启动/运行失败独立跟踪——与「就绪」分离
 
     class _TrayContext(wf.ApplicationContext):
         """NotifyIcon + 显示/退出菜单（右键 + 双击恢复）。"""
@@ -132,6 +133,16 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
             logger.info("[tray] 托盘消息泵退出")
         except Exception as e:
             _diag(f"消息泵异常退出: {e}")
+            pump_failed.set()
+            # 失败清理：托盘图标不得残留（否则用户看到一个死托盘）
+            try:
+                ctx = _STATE.get("context")
+                if ctx is not None:
+                    ctx.notify.Visible = False
+                    ctx.notify.Dispose()
+            except Exception:
+                pass
+            _STATE["context"] = None
         finally:
             ready.set()
 
@@ -140,8 +151,16 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
     if not ready.wait(pump_ready_timeout):
         _diag("托盘泵 5s 未就绪——托盘不启用")
         return False
+    if pump_failed.is_set():
+        _diag("托盘泵启动失败——托盘不启用")
+        return False
     if _STATE["context"] is None:
         _diag("托盘上下文未创建——托盘不启用")
+        return False
+    # 上下文已就绪但泵线程已死（Application.Run 启动即抛但 pump_failed 未及
+    # 置位的窗口）——同样视为失败，绝不误报成功（误报=关窗隐藏却无托盘的孤儿态）
+    if not t.is_alive():
+        _diag("托盘泵线程已退出（启动后即死）——托盘不启用")
         return False
     _STATE["thread"] = t
     _STATE["started"] = True
