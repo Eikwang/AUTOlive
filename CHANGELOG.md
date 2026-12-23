@@ -5,6 +5,25 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-23（发行线第二批·批 2：4d 增量更新——update.zip 更新包 + 更新器 Update.exe）
+
+- **更新包构建器**（Scripts\build_update_pack.py）：两棵 dist 树全量逐文件 SHA-256 diff
+  → STORE 压缩 AUTOlive-<toV>-update.zip + UPDATE_MANIFEST.json
+  （format autolive-update-manifest/1：from_versions/to_version/逐文件 sha256+bytes/删除清单/zip_sha256）；
+  超 7GB 自动切分 .partNN + *.update.volumes.json（复用安装器 VolumeSpanReader 装机端读回）。
+- **更新器**（Scripts\updater\updater.py，tkinter 三页向导 + --cli）：find_pack → 清单结构校验
+  → 包体 SHA-256 校验 → 目标版本锚校验（BUILD_MANIFEST ∈ from_versions）→ 在服探测
+  （端口 + 进程双查，运行中拒绝）→ 空间预检 → 变更文件备份（update_backup_*+BACKUP_MANIFEST）
+  → 落盘（与安装器共用 _safe_target）→ 逐文件哈希读回 → 删除清单 + 空目录修剪；失败自动回滚。
+- **构建器配套**：Scripts\build_updater.py（Nuitka onefile AUTOlive-<toV>-Update.exe，
+  requireAdministrator manifest 默认，--no-uac 冒烟勿分发）；与批 1 安装器同形态。
+- **范围守卫**：触及 runtime312/\ 或 models\ → 拒绝并明示「请走全量包」；
+  变更总量超 15GB → FULL-PACK REQUIRED 拒绝（该版次改走全量包）；from==to 版本拒绝。
+- **验证**：tests/test_update_pack.py 8 项 + tests/test_updater_core.py 12 项全绿
+  （版本不匹配/缺 manifest/已更新/在服/损坏包/哈希失败回滚/逃逸条目等三类负向先红后绿实证）；
+  1.2.0 真分卷 56.33G/384742 文件解包基线 → 假想 1.2.1 全链实跑（见 PR 验收记录）。
+- **文档**：装机指南增「三、增量更新」节；发版流程增「增量更新包」节 + 守卫门两行。
+
 ### 2026-12-23（发行线第二批·批 1：④安装器化 4b——真安装器 Setup.exe + 跨卷流式解包）
 
 - **真安装器**：Scripts/installer/ 自研 Nuitka 安装器（installer.py 核心 + GUI 向导
