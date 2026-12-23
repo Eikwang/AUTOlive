@@ -22,10 +22,16 @@ pythonnet/WinForms 全部延迟导入（函数内）——源码模式与守卫�
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from pathlib import Path
 
-logger = logging.getLogger("autolive.tray")
+logger = logging.getLogger("autolive").getChild("tray")
+
+def _diag(msg):
+    # frozen 下 logging 链未证的兜底可见性：stderr 规格文件直写 + logging 双通道
+    print(f"[tray] {msg}", file=sys.stderr, flush=True)
+    logger.warning(msg)
 
 MENU_SHOW = "显示 AUTOlive"
 MENU_EXIT = "退出 AUTOlive…"
@@ -48,7 +54,7 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
     if _STATE["started"]:
         return True
     if not icon_path or not Path(icon_path).is_file():
-        logger.warning(f"[tray] 图标缺失（{icon_path}）——托盘不启动")
+        _diag(f"图标缺失（{icon_path}）——托盘不启动")
         return False
     try:
         import clr  # noqa: F401  延迟导入：只有真要挂托盘才进 CLR
@@ -57,7 +63,7 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
         import System.Drawing as sd
         import System.Windows.Forms as wf
     except Exception as e:
-        logger.warning(f"[tray] pythonnet/WinForms 加载失败——托盘不启动: {e}")
+        _diag(f"pythonnet/WinForms 加载失败——托盘不启动: {e}")
         return False
 
     ready = threading.Event()
@@ -117,17 +123,17 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
             wf.Application.Run(_TrayContext())
             logger.info("[tray] 托盘消息泵退出")
         except Exception as e:
-            logger.warning(f"[tray] 消息泵异常退出: {e}")
+            _diag(f"消息泵异常退出: {e}")
         finally:
             ready.set()
 
     t = threading.Thread(target=_pump, daemon=True, name="autolive-tray")
     t.start()
     if not ready.wait(pump_ready_timeout):
-        logger.warning("[tray] 托盘泵 5s 未就绪——托盘不启用")
+        _diag("托盘泵 5s 未就绪——托盘不启用")
         return False
     if _STATE["context"] is None:
-        logger.warning("[tray] 托盘上下文未创建——托盘不启用")
+        _diag("托盘上下文未创建——托盘不启用")
         return False
     _STATE["thread"] = t
     _STATE["started"] = True
