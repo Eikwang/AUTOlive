@@ -1,11 +1,14 @@
 @echo off
 rem ============================================================
-rem AUTOlive è¯Šæ–­æ¨¡å¼å¯åŠ¨å™¨ï¼ˆâ‘£å®‰è£…å™¨åŒ– 4aï¼‰
-rem   æºç é“¾å›é€€ï¼šruntime312\python.exe webui.pyï¼ˆä¸ä¸»ç¨‹åºå…±ç”¨é…ç½®/æ¨¡å‹ï¼‰
-rem   ä¾›ã€ŒAUTOlive è¯Šæ–­æ¨¡å¼ã€å¿«æ·æ–¹å¼è°ƒç”¨ï¼ˆ.lnk WindowStyle=7 æœ€å°åŒ–æœ¬æ§åˆ¶å°ï¼‰
-rem   ç¯å¢ƒå‡†å¤‡å¯¹é½ start_autolive.batï¼šæŠŠæ†ç»‘ runtime312/ffmpeg å‰æ’è¿› PATH
-rem   ï¼ˆå¹²å‡€è£…æœºæ— å…¨å±€ ffmpegâ€”â€”ç¼ºæ­¤å‰æ’ï¼Œä¸»è¿›ç¨‹æ‹¿ä¸åˆ° ffmpegï¼Œå†…ç½®æ’­æ”¾å™¨
-rem   MP3 ä¸ Edge-TTS è½¬æ¢å‡ä¼šå¤±è´¥ï¼‰
+rem AUTOlive Õï¶ÏÄ£Ê½Æô¶¯Æ÷£¨¢Ü°²×°Æ÷»¯Åú 4a£©
+rem   Ô´ÂëÁ´»ØÍË£ºruntime312\python.exe webui.py£¨ÓëÖ÷³ÌĞò¹²ÓÃÅäÖÃ/Ä£ĞÍ£©
+rem   ¹©¡¸AUTOlive Õï¶ÏÄ£Ê½¡¹¿ì½İ·½Ê½µ÷ÓÃ£¨.lnk WindowStyle=7 ×îĞ¡»¯±¾¿ØÖÆÌ¨£©
+rem   »·¾³×¼±¸¶ÔÆë start_autolive.bat£ºÀ¦°ó runtime312/ffmpeg Ç°²å½ø PATH
+rem   £¨¸É¾»×°»úÎŞÈ«¾Ö ffmpeg¡ª¡ªÈ±´ËÇ°²å£¬Ö÷½ø³ÌÄÃ²»µ½ ffmpeg£¬ÄÚÖÃ²¥·ÅÆ÷
+rem   MP3 Óë Edge-TTS ×ª»»¾ù»áÊ§°Ü£©+ KMP ÖØ¸´ÔËĞĞÊ±¿ª¹Ø£¨start_autolive.bat:23
+rem   Í¬¿î¡ª¡ªOpenMP Ë«ÔØ±ÀÀ£ÔÚ asr_engine ¶µµ×Ç°·¢Éú£¬ĞëÔÚ python Æô¶¯Ç°ÖÃ£©
+rem   ±àÂëËµÃ÷£ºcmd.exe °´¿ØÖÆÌ¨ÂëÒ³½âÂëÅú´¦Àí£¨zh-CN=936£©£¬±¾ÎÄ¼ş´æ GB18030
+rem   Óë start_autolive.bat Ò»ÖÂ£»Îğ×ª´æ UTF-8£¨ÖĞÎÄÌáÊ¾»áÂÒÂë£©
 rem ============================================================
 setlocal
 set "AUTOLIVE_HOME=%~dp0"
@@ -13,10 +16,11 @@ cd /d "%AUTOLIVE_HOME%"
 
 set "RT=%~dp0runtime312"
 if not exist "%RT%\python.exe" (
-    echo [FAIL] æœªæ‰¾åˆ°æ†ç»‘è¿è¡Œæ—¶ %RT%\python.exeâ€”â€”è¯·åœ¨æ ‡å‡†è§£å‹å¸ƒå±€çš„å®‰è£…æ ¹è¿è¡Œã€‚
+    echo [FAIL] Î´ÕÒµ½À¦°óÔËĞĞÊ± %RT%\python.exe¡ª¡ªÇëÔÚ±ê×¼½âÑ¹²¼¾ÖµÄ°²×°¸ùÔËĞĞ¡£
     pause
     exit /b 1
 )
 set "PATH=%RT%;%RT%\Scripts;%RT%\Library\bin;%RT%\ffmpeg\bin;%PATH%"
+SET KMP_DUPLICATE_LIB_OK=TRUE
 
 "%RT%\python.exe" webui.py

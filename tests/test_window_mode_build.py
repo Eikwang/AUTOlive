@@ -223,9 +223,15 @@ def test_init_shortcuts_script_guard():
         "桌面路径须走系统 API（防 OneDrive 重定向漂移）"
     bat = REPO / "Scripts" / "installer" / "diagnostic_mode.bat"
     assert bat.is_file(), "diagnostic_mode.bat 缺失（ROOT_FILES 随包见 test_webview2_bootstrapper_packaged）"
-    bat_src = bat.read_text(encoding="utf-8", errors="replace")
+    # 编码守卫：cmd.exe 按控制台码页（zh-CN=936）解码批处理——须 GB18030 与
+    # start_autolive.bat 一致（UTF-8 存储会使中文提示乱码）；ASCII 指令不受影响
+    bat_raw = bat.read_bytes()
+    bat_src = bat_raw.decode("gb18030")
     for need in ("runtime312", "Library\\bin", "ffmpeg\\bin", "webui.py", "cd /d"):
         assert need in bat_src, f"诊断启动器缺环境准备项：{need}（对齐 start_autolive.bat）"
+    assert "SET KMP_DUPLICATE_LIB_OK=TRUE" in bat_src, \
+        "缺 KMP 重复运行时开关（start_autolive.bat:23 同款——OpenMP 双载崩溃在 " \
+        "asr_engine 兜底 setdefault 前发生，须 python 启动前置）"  # PR #12 R2 修复
 
 
 def test_webview2_bootstrapper_packaged():
