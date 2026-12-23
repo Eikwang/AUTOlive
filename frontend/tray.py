@@ -68,7 +68,6 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
         clr.AddReference("System.Drawing")
         import System.Drawing as sd
         import System.Windows.Forms as wf
-        _diag("pythonnet/WinForms 加载 OK")
     except Exception as e:
         _diag(f"pythonnet/WinForms 加载失败——托盘不启动: {e}")
         return False
@@ -95,6 +94,7 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
             self.notify.ShowBalloonTip(1200, BALLOON_TITLE, BALLOON_TEXT,
                                        wf.ToolTipIcon.Info)
             _STATE["context"] = self
+            ready.set()   # 托盘上下文就绪（构造完成即视为泵运行）
 
         def _on_show(self, sender, args):
             try:
@@ -127,19 +127,13 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
 
     def _pump():
         try:
-            print("[tray] pump: enter", file=sys.stderr, flush=True)
-            _diag("泵线程进入")
             ctx = _TrayContext()
-            print("[tray] pump: context built", file=sys.stderr, flush=True)
-            _diag("托盘上下文构造 OK（NotifyIcon Visible）")
             wf.Application.Run(ctx)
-            print("[tray] pump: Run returned", file=sys.stderr, flush=True)
             logger.info("[tray] 托盘消息泵退出")
         except Exception as e:
             _diag(f"消息泵异常退出: {e}")
         finally:
             ready.set()
-            print("[tray] pump: finally", file=sys.stderr, flush=True)
 
     t = threading.Thread(target=_pump, daemon=True, name="autolive-tray")
     t.start()
