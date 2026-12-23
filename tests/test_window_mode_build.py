@@ -255,26 +255,33 @@ def test_prune_runtime_packages_logic(tmp_path):
     """④安装器化 4a + 许可裁决①随批卫生动作：strict/UNKNOWN 包精确裁剪（防误删）。
 
     行为对账：与 build_dist.prune_unused_strict_packages 相同的匹配规则
-    （精确名三形态 + dist-info；绝不做前缀匹配——audit 里 "h" 脏名若前缀
-    匹配会误删 huggingface_hub）。"""
+    （精确名三形态 + 模块别名 + dist-info 前缀；绝不做裸前缀匹配——audit 里
+    "h" 脏名若裸前缀匹配会误删 huggingface_hub）。"""
     site = tmp_path / "site-packages"
     site.mkdir()
-    keep = {"huggingface_hub", "numpy"}            # 必须保留（含 'h' 脏名前缀陷阱）
+    keep = {"huggingface_hub", "numpy", "argostranslate"}  # 'h' 陷阱 + 动态分发保留
     kill = {"PyQt5", "pygame", "gensim", "ultralytics", "soxr"}  # strict 样本
     for name in keep | kill:
         (site / name).mkdir()
         (site / f"{name}-1.0.dist-info").mkdir()
     (site / "PyQt5-Qt5").mkdir()                   # 独立 strict 包（连字符形态）
-    (site / "argostranslate").mkdir()              # 动态分发保留名单包
     (site / "ahocorasick.pyd").write_bytes(b"x")   # 非清单顶层 pyd，不得误删
+    # 模块别名样本（1.2.0 裁剪实测残留）：pip 名 ≠ import 目录名
+    for alias in ("bilibili_api", "fitz", "thop", "ffmpeg"):
+        (site / alias).mkdir()
     names = ["PyQt5", "pygame", "gensim", "ultralytics", "soxr", "PyQt5_Qt5", "h",
-             "argostranslate"]  # argostranslate 动态分发保留名单样本
+             "bilibili_api_python", "pymupdf", "ultralytics_thop", "ffmpeg_python"]
     forms = {n.lower() for n in names}
+    for aliases in ({"bilibili_api_python": ["bilibili_api"], "pymupdf": ["fitz"],
+                     "ultralytics_thop": ["thop"], "ffmpeg_python": ["ffmpeg"]}).values():
+        forms |= {a.lower() for a in aliases}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
-    # 保留名单先行剔除（与 build_dist.prune_unused_strict_packages 一致）
     keep_packages = {"argostranslate"}
     names = [n for n in names if n.lower() not in keep_packages]
     forms = {n.lower() for n in names}
+    for aliases in ({"bilibili_api_python": ["bilibili_api"], "pymupdf": ["fitz"],
+                     "ultralytics_thop": ["thop"], "ffmpeg_python": ["ffmpeg"]}).values():
+        forms |= {a.lower() for a in aliases}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
     pruned = []
     for p in list(site.iterdir()):
@@ -286,22 +293,18 @@ def test_prune_runtime_packages_logic(tmp_path):
             hit = stem in forms
         if hit and (p.is_dir() or p.is_file()):
             pruned.append(p.name)
-    # PR #12 R1 修复 1：动态分发 provider（my_translate.py:107 → translate_argos.py:28
-    # 延迟 import argostranslate.translate）必须保留——装了语言包的机器离线翻译依赖它
-    assert "argostranslate" not in pruned and (site / "argostranslate").is_dir(), \
-        "argostranslate 被裁剪——动态分发保留名单失效（离线翻译会 import 失败）"
-    bd = BUILD_DIST.read_text(encoding="utf-8")
-    assert 'keep_packages = frozenset({"argostranslate"})' in bd, \
-        "build_dist 裁剪保留名单缺 argostranslate（动态分发路径使用面判定）"
-    assert not (keep & set(pruned)), f"误删保留包（'h' 前缀陷阱）：{keep & set(pruned)}"
+    assert not (keep & set(pruned)), f"误删保留包（'h' 陷阱/动态分发保留）：{keep & set(pruned)}"
     for name in kill:
         assert name in pruned and f"{name}-1.0.dist-info" in pruned, f"漏裁 {name}"
     assert "PyQt5-Qt5" in pruned                   # PyQt5_Qt5 → 连字符形态命中
+    for alias in ("bilibili_api", "fitz", "thop", "ffmpeg"):
+        assert alias in pruned, f"模块别名漏裁：{alias}（1.2.0 实测残留）"
     assert "ahocorasick.pyd" not in pruned
-    # build_dist 侧接线：prune 函数与 assemble 调用在位
+    # build_dist 侧接线：prune 函数、别名表、assemble 调用与 manifest 记录在位
     bd = BUILD_DIST.read_text(encoding="utf-8")
     assert "def prune_unused_strict_packages" in bd and "prune_unused_strict_packages()" in bd
     assert "pruned_runtime_packages" in bd  # manifest 记录裁剪清单
+    assert '"argostranslate"' in bd and 'bilibili_api_python": ["bilibili_api"]' in bd
 
 
 def test_webview2_missing_offer_bundled_install(fm, monkeypatch, tmp_path):

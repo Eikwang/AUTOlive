@@ -191,6 +191,16 @@ def prune_unused_strict_packages() -> list:
     # 分发依赖时必须先在此登记。
     keep_packages = frozenset({"argostranslate"})
     names = [n for n in names if n not in keep_packages]
+    # 模块目录别名（pip 名 ≠ import 目录名的包，1.2.0 裁剪实测残留发现）：pip 安装
+    # 目录名与 import 名不一致时，仅按 pip 名裁剪会留下裸模块目录。实测残留：
+    # bilibili_api_python→bilibili_api、pymupdf→fitz、ultralytics_thop→thop、
+    # ffmpeg_python→ffmpeg（四者 AUTOlive 自有代码 import 计数均为 0）
+    module_aliases = {
+        "bilibili_api_python": ["bilibili_api"],
+        "pymupdf": ["fitz"],
+        "ultralytics_thop": ["thop"],
+        "ffmpeg_python": ["ffmpeg"],
+    }
     site = DIST_ROOT / "runtime312" / "Lib" / "site-packages"
     if not site.is_dir():
         print("[prune][SKIP] dist 内无 runtime312 site-packages（--skip-build 布局变更?）")
@@ -199,6 +209,8 @@ def prune_unused_strict_packages() -> list:
     # （dist-info 形如 <name>-<version>.dist-info，按 form+'-' 前缀匹配——
     # 绝不做裸前缀匹配：audit 里 "h" 脏名若裸前缀匹配会误删 huggingface_hub）
     forms = {n.lower() for n in names}
+    for aliases in module_aliases.values():
+        forms |= {a.lower() for a in aliases}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
     pruned = []
     for p in list(site.iterdir()):
