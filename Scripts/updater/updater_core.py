@@ -507,8 +507,10 @@ def apply(src_dir: Path, target: Path, on_log=None, on_volume=None,
         except UpdateError as ve:
             problem = str(ve)
         if problem is None:
+            # is_file 与 delete_removed 同口径：文件→目录转换后，删除路径
+            # 以目录形态存在是合法终态，不算残留
             leftover = [rel for rel in manifest["deletions"]
-                        if (Path(target) / rel).exists()]
+                        if (Path(target) / rel).is_file()]
             if leftover:
                 problem = f"删除清单未执行完（残留 {leftover[0]}）"
         if problem is None:

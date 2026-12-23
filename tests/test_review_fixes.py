@@ -146,6 +146,9 @@ def test_layout_change_file_becomes_dir(tmp_path):
     assert updater_core.apply(out, target, allow_running=True)["ok"]
     assert (target / "pkg" / "module.py").read_bytes() == b"# mod"
     assert not (target / "pkg").is_file()
+    # 幂等：二次运行必须幂等拒绝（删除路径以目录形态存在不是残留）
+    with pytest.raises(updater_core.UpdateError, match="无需重复应用"):
+        updater_core.apply(out, target, allow_running=True)
     backups = sorted(target.glob("update_backup_*"))
     updater_core.rollback(target)   # 回滚还原旧文件形态
     assert (target / "pkg").read_bytes() == b"old-file-blob"
