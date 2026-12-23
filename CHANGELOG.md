@@ -20,8 +20,12 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 - **尖刀实证**（AUTO-8 §2.3 两不确定点）：WebView2 closing 否决全链（否决/隐藏/show 
   复现/二次否决/destroy）+ NotifyIcon（图标/中文菜单/气泡/消息泵/干净退出）均 PASS。
 - **守卫**：tests/test_window_mode_build.py 扩 9 项（语义分流/否决接线/禁用嵌套 hide/
-  回退兜底/菜单中文/destroy 链复用/泵 daemon/lazy CLR），修复前 main 上 9 红后绿；
-  真机验收：frozen exe 关窗→8086 存活+窗口隐藏+托盘在→托盘退出→收尸链完整（见 PR 记录）。
+  回退兜底/菜单中文/destroy 链复用/泵 daemon/lazy CLR），修复前 main 上 9 红后绿。
+- **构建配置**：ctypes 显式收编（--include-module=ctypes）——pythonnet/clr 收编后 frozen
+  启动报 Nuitka_ImportHardModuleEntry ctypes 硬导入失败（真机实证），显式 include 修复。
+- **真机验收**（frozen exe，2026-12-24）：①托盘模式 E2E 全过——窗口在/8086 在→关窗
+  隐藏+句柄存活+服务存活+进程存活（关窗≠退出）+托盘启用日志；②close_to_tray=false
+  回归全过——关窗弹确认框、确认后优雅退出（15s 内收尸链走完、端口释放）。
 
 ### 2026-12-23（发行线第二批·批 2：4d 增量更新——update.zip 更新包 + 更新器 Update.exe）
 
