@@ -1,5 +1,12 @@
 # 安装包构建说明（P1-5，首版策略）
 
+> ⚠️ **本文档已被 Scripts/build_dist.py 端到端管线取代（2026-12-23 标注）**：apps/ 复制
+> （COPY_ITEMS+robocopy /XJ）、assets-manifest（BUILD_MANIFEST.json 分层哈希+逐卷
+> SHA-256）、干净机器装机实测（12-08 北极星）均已由现行管线覆盖或达成。发版操作以
+> docs/发行/发版流程.md 为唯一手册；本文仅作首版决策记录保留。
+> ④安装器化（4a：快捷方式初始化/WebView2 Bootstrapper 随包）已并入 build_dist
+> ROOT_FILES 与 Scripts/installer/init_shortcuts.ps1。
+
 > 首版选装（已批准）：捆绑 GPT-SoVITS v2ProPlus 单一底模族 + RVC 底模 + 虚拟声卡驱动；
 > 其余底模族与分离模型按需下载（不计入 30 分钟口径）。逐项 SHA-256 校验（S-3）。
 

@@ -356,6 +356,33 @@ def _alert_native_fallback(reason: str) -> None:
         pass
 
 
+def _offer_bundled_webview2_install() -> bool:
+    """webview2_missing 时引导运行随包 Evergreen Bootstrapper（④安装器化 4a）。
+
+    返回 True=已拉起安装器（本次仍以浏览器模式运行；安装完成后重启 AUTOlive
+    即恢复独立窗口）。包内无引导器/用户拒绝/任何异常 → False 走纯提示弹窗。"""
+    exe_dir = Path(sys.executable).parent
+    setup_exe = exe_dir / "MicrosoftEdgeWebview2Setup.exe"
+    if not setup_exe.is_file():
+        return False
+    try:
+        import ctypes
+        rc = ctypes.windll.user32.MessageBoxW(
+            None,
+            "AUTOlive 未打开独立窗口：本机缺少 Microsoft Edge WebView2 运行时。\n\n"
+            "是否立即运行随包安装器（MicrosoftEdgeWebview2Setup.exe，需联网，约 1 分钟）？\n"
+            "安装完成后重启 AUTOlive 即恢复独立窗口。\n\n"
+            "（选「否」= 本次以浏览器模式运行，可稍后手动安装）",
+            "AUTOlive", 0x34)  # MB_ICONWARNING | MB_YESNO
+        if rc == 6:  # IDYES
+            subprocess.Popen([str(setup_exe), "/install"], cwd=str(exe_dir))
+            logger.info("[native] 已拉起随包 WebView2 安装器（/install）——安装完成后请重启 AUTOlive")
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _alert_native_child_died(exitcode) -> None:
     """窗口子进程未正常 shown 即死亡（Eng F5）：frozen 下 CLR/WebView2 失败的唯一
     用户可见信号——loguru 告警（含退出码，尽力而为）+ MessageBox，杜绝双击后无声消失。"""
@@ -2968,7 +2995,9 @@ class AutoliveApp:
             if native_reason == "webview2_missing":
                 logger.warning("本机缺 WebView2 Runtime：安装 Evergreen Runtime 后重启可恢复"
                                "独立窗口（https://developer.microsoft.com/microsoft-edge/webview2/）")
-            if _is_frozen:
+            if _is_frozen and native_reason == "webview2_missing" and _offer_bundled_webview2_install():
+                pass  # 随包安装器已拉起；本次浏览器模式兜底，装完重启恢复窗口
+            elif _is_frozen:
                 _alert_native_fallback(native_reason)
             ui.run(
                 host=webui_ip,
