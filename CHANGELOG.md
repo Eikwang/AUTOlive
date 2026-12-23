@@ -5,6 +5,17 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-23（发行 1.2.0 重新发行：④安装器化批随包，#12 738617f3）
+
+- **版本升号** 1.1.1 → 1.2.0（有功能性质的包变更）：④安装器化 4a 随包——快捷方式
+  初始化脚本（init_shortcuts.ps1，桌面/开始菜单/诊断模式三 lnk）、WebView2
+  Evergreen Bootstrapper 随包（webview2_missing 弹窗一键安装）、SmartScreen 首启
+  三步图解、**运行时净化**（dist 副本裁剪 27 strict + 7 UNKNOWN 零引用包，
+  裁剪清单见 BUILD_MANIFEST.pruned_runtime_packages；交付包内 GPL/AGPL/LGPL
+  义务载体清零——许可裁决①维持 GPLv3，2026-12-23 用户定案，商用走服务收费）。
+- 诊断模式 = diagnostic_mode.bat（捆绑 runtime/ffmpeg 环境前插 + KMP 开关 +
+  源码链 webui.py，最小化控制台）。
+
 ### 2026-12-23（④安装器化批 4a：快捷方式/WebView2 随包引导/SmartScreen 图解/运行时净化）
 
 - **快捷方式自动创建**：包根新增 `init_shortcuts.ps1`（幂等可重入）——桌面 +
