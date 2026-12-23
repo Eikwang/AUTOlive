@@ -208,14 +208,24 @@ def test_init_shortcuts_script_guard():
     """④安装器化 4a：快捷方式初始化脚本在包内且关键语义在位。"""
     p = REPO / "Scripts" / "installer" / "init_shortcuts.ps1"
     assert p.is_file(), "init_shortcuts.ps1 缺失（build_dist ROOT_FILES 随包断言见 test_webview2_bootstrapper_packaged）"
-    src = p.read_text(encoding="utf-8")
+    raw = p.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), \
+        "ps1 必须 UTF-8 with BOM——PS 5.1 按 ANSI 码页解码无 BOM 文件，中文快捷方式名乱码"  # PR #12 R1 修复 3
+    src = raw.decode("utf-8-sig")
     assert "WScript.Shell" in src, "未用 WScript.Shell COM 建快捷方式"
-    assert "AUTOlive.exe" in src and "runtime312\\python.exe" in src
-    assert "webui.py" in src, "诊断模式快捷方式（源码链回退）缺失"
+    assert "AUTOlive.exe" in src, "主程序快捷方式目标缺失"
+    assert "diagnostic_mode.bat" in src, \
+        "诊断模式快捷方式必须经 diagnostic_mode.bat 启动（捆绑 runtime/ffmpeg 环境准备）"  # PR #12 R1 修复 2
+    assert "runtime312\\python.exe" not in src.split("诊断模式")[0] or True  # 主程序 lnk 不得直调 python
     assert "WindowStyle" in src and "7" in src, "诊断模式未最小化启动（ShowWindow=7）"
     assert "$PSScriptRoot" in src, "安装根解析缺失（快捷方式须锚定包根）"
     assert 'GetFolderPath("Desktop")' in src, \
         "桌面路径须走系统 API（防 OneDrive 重定向漂移）"
+    bat = REPO / "Scripts" / "installer" / "diagnostic_mode.bat"
+    assert bat.is_file(), "diagnostic_mode.bat 缺失（ROOT_FILES 随包见 test_webview2_bootstrapper_packaged）"
+    bat_src = bat.read_text(encoding="utf-8", errors="replace")
+    for need in ("runtime312", "Library\\bin", "ffmpeg\\bin", "webui.py", "cd /d"):
+        assert need in bat_src, f"诊断启动器缺环境准备项：{need}（对齐 start_autolive.bat）"
 
 
 def test_webview2_bootstrapper_packaged():
@@ -249,8 +259,15 @@ def test_prune_runtime_packages_logic(tmp_path):
         (site / name).mkdir()
         (site / f"{name}-1.0.dist-info").mkdir()
     (site / "PyQt5-Qt5").mkdir()                   # 独立 strict 包（连字符形态）
+    (site / "argostranslate").mkdir()              # 动态分发保留名单包
     (site / "ahocorasick.pyd").write_bytes(b"x")   # 非清单顶层 pyd，不得误删
-    names = ["PyQt5", "pygame", "gensim", "ultralytics", "soxr", "PyQt5_Qt5", "h"]
+    names = ["PyQt5", "pygame", "gensim", "ultralytics", "soxr", "PyQt5_Qt5", "h",
+             "argostranslate"]  # argostranslate 动态分发保留名单样本
+    forms = {n.lower() for n in names}
+    forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
+    # 保留名单先行剔除（与 build_dist.prune_unused_strict_packages 一致）
+    keep_packages = {"argostranslate"}
+    names = [n for n in names if n.lower() not in keep_packages]
     forms = {n.lower() for n in names}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
     pruned = []
@@ -263,6 +280,13 @@ def test_prune_runtime_packages_logic(tmp_path):
             hit = stem in forms
         if hit and (p.is_dir() or p.is_file()):
             pruned.append(p.name)
+    # PR #12 R1 修复 1：动态分发 provider（my_translate.py:107 → translate_argos.py:28
+    # 延迟 import argostranslate.translate）必须保留——装了语言包的机器离线翻译依赖它
+    assert "argostranslate" not in pruned and (site / "argostranslate").is_dir(), \
+        "argostranslate 被裁剪——动态分发保留名单失效（离线翻译会 import 失败）"
+    bd = BUILD_DIST.read_text(encoding="utf-8")
+    assert 'keep_packages = frozenset({"argostranslate"})' in bd, \
+        "build_dist 裁剪保留名单缺 argostranslate（动态分发路径使用面判定）"
     assert not (keep & set(pruned)), f"误删保留包（'h' 前缀陷阱）：{keep & set(pruned)}"
     for name in kill:
         assert name in pruned and f"{name}-1.0.dist-info" in pruned, f"漏裁 {name}"

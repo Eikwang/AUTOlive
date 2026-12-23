@@ -1,4 +1,4 @@
-# AUTOlive 快捷方式初始化脚本（④安装器化批 4a）
+﻿# AUTOlive 快捷方式初始化脚本（④安装器化批 4a）
 #
 # 用途：创建「桌面」「开始菜单」「诊断模式」三个快捷方式（幂等可重入，重复运行覆盖）。
 # 用法（安装根 = 解压目录，本脚本位于安装根下）：
@@ -14,8 +14,6 @@ $Root = $PSScriptRoot
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $Exe = Join-Path $Root "AUTOlive.exe"
 $Icon = Join-Path $Root "logo.ico"
-$PyExe = Join-Path $Root "runtime312\python.exe"
-$MainEntry = Join-Path $Root "webui.py"
 
 if (-not (Test-Path $Exe)) {
     Write-Host "[FAIL] 未找到 $Exe —— 请把本脚本放在安装根目录（与 AUTOlive.exe 同级）后运行。" -ForegroundColor Red
@@ -47,14 +45,16 @@ New-AUTOliveShortcut -Path (Join-Path $Desktop "AUTOlive.lnk") `
 New-AUTOliveShortcut -Path (Join-Path $StartMenuDir "AUTOlive.lnk") `
     -Target $Exe -Args "" -WindowStyle 1
 
-# 3) 诊断模式快捷方式（最小化控制台承载的源码链回退：runtime312\python.exe webui.py）
-if ((Test-Path $PyExe) -and (Test-Path $MainEntry)) {
+# 3) 诊断模式快捷方式（最小化控制台：diagnostic_mode.bat 先准备捆绑 runtime/ffmpeg
+#    环境再拉起源码链 webui.py——直接调 python.exe 会缺 PATH，干净装机拿不到 ffmpeg）
+$DiagBat = Join-Path $Root "diagnostic_mode.bat"
+if (Test-Path $DiagBat) {
     New-AUTOliveShortcut -Path (Join-Path $StartMenuDir "AUTOlive 诊断模式.lnk") `
-        -Target $PyExe -Args ("`"$MainEntry`"") -WindowStyle 7
+        -Target $DiagBat -Args "" -WindowStyle 7
     New-AUTOliveShortcut -Path (Join-Path $Desktop "AUTOlive 诊断模式.lnk") `
-        -Target $PyExe -Args ("`"$MainEntry`"") -WindowStyle 7
+        -Target $DiagBat -Args "" -WindowStyle 7
 } else {
-    Write-Host "[SKIP] runtime312\webui.py 不在位（非标准安装布局），跳过诊断模式快捷方式。"
+    Write-Host "[SKIP] diagnostic_mode.bat 不在位（非标准安装布局），跳过诊断模式快捷方式。"
 }
 
 Write-Host "[DONE] 快捷方式初始化完成（幂等：可重复运行）。"

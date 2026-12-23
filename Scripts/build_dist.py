@@ -78,6 +78,7 @@ ROOT_FILES = ["main.py", "webui.py", "config.example.json",
               "Scripts/autolive_entry.py",  # NiceGUI script mode 重执行入口
               "Scripts/migrate_edtalk_to_realface.py",  # 机构包升级迁移（Eng F14：升级文档引用的脚本必须在包内）
               "Scripts/installer/init_shortcuts.ps1",  # ④安装器化 4a：桌面/开始菜单/诊断模式快捷方式初始化（幂等）
+              "Scripts/installer/diagnostic_mode.bat",  # ④安装器化 4a：诊断模式启动器（捆绑 runtime/ffmpeg 环境准备 + 源码链回退）
               "Scripts/installer/MicrosoftEdgeWebview2Setup.exe",  # ④安装器化 4a：WebView2 Evergreen Bootstrapper 随包（微软官方再分发，SHA 见 licenses/NOTICE）
               ]
 # config/ 运行时目录随包（2026-12-05 ENG-native H1）：utils/config.py:116 启动加载
@@ -182,6 +183,14 @@ def prune_unused_strict_packages() -> list:
     rows = json.loads(audit.read_text(encoding="utf-8"))["rows"]
     names = sorted({r["name"] for r in rows
                     if r.get("strict") or r.get("license") == "UNKNOWN"})
+    # 动态分发保留名单（PR #12 R1 审查修复）：静态 import 面审计漏掉运行期字符串
+    # 分发的 provider——argos 离线翻译由 utils/my_translate.py:107 按 provider 字符串
+    # 分发到 utils/translate_argos.py:28 延迟 import argostranslate.translate，装了
+    # 语言包的机器裁掉即离线翻译直接 import 失败。argostranslate 实际 MIT
+    # （audit UNKNOWN 系元数据缺失）。裁剪清单=许可分类 − 本保留名单，新增运行期
+    # 分发依赖时必须先在此登记。
+    keep_packages = frozenset({"argostranslate"})
+    names = [n for n in names if n not in keep_packages]
     site = DIST_ROOT / "runtime312" / "Lib" / "site-packages"
     if not site.is_dir():
         print("[prune][SKIP] dist 内无 runtime312 site-packages（--skip-build 布局变更?）")
