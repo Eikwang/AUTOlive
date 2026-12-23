@@ -30,7 +30,7 @@ APP_TITLE = "AUTOlive 安装器"
 # ------------------------------------------------------------------ CLI --
 
 def run_cli(args) -> int:
-    """无头安装/校验（装机支持诊断与自动化冒烟共用入口）。"""
+    """无头安装/校验（装机支持诊断与自动化冒烟共用入口）。args 已含 cli/src/target。"""
     src = Path(args.src).resolve()
     target = Path(args.target).resolve() if args.target else None
     try:
@@ -292,13 +292,19 @@ class InstallerApp:
 
 
 def main():
-    if "--cli" in sys.argv:
-        parser = argparse.ArgumentParser(description="AUTOlive 安装器（无头模式）")
-        parser.add_argument("--src", required=True, help="分卷所在目录")
-        parser.add_argument("--target", help="安装目录（--verify-only 时可省）")
-        parser.add_argument("--verify-only", action="store_true", help="仅逐卷校验，不解压")
-        parser.add_argument("--no-shortcuts", action="store_true", help="不创建快捷方式")
-        sys.exit(run_cli(parser.parse_args()))
+    parser = argparse.ArgumentParser(description="AUTOlive 安装器")
+    parser.add_argument("--cli", action="store_true",
+                        help="无头模式（装机支持诊断/自动化冒烟）")
+    parser.add_argument("--src", help="分卷所在目录")
+    parser.add_argument("--target", help="安装目录（--cli 解压模式必填）")
+    parser.add_argument("--verify-only", action="store_true", help="仅逐卷校验，不解压")
+    parser.add_argument("--no-shortcuts", action="store_true", help="不创建快捷方式")
+    args = parser.parse_args()
+    if args.cli:
+        if not args.src:
+            print("[setup][FAIL] --cli 需要 --src（分卷所在目录）")
+            sys.exit(2)
+        sys.exit(run_cli(args))
     root = tk.Tk()
     InstallerApp(root)
     root.mainloop()
