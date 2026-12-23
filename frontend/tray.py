@@ -26,12 +26,13 @@ import sys
 import threading
 from pathlib import Path
 
-logger = logging.getLogger("autolive").getChild("tray")
+from utils.my_log import logger   # loguru——webui.log 持久 sink（stderr spec 会被窗口子进程 truncate）
 
 def _diag(msg):
-    # frozen 下 logging 链未证的兜底可见性：stderr 规格文件直写 + logging 双通道
+    # frozen 可见性双通道：loguru → webui.log（持久）+ stderr spec（易被子进程
+    # truncate，仅防御性保留）
     print(f"[tray] {msg}", file=sys.stderr, flush=True)
-    logger.warning(msg)
+    logger.error(f"[tray] {msg}")
 
 MENU_SHOW = "显示 AUTOlive"
 MENU_EXIT = "退出 AUTOlive…"
@@ -57,11 +58,17 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
         _diag(f"图标缺失（{icon_path}）——托盘不启动")
         return False
     try:
+        try:
+            import pythonnet
+            pythonnet.load("netfx")   # frozen 下显式加载（幂等；已加载则 no-op）
+        except Exception as load_err:
+            _diag(f"pythonnet.load(netfx) 失败（继续尝试默认加载）: {load_err}")
         import clr  # noqa: F401  延迟导入：只有真要挂托盘才进 CLR
         clr.AddReference("System.Windows.Forms")
         clr.AddReference("System.Drawing")
         import System.Drawing as sd
         import System.Windows.Forms as wf
+        _diag("pythonnet/WinForms 加载 OK")
     except Exception as e:
         _diag(f"pythonnet/WinForms 加载失败——托盘不启动: {e}")
         return False
@@ -138,6 +145,7 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
     _STATE["thread"] = t
     _STATE["started"] = True
     logger.info("[tray] 托盘已启用（显示/退出菜单，双击恢复窗口）")
+    print("[tray] enabled", file=sys.stderr, flush=True)
     return True
 
 

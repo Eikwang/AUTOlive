@@ -516,8 +516,11 @@ def _start_tray_manager(icon_path: str | None) -> bool:
 
     try:
         from frontend import tray as _tray
+        print("[tray] start_tray enter", file=sys.stderr, flush=True)
         ok = _tray.start_tray(on_show=_on_show, on_exit=_on_exit, icon_path=icon_path)
+        print(f"[tray] start_tray returned {ok}", file=sys.stderr, flush=True)
     except Exception as e:
+        print(f"[tray] start_tray EXC: {e}", file=sys.stderr, flush=True)
         logger.warning(f"[tray] 托盘启动异常——关窗语义回退确认退出: {e}")
         ok = False
     if not ok:
