@@ -262,12 +262,21 @@ def check_space(target_dir: Path, manifest: dict, margin: float = 1.10) -> tuple
 # ----------------------------------------------------------------- extract --
 
 def _safe_target(target: Path, rel: str) -> Path:
-    """zip 内相对路径 → 安装根内绝对路径（拒绝对路径/盘符/.. 逃逸条目）。"""
+    """zip 内相对路径 → 安装根内绝对路径（拒绝对路径/盘符/.. 逃逸条目）。
+
+    Windows 感知：任何形如盘符的段（`C:`、`C:..`）、绝对/UNC 前缀与 `..`/`.`
+    段一律拒绝；最终以 realpath 归属安装根为准（目录条目同用本函数校验）。
+    """
     parts = PurePosixPath(rel).parts
     if not parts or PurePosixPath(rel).is_absolute() or any(
-            seg in ("..", ".") for seg in parts) or (len(parts[0]) == 2 and parts[0][1] == ":"):
+            seg in ("..", ".") or (len(seg) >= 2 and seg[1] == ":")
+            for seg in parts):
         raise InstallError(f"安装包含非法路径条目，已中止：{rel}")
-    return Path(os.path.abspath(str(target / rel)))
+    dest = Path(os.path.abspath(str(target / rel)))
+    root = Path(os.path.realpath(str(target)))
+    if not Path(os.path.realpath(dest)).is_relative_to(root):
+        raise InstallError(f"安装包含非法路径条目，已中止：{rel}")
+    return dest
 
 
 def extract_payload(zf: zipfile.ZipFile, top: str, target: Path,
@@ -290,7 +299,8 @@ def extract_payload(zf: zipfile.ZipFile, top: str, target: Path,
         name = info.filename.replace("\\", "/")
         rel = name[len(top) + 1:] if name.startswith(top + "/") else name
         if not rel or rel.endswith("/"):
-            (target / rel).mkdir(parents=True, exist_ok=True)
+            dest = target if not rel else _safe_target(target, rel)
+            dest.mkdir(parents=True, exist_ok=True)
             continue
         dest = _safe_target(target, rel)
         dest.parent.mkdir(parents=True, exist_ok=True)

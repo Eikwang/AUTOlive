@@ -70,7 +70,7 @@ def build(no_uac: bool = False) -> int:
     if rc != 0:
         print(f"[build][FAIL] nuitka 退出码 {rc}")
         return rc
-    return verify() and 0 or 1
+    return 0 if verify() else 1
 
 
 def verify() -> bool:

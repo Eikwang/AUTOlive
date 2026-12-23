@@ -221,6 +221,30 @@ def test_extract_rejects_escape_entry(tmp_path):
     assert not (tmp_path / "evil.txt").exists()
 
 
+def test_extract_rejects_windows_drive_escape_entry(tmp_path):
+    """盘符形态段（如 `C:..`）经 Windows join 可逃出安装根——必须拒绝。"""
+    d, m = make_payload(tmp_path, {"ok.txt": b"x"})
+    evil = io.BytesIO()
+    with zipfile.ZipFile(evil, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr(f"{TOP}/C:../evil.txt", b"bad")
+    (d / f"{TOP}.zip.part01").write_bytes(evil.getvalue())
+    m["volumes"] = [{"volume": f"{TOP}.zip.part01",
+                     "bytes": len(evil.getvalue()), "sha256": _sha(evil.getvalue())}]
+    zf, reader, top = installer_core.open_payload(d, m)
+    with pytest.raises(installer_core.InstallError, match="非法路径"):
+        installer_core.extract_payload(zf, top, tmp_path / "t3")
+    zf.close()
+    reader.close()
+    assert not (tmp_path / "evil.txt").exists()
+
+
+def test_safe_target_rejects_dotdot_and_drive(tmp_path):
+    for rel in ("..", "a/../b", "C:", "C:..", "C:/x", "//srv/share/f", "a/.."):
+        with pytest.raises(installer_core.InstallError, match="非法路径"):
+            installer_core._safe_target(tmp_path, rel)
+    assert installer_core._safe_target(tmp_path, "a/b.txt") == tmp_path / "a" / "b.txt"
+
+
 # -------------------------------------------------------------- 空间/清单 --
 
 def test_check_space_insufficient(tmp_path):
