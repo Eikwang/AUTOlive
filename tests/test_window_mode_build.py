@@ -269,18 +269,20 @@ def test_prune_runtime_packages_logic(tmp_path):
     # 模块别名样本（1.2.0 裁剪实测残留）：pip 名 ≠ import 目录名
     for alias in ("bilibili_api", "fitz", "thop", "ffmpeg"):
         (site / alias).mkdir()
+    # ffmpeg_python 例外：apps/gpt-sovits（TTS.py 等）与 apps/rvc（audio.py）托管
+    # 运行均 import ffmpeg——alias 表中不得收录（PR #14 R1 审查）
     names = ["PyQt5", "pygame", "gensim", "ultralytics", "soxr", "PyQt5_Qt5", "h",
-             "bilibili_api_python", "pymupdf", "ultralytics_thop", "ffmpeg_python"]
+             "bilibili_api_python", "pymupdf", "ultralytics_thop"]
     forms = {n.lower() for n in names}
     for aliases in ({"bilibili_api_python": ["bilibili_api"], "pymupdf": ["fitz"],
-                     "ultralytics_thop": ["thop"], "ffmpeg_python": ["ffmpeg"]}).values():
+                     "ultralytics_thop": ["thop"]}).values():
         forms |= {a.lower() for a in aliases}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
     keep_packages = {"argostranslate"}
     names = [n for n in names if n.lower() not in keep_packages]
     forms = {n.lower() for n in names}
     for aliases in ({"bilibili_api_python": ["bilibili_api"], "pymupdf": ["fitz"],
-                     "ultralytics_thop": ["thop"], "ffmpeg_python": ["ffmpeg"]}).values():
+                     "ultralytics_thop": ["thop"]}).values():
         forms |= {a.lower() for a in aliases}
     forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
     pruned = []
@@ -297,8 +299,9 @@ def test_prune_runtime_packages_logic(tmp_path):
     for name in kill:
         assert name in pruned and f"{name}-1.0.dist-info" in pruned, f"漏裁 {name}"
     assert "PyQt5-Qt5" in pruned                   # PyQt5_Qt5 → 连字符形态命中
-    for alias in ("bilibili_api", "fitz", "thop", "ffmpeg"):
+    for alias in ("bilibili_api", "fitz", "thop"):
         assert alias in pruned, f"模块别名漏裁：{alias}（1.2.0 实测残留）"
+    assert "ffmpeg" not in pruned and (site / "ffmpeg").is_dir(),         "ffmpeg 模块被裁——apps/gpt-sovits 与 apps/rvc 托管运行均 import ffmpeg（R1 审查）"
     assert "ahocorasick.pyd" not in pruned
     # build_dist 侧接线：prune 函数、别名表、assemble 调用与 manifest 记录在位
     bd = BUILD_DIST.read_text(encoding="utf-8")

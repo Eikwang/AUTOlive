@@ -193,13 +193,14 @@ def prune_unused_strict_packages() -> list:
     names = [n for n in names if n not in keep_packages]
     # 模块目录别名（pip 名 ≠ import 目录名的包，1.2.0 裁剪实测残留发现）：pip 安装
     # 目录名与 import 名不一致时，仅按 pip 名裁剪会留下裸模块目录。实测残留：
-    # bilibili_api_python→bilibili_api、pymupdf→fitz、ultralytics_thop→thop、
-    # ffmpeg_python→ffmpeg（四者 AUTOlive 自有代码 import 计数均为 0）
+    # bilibili_api_python→bilibili_api、pymupdf→fitz、ultralytics_thop→thop。
+    # 注意 ffmpeg_python→ffmpeg **不得裁剪**（PR #14 R1 审查）：apps/gpt-sovits
+    # （TTS.py/my_utils.py/uvr5）与 apps/rvc（audio.py）在 runtime312 内托管运行，
+    # 均 `import ffmpeg`——别名只用于"确认归属"，归属确认后仍属 apps 依赖的保留。
     module_aliases = {
         "bilibili_api_python": ["bilibili_api"],
         "pymupdf": ["fitz"],
         "ultralytics_thop": ["thop"],
-        "ffmpeg_python": ["ffmpeg"],
     }
     site = DIST_ROOT / "runtime312" / "Lib" / "site-packages"
     if not site.is_dir():
