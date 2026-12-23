@@ -95,7 +95,17 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
             self.notify.ShowBalloonTip(1200, BALLOON_TITLE, BALLOON_TEXT,
                                        wf.ToolTipIcon.Info)
             _STATE["context"] = self
-            ready.set()   # 托盘上下文就绪（构造完成即视为泵运行）
+
+            def _on_pump_idle(sender, args):
+                # 泵真正运转（首帧空闲）才算就绪——构造完成 ≠ Application.Run
+                # 已开跑（Round-2 竞态：Run 启动即抛时主线程会在此误报成功）
+                try:
+                    wf.Application.Idle -= _on_pump_idle
+                except Exception:
+                    pass
+                ready.set()
+
+            wf.Application.Idle += _on_pump_idle
 
         def _on_show(self, sender, args):
             try:
