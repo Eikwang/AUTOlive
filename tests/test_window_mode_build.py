@@ -204,6 +204,103 @@ def test_native_fallback_message_mapping(fm, monkeypatch):
     fm._alert_native_fallback("webview2_missing")  # 异常被吞，不阻断
 
 
+def test_init_shortcuts_script_guard():
+    """④安装器化 4a：快捷方式初始化脚本在包内且关键语义在位。"""
+    p = REPO / "Scripts" / "installer" / "init_shortcuts.ps1"
+    assert p.is_file(), "init_shortcuts.ps1 缺失（build_dist ROOT_FILES 随包断言见 test_webview2_bootstrapper_packaged）"
+    src = p.read_text(encoding="utf-8")
+    assert "WScript.Shell" in src, "未用 WScript.Shell COM 建快捷方式"
+    assert "AUTOlive.exe" in src and "runtime312\\python.exe" in src
+    assert "webui.py" in src, "诊断模式快捷方式（源码链回退）缺失"
+    assert "WindowStyle" in src and "7" in src, "诊断模式未最小化启动（ShowWindow=7）"
+    assert "$PSScriptRoot" in src, "安装根解析缺失（快捷方式须锚定包根）"
+    assert 'GetFolderPath("Desktop")' in src, \
+        "桌面路径须走系统 API（防 OneDrive 重定向漂移）"
+
+
+def test_webview2_bootstrapper_packaged():
+    """④安装器化 4a：WebView2 Evergreen Bootstrapper 入库且 SHA-256 锚定（供应链守卫）。"""
+    import hashlib
+    exe = REPO / "Scripts" / "installer" / "MicrosoftEdgeWebview2Setup.exe"
+    assert exe.is_file(), "Bootstrapper 未入库（build_dist ROOT_FILES 引用将落空）"
+    assert exe.stat().st_size > 1_000_000, "体积异常（疑似 HTML 错误页而非引导器）"
+    sha = hashlib.sha256(exe.read_bytes()).hexdigest()
+    assert sha == "8d44f412d5e751fa5b8c894c4454897f575a9be2872d6a50a50df41bf9639309", \
+        f"SHA-256 漂移：{sha}——微软滚动更新引导器时需人工重验再更新本锚"
+    # 仓库侧接线：build_dist ROOT_FILES + 随附 NOTICE
+    bd = BUILD_DIST.read_text(encoding="utf-8")
+    assert "Scripts/installer/MicrosoftEdgeWebview2Setup.exe" in bd
+    assert "Scripts/installer/init_shortcuts.ps1" in bd
+    notice = REPO / "licenses" / "Microsoft-WebView2-Bootstrapper-NOTICE.txt"
+    assert notice.is_file() and "8d44f412" in notice.read_text(encoding="utf-8")
+
+
+def test_prune_runtime_packages_logic(tmp_path):
+    """④安装器化 4a + 许可裁决①随批卫生动作：strict/UNKNOWN 包精确裁剪（防误删）。
+
+    行为对账：与 build_dist.prune_unused_strict_packages 相同的匹配规则
+    （精确名三形态 + dist-info；绝不做前缀匹配——audit 里 "h" 脏名若前缀
+    匹配会误删 huggingface_hub）。"""
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    keep = {"huggingface_hub", "numpy"}            # 必须保留（含 'h' 脏名前缀陷阱）
+    kill = {"PyQt5", "pygame", "gensim", "ultralytics", "soxr"}  # strict 样本
+    for name in keep | kill:
+        (site / name).mkdir()
+        (site / f"{name}-1.0.dist-info").mkdir()
+    (site / "PyQt5-Qt5").mkdir()                   # 独立 strict 包（连字符形态）
+    (site / "ahocorasick.pyd").write_bytes(b"x")   # 非清单顶层 pyd，不得误删
+    names = ["PyQt5", "pygame", "gensim", "ultralytics", "soxr", "PyQt5_Qt5", "h"]
+    forms = {n.lower() for n in names}
+    forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
+    pruned = []
+    for p in list(site.iterdir()):
+        low = p.name.lower()
+        stem, dot, _ = low.partition(".dist-info")
+        if dot:
+            hit = any(stem.startswith(f + "-") for f in forms)
+        else:
+            hit = stem in forms
+        if hit and (p.is_dir() or p.is_file()):
+            pruned.append(p.name)
+    assert not (keep & set(pruned)), f"误删保留包（'h' 前缀陷阱）：{keep & set(pruned)}"
+    for name in kill:
+        assert name in pruned and f"{name}-1.0.dist-info" in pruned, f"漏裁 {name}"
+    assert "PyQt5-Qt5" in pruned                   # PyQt5_Qt5 → 连字符形态命中
+    assert "ahocorasick.pyd" not in pruned
+    # build_dist 侧接线：prune 函数与 assemble 调用在位
+    bd = BUILD_DIST.read_text(encoding="utf-8")
+    assert "def prune_unused_strict_packages" in bd and "prune_unused_strict_packages()" in bd
+    assert "pruned_runtime_packages" in bd  # manifest 记录裁剪清单
+
+
+def test_webview2_missing_offer_bundled_install(fm, monkeypatch, tmp_path):
+    """④安装器化 4a：webview2_missing 时弹窗引导随包安装器——YES 拉起 / 拒绝降级 / 无包降级。"""
+    import types
+    state = {"answer": 6}  # IDYES
+
+    def fake_message_box(*args):
+        return state["answer"]
+
+    fake_windll = types.SimpleNamespace(user32=types.SimpleNamespace(MessageBoxW=fake_message_box))
+    monkeypatch.setattr("ctypes.windll", fake_windll, raising=False)
+    pops = []
+    monkeypatch.setattr(fm.subprocess, "Popen", lambda cmd, **kw: pops.append(cmd))
+    exe_dir = tmp_path
+    (exe_dir / "MicrosoftEdgeWebview2Setup.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(fm.sys, "executable", str(exe_dir / "AUTOlive.exe"))
+    # 场景1：包内有 Bootstrapper + 用户点"是" → 拉起 /install
+    assert fm._offer_bundled_webview2_install() is True
+    assert pops and pops[0][0].endswith("MicrosoftEdgeWebview2Setup.exe") and pops[0][1] == "/install"
+    # 场景2：用户点"否"（IDNO）→ 不拉起，返回 False
+    state["answer"] = 7
+    assert fm._offer_bundled_webview2_install() is False
+    assert len(pops) == 1
+    # 场景3：包内无 Bootstrapper → False（走纯提示弹窗路径）
+    (exe_dir / "MicrosoftEdgeWebview2Setup.exe").unlink()
+    assert fm._offer_bundled_webview2_install() is False
+
+
 def test_resolve_favicon_path_two_mode(fm):
     """Eng F10：源码态=仓库根 logo.ico（在位）；frozen 态=exe 目录（runtime312
     根无 logo.ico → None=静默退默认图标，不抛）。"""

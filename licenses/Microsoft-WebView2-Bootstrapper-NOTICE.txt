@@ -1,0 +1,16 @@
+Microsoft Edge WebView2 Runtime 引导安装器（Evergreen Bootstrapper）随包再分发说明
+================================================================================
+
+随包文件：MicrosoftEdgeWebview2Setup.exe（Evergreen Bootstrapper，~2MB）
+来源：https://go.microsoft.com/fwlink/p/?LinkId=2124703（Microsoft 官方分发链接）
+SHA-256：8d44f412d5e751fa5b8c894c4454897f575a9be2872d6a50a50df41bf9639309
+        （守卫测试锚定此哈希；微软滚动更新该引导器时需同步更新本文件与测试）
+
+用途：目标机器缺少 Microsoft Edge WebView2 Runtime 时，AUTOlive 启动弹窗引导运行本
+安装器（需联网，运行期从微软服务器下载当前版 Runtime 安装）。
+
+再分发依据：Microsoft "Edge WebView2 Runtime 的固定版本与常青版分发" 文档允许应用
+分发该引导安装器以引导 Runtime 安装；本引导器不修改、不捆绑、不拆包。
+
+许可：运行本引导器安装的 Microsoft Edge WebView2 Runtime 受 Microsoft 软件许可条款
+约束（随 Runtime 安装流程展示）。本仓库对其进行原样再分发，未做任何修改。

@@ -5,6 +5,33 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-23（④安装器化批 4a：快捷方式/WebView2 随包引导/SmartScreen 图解/运行时净化）
+
+- **快捷方式自动创建**：包根新增 `init_shortcuts.ps1`（幂等可重入）——桌面 +
+  开始菜单「AUTOlive」主程序快捷方式 + 「AUTOlive 诊断模式」（最小化控制台承载
+  `runtime312\python.exe webui.py` 源码链回退，native CEO 4.2 预案落地；与主程序
+  共用配置/模型）。装机指南「四、首次启动」改写为含初始化步骤的六步流程。
+- **WebView2 Evergreen Bootstrapper 随包**：`MicrosoftEdgeWebview2Setup.exe`
+  （微软官方 fwlink，2,001,120 字节，SHA-256 `8d44f412…9639309` 守卫锚定）进
+  build_dist ROOT_FILES 平铺到包根；`_offer_bundled_webview2_install`：webview2_missing
+  时弹窗「是否立即运行随包安装器」→ 是则拉起 `/install`（装完重启恢复窗口），
+  拒绝/无包降级原提示弹窗；licenses/ 增微软再分发 NOTICE。离线机器指南记
+  Standalone 获取方式。
+- **SmartScreen 首启三步图解**：装机指南 FAQ #1 改为逐步处置 + 分发前置提示要求
+  随发说明；代码签名证书（OV/EV 费用与主体）记为可选裁决挂账，本批不动。
+- **运行时净化（许可裁决①随批卫生动作）**：build_dist 新增
+  `prune_unused_strict_packages`——按 data/license_audit.json 裁剪 dist 副本中
+  AUTOlive 零引用的 27 个 strict（GPL/AGPL/LGPL）+ 7 个 UNKNOWN 未使用包
+  （精确名三形态+dist-info 匹配，绝不做前缀匹配防 "h" 脏名误删
+  huggingface_hub；只动 dist 副本不碰开发环境），裁剪清单写入
+  BUILD_MANIFEST.pruned_runtime_packages 供回查。效果：交付包内 GPL/AGPL/LGPL
+  义务载体清零（AUTOlive 自身 GPLv3 除外）。已知取舍：apps/gpt-sovits 自带 GUI
+  （唯一 PyQt5 引用处）在裁剪后不可手动启动，hosted 推理链不受影响。
+- **Scripts/installer/build_install_package.md** 标注已被 build_dist 管线取代
+  （首版决策记录保留）。
+- 守卫 +6：init_shortcuts 语义、Bootstrapper SHA 锚定+ROOT_FILES 接线、prune
+  精确匹配（含 "h" 陷阱防误删）、弹窗引导三场景（mock Win32/子进程）。
+
 ### 2026-12-22（发行 1.1.1 重新发行：native 窗口根修，#10 ca79d551）
 
 1.1.0 装机实测（目标机=开发机，WebView2 在位）：8086 可进、**无独立窗口**、双

@@ -76,7 +76,10 @@ COPY_ITEMS = [
 # 根级平铺文件（主系统源码 + 回退保障：runtime312\python.exe webui.py 仍可用）
 ROOT_FILES = ["main.py", "webui.py", "config.example.json",
               "Scripts/autolive_entry.py",  # NiceGUI script mode 重执行入口
-              "Scripts/migrate_edtalk_to_realface.py"]  # 机构包升级迁移（Eng F14：升级文档引用的脚本必须在包内）
+              "Scripts/migrate_edtalk_to_realface.py",  # 机构包升级迁移（Eng F14：升级文档引用的脚本必须在包内）
+              "Scripts/installer/init_shortcuts.ps1",  # ④安装器化 4a：桌面/开始菜单/诊断模式快捷方式初始化（幂等）
+              "Scripts/installer/MicrosoftEdgeWebview2Setup.exe",  # ④安装器化 4a：WebView2 Evergreen Bootstrapper 随包（微软官方再分发，SHA 见 licenses/NOTICE）
+              ]
 # config/ 运行时目录随包（2026-12-05 ENG-native H1）：utils/config.py:116 启动加载
 # config/base.json+platforms/*，GSV 托管默认 -c 指 config/tts_infer_probe.yaml——
 # 缺目录=多文件配置静默降级+GSV 拉起即死
@@ -159,6 +162,57 @@ def trim_selftrained_rvc() -> None:
     print(f"[trim] models/rvc 自训模型文件排除 x{removed}（官方底模随 apps/rvc/assets）")
 
 
+def prune_unused_strict_packages() -> list:
+    """运行时净化（④安装器化 4a + 许可裁决①随批卫生动作，2026-12-23）。
+
+    裁剪 runtime312 全量安装里 AUTOlive 零引用的 strict 许可包（GPL/AGPL/LGPL，
+    data/license_audit.json strict=true，27 个）与 UNKNOWN 许可包（7 个）——
+    **只动 DIST_ROOT 副本，绝不触碰仓库 runtime312 开发环境**。
+    依据：data/license_audit.json + 全量 import 复核（AUTO-7，2026-12-22：
+    frontend/utils/danmaku_listener/main.py/webui.py 对这些包 import 计数全 0；
+    唯一 PyQt5 引用在 apps/gpt-sovits 自带 GUI，hosted 模式不调用——裁剪后 GSV
+    自带 GUI 不可手动启动，hosted 推理链不受影响）。
+    效果：交付包内 GPL/AGPL/LGPL 义务载体清零（AUTOlive 自身 GPLv3 除外），
+    减体积/杀软误报面；将来某包被真实依赖时从本清单回查并补依赖声明。
+    """
+    audit = REPO / "data" / "license_audit.json"
+    if not audit.is_file():
+        print("[prune][SKIP] data/license_audit.json 缺失")
+        return []
+    rows = json.loads(audit.read_text(encoding="utf-8"))["rows"]
+    names = sorted({r["name"] for r in rows
+                    if r.get("strict") or r.get("license") == "UNKNOWN"})
+    site = DIST_ROOT / "runtime312" / "Lib" / "site-packages"
+    if not site.is_dir():
+        print("[prune][SKIP] dist 内无 runtime312 site-packages（--skip-build 布局变更?）")
+        return []
+    # 精确名匹配（防误删）：pip 名/下划线名/连字符名三形态 + 对应 dist-info
+    # （dist-info 形如 <name>-<version>.dist-info，按 form+'-' 前缀匹配——
+    # 绝不做裸前缀匹配：audit 里 "h" 脏名若裸前缀匹配会误删 huggingface_hub）
+    forms = {n.lower() for n in names}
+    forms |= {n.replace("-", "_") for n in forms} | {n.replace("_", "-") for n in forms}
+    pruned = []
+    for p in list(site.iterdir()):
+        low = p.name.lower()
+        stem, dot, ext = low.partition(".dist-info")
+        if dot:
+            hit = any(stem.startswith(f + "-") for f in forms)
+        else:
+            hit = stem in forms
+        if hit and (p.is_dir() or p.is_file()):
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
+            pruned.append(p.name)
+    if pruned:
+        print(f"[prune][OK] 裁剪 strict/UNKNOWN 未使用包 x{len(pruned)}（仅 dist 副本）: "
+              + ", ".join(sorted(pruned)[:40]))
+    else:
+        print("[prune][WARN] 无匹配裁剪项——核对 audit json 与 site-packages 布局")
+    return sorted(pruned)
+
+
 def assemble() -> None:
     if DIST_ROOT.exists():
         print(f"[assemble] 目标已存在，清空重建: {DIST_ROOT}")
@@ -192,10 +246,11 @@ def assemble() -> None:
         if src.is_dir():
             shutil.copytree(src, DIST_ROOT / d, ignore=shutil.ignore_patterns("__pycache__"))
 
-    # 4) 自训声音模型排除 + 校验 + MANIFEST
+    # 4) 自训声音模型排除 + 运行时净化 + 校验 + MANIFEST
     trim_selftrained_rvc()
+    pruned_pkgs = prune_unused_strict_packages()
     problems = validate()
-    write_manifest()
+    write_manifest(pruned_runtime_packages=pruned_pkgs)
     if problems:
         print("[assemble][FAIL] 校验未通过：")
         for p in problems:
@@ -222,6 +277,9 @@ def validate() -> list:
     need("main.py")
     need("frontend", "*.py")
     need("utils", "*.py")
+    # ④安装器化 4a：快捷方式初始化 + WebView2 Bootstrapper 随包
+    need("init_shortcuts.ps1")
+    need("MicrosoftEdgeWebview2Setup.exe")
     # 四链
     need("runtime312", "python.exe")
     need("runtime312", "python312.dll")
@@ -257,7 +315,7 @@ def _sha256_file(p: Path) -> str:
     return h.hexdigest()
 
 
-def write_manifest(tuber_trimmed: bool = False) -> None:
+def write_manifest(tuber_trimmed: bool = False, pruned_runtime_packages: list | None = None) -> None:
     """BUILD_MANIFEST.json：版本、来源 commit、体积、文件数、分层 SHA-256、校验时间。
 
     2026-12-05 T4/ENG-native M3：随包文件路径相对化（source_repo/nuitka_dist 开发机
@@ -313,6 +371,7 @@ def write_manifest(tuber_trimmed: bool = False) -> None:
             "apps/gpt-sovits/runtime -> runtime312",
         ],
         "tuber_trimmed": tuber_trimmed,
+        "pruned_runtime_packages": pruned_runtime_packages or [],
         "total_files": files,
         "total_bytes": total,
         "hash_strategy": {
