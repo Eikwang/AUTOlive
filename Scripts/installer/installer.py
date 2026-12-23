@@ -1,0 +1,314 @@
+# -*- coding: UTF-8 -*-
+"""AUTOlive 安装器（发行线第二批 4b，2026-12-23）。
+
+面向普通用户的装机向导——下载全部分卷后双击本安装器即可完成：
+选目录 → 逐卷 SHA-256 校验（损坏精确指明重下哪卷）→ 跨卷流式解压
+（不落合并中间档）→ 自动创建桌面/开始菜单/诊断模式快捷方式。
+
+运行形态：
+- GUI（Nuitka onefile 编译为 AUTOlive-<V>-Setup.exe，双击）：tkinter 向导；
+- CLI（装机支持诊断/自动化冒烟）：python installer.py --cli --src <分卷目录>
+  --target <安装目录> [--verify-only] [--no-shortcuts]
+
+核心逻辑在 installer_core.py（UI 与逻辑分离——守卫测试直驱核心层）。
+卸载语义：无注册表安装器，卸载 = 删除安装目录（装机指南写明）。
+"""
+import argparse
+import queue
+import sys
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import installer_core as core  # noqa: E402
+
+APP_TITLE = "AUTOlive 安装器"
+
+
+# ------------------------------------------------------------------ CLI --
+
+def run_cli(args) -> int:
+    """无头安装/校验（装机支持诊断与自动化冒烟共用入口）。args 已含 cli/src/target。"""
+    src = Path(args.src).resolve()
+    target = Path(args.target).resolve() if args.target else None
+    try:
+        manifest_path = core.find_manifest(src)
+        manifest = core.load_manifest(manifest_path)
+        version = core.manifest_version(manifest)
+        print(f"[setup] AUTOlive {version}（{len(manifest['volumes'])} 卷，"
+              f"{manifest['zip_bytes'] / 1e9:.2f} GB）")
+        if args.verify_only:
+            bad = core.verify_volumes(src, manifest, on_volume=lambda i, n, name, st:
+                                      print(f"  [{i + 1}/{n}] {name}: {st}"))
+            if bad:
+                print("[setup][FAIL] 以下分卷损坏或缺失：" + "、".join(bad))
+                return 1
+            print("[setup][OK] 逐卷校验全部通过（未解压）")
+            return 0
+        if target is None:
+            print("[setup][FAIL] --target 必填（解压模式）")
+            return 2
+        result = core.install(src, target,
+                              on_log=lambda m: print(f"[setup] {m}"),
+                              on_volume=lambda i, n, name, st:
+                              print(f"  [{i + 1}/{n}] {name}: {st}"),
+                              on_extract=lambda f, ft, b, bt:
+                              print(f"\r[setup] 解压 {f}/{ft} 文件 "
+                                    f"{b / 1e9:.2f}/{bt / 1e9:.2f} GB",
+                                    end="", flush=True) if b < bt else print(
+                                  f"\r[setup] 解压 {f}/{ft} 文件 "
+                                  f"{b / 1e9:.2f}/{bt / 1e9:.2f} GB    "),
+                              do_shortcuts=not args.no_shortcuts)
+        print(f"[setup][OK] 安装完成：{result['target']}（{result['files']} 文件）"
+              + ("" if result["shortcuts_ok"] else "（快捷方式创建失败，详见上方日志）"))
+        return 0
+    except core.InstallError as e:
+        print(f"[setup][FAIL] {e}")
+        return 1
+
+
+# ------------------------------------------------------------------ GUI --
+
+class InstallerApp:
+    """三页向导：欢迎/选目录 → 进度 → 结果。安装线程 + UI 队列。"""
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title(APP_TITLE)
+        self.root.resizable(False, False)
+        self.cancel = threading.Event()
+        self.worker: threading.Thread | None = None
+        self.ui_queue: queue.Queue = queue.Queue()
+        self.src_dir = self._autodetect_src()
+        self._welcome_active = True
+        self._build_welcome()
+        self.root.after(100, self._poll_queue)
+
+    # —— 分卷自动发现：安装器 exe 同目录 → 常见下载目录
+    def _autodetect_src(self) -> Path | None:
+        here = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+        for cand in (here, Path.home() / "Downloads", Path.home() / "Desktop"):
+            try:
+                if core.find_manifest(cand):
+                    return cand
+            except core.InstallError:
+                continue
+            except OSError:
+                continue
+        return None
+
+    def _build_welcome(self):
+        self.page = tk.Frame(self.root, padx=16, pady=12)
+        self.page.pack(fill="both", expand=True)
+        version_txt = "AUTOlive 离线安装器"
+        if self.src_dir is not None:
+            try:
+                m = core.load_manifest(core.find_manifest(self.src_dir))
+                version_txt = f"AUTOlive {core.manifest_version(m)} 离线安装器"
+            except core.InstallError:
+                pass
+        tk.Label(self.page, text=version_txt, font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
+        tk.Label(self.page, justify="left", anchor="w", text=(
+            "开始前请确认：全部分卷（.part01 …）与 .volumes.json 清单已在同一目录。\n"
+            "安装器将自动完成：逐卷校验 → 解压 → 创建桌面/开始菜单快捷方式。"
+        )).pack(anchor="w", pady=(6, 10))
+
+        row = tk.Frame(self.page)
+        row.pack(fill="x", pady=2)
+        tk.Label(row, text="分卷目录：").pack(side="left")
+        self.src_var = tk.StringVar(value=str(self.src_dir or ""))
+        tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
+        tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
+
+        row2 = tk.Frame(self.page)
+        row2.pack(fill="x", pady=(6, 2))
+        tk.Label(row2, text="安装到：").pack(side="left")
+        self.dst_var = tk.StringVar(value=core.DEFAULT_INSTALL_DIR)
+        tk.Entry(row2, textvariable=self.dst_var, width=48).pack(side="left", padx=4)
+        tk.Button(row2, text="浏览…", command=self._pick_dst).pack(side="left")
+
+        self.space_lbl = tk.Label(self.page, text="", justify="left", anchor="w",
+                                  foreground="#555555")
+        self.space_lbl.pack(anchor="w", pady=(6, 2))
+        self.src_var.trace_add("write", lambda *_: self._refresh_space())
+        self.dst_var.trace_add("write", lambda *_: self._refresh_space())
+        self._refresh_space()
+
+        btns = tk.Frame(self.page)
+        btns.pack(fill="x", pady=(10, 0))
+        self.start_btn = tk.Button(btns, text="开始安装", width=14,
+                                   command=self._start, state="disabled")
+        self.start_btn.pack(side="right")
+        self.root.after(200, self._validate_welcome)
+
+    def _pick_src(self):
+        d = filedialog.askdirectory(title="选择分卷所在目录")
+        if d:
+            self.src_var.set(d)
+
+    def _pick_dst(self):
+        d = filedialog.askdirectory(title="选择安装目录（建议短根路径，如 C:\\AUTOlive）")
+        if d:
+            self.dst_var.set(d)
+
+    def _refresh_space(self):
+        try:
+            m = core.load_manifest(core.find_manifest(self.src_var.get()))
+            ok, need, free = core.check_space(self.dst_var.get(), m)
+            self.space_lbl.config(text=(
+                f"需要 ≈{need / 1e9:.0f} GB ｜ 目标盘可用 {free / 1e9:.0f} GB ｜ "
+                f"{len(m['volumes'])} 个分卷，共 {m['zip_bytes'] / 1e9:.2f} GB"
+                + ("" if ok else "　⚠ 空间不足，请更换安装目录或清理磁盘")),
+                foreground="#b02020" if not ok else "#555555")
+        except Exception:
+            self.space_lbl.config(text="（待选择含 .volumes.json 清单的分卷目录）",
+                                  foreground="#555555")
+
+    def _validate_welcome(self):
+        if not self._welcome_active:
+            return
+        ok = True
+        try:
+            core.load_manifest(core.find_manifest(self.src_var.get()))
+            if not self.dst_var.get().strip():
+                ok = False
+        except core.InstallError:
+            ok = False
+        except OSError:
+            ok = False
+        self.start_btn.config(state="normal" if ok else "disabled")
+        self.root.after(400, self._validate_welcome)
+
+    def _start(self):
+        src = Path(self.src_var.get())
+        dst = Path(self.dst_var.get())
+        self._welcome_active = False
+        try:
+            dst.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            self._welcome_active = True
+            messagebox.showerror(APP_TITLE, f"无法创建安装目录：{e}")
+            return
+        self.page.destroy()
+        self._build_progress()
+        self.worker = threading.Thread(
+            target=self._work, args=(src, dst), daemon=True)
+        self.worker.start()
+
+    def _build_progress(self):
+        self.page = tk.Frame(self.root, padx=16, pady=12)
+        self.page.pack(fill="both", expand=True)
+        self.phase_lbl = tk.Label(self.page, text="准备中…",
+                                  font=("Microsoft YaHei UI", 11, "bold"))
+        self.phase_lbl.pack(anchor="w")
+        self.bar = ttk.Progressbar(self.page, length=460, maximum=1000)
+        self.bar.pack(anchor="w", pady=8)
+        self.stat_lbl = tk.Label(self.page, text="", anchor="w", justify="left")
+        self.stat_lbl.pack(anchor="w")
+        self.log_box = tk.Text(self.page, height=12, width=70, state="disabled",
+                               font=("Consolas", 9))
+        self.log_box.pack(anchor="w", pady=(8, 4))
+        self.cancel_btn = tk.Button(self.page, text="取消安装", command=self._cancel)
+        self.cancel_btn.pack(anchor="e")
+
+    def _cancel(self):
+        self.cancel.set()
+        self.cancel_btn.config(state="disabled")
+        self._log("正在取消…（当前文件写完后停止）")
+
+    def _work(self, src: Path, dst: Path):
+        try:
+            core.install(src, dst,
+                         on_log=lambda m: self.ui_queue.put(("log", m)),
+                         on_volume=self._on_volume,
+                         on_extract=self._on_extract,
+                         cancel=self.cancel)
+            self.ui_queue.put(("done", None))
+        except core.InstallError as e:
+            self.ui_queue.put(("fail", str(e)))
+        except Exception as e:  # noqa: BLE001 —— 向导兜底：任何异常都以可读页收场
+            self.ui_queue.put(("fail", f"安装过程出现未预期错误：{e}"))
+
+    def _on_volume(self, idx: int, total: int, name: str, state: str):
+        self.ui_queue.put(("phase", f"第 1/3 步：逐卷校验（{idx + 1}/{total}）"))
+        self.ui_queue.put(("log", f"  [{idx + 1}/{total}] {name}: {state}"))
+        self.ui_queue.put(("bar", idx / total))
+
+    def _on_extract(self, files: int, total_files: int, done: int, total: int):
+        self.ui_queue.put(("phase", "第 2/3 步：解压安装文件…"))
+        self.ui_queue.put(("stat", f"{files}/{total_files} 文件　{done / 1e9:.2f} / {total / 1e9:.2f} GB"))
+        self.ui_queue.put(("bar", done / total if total else 0))
+
+    def _poll_queue(self):
+        try:
+            while True:
+                kind, payload = self.ui_queue.get_nowait()
+                if kind == "log":
+                    self._log(payload)
+                elif kind == "phase":
+                    self.phase_lbl.config(text=payload)
+                elif kind == "stat":
+                    self.stat_lbl.config(text=payload)
+                elif kind == "bar":
+                    self.bar["value"] = payload * 1000
+                elif kind == "done":
+                    self._finish_ok()
+                elif kind == "fail":
+                    self._finish_fail(payload)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_queue)
+
+    def _log(self, msg: str):
+        self.log_box.config(state="normal")
+        self.log_box.insert("end", msg + "\n")
+        self.log_box.see("end")
+        self.log_box.config(state="disabled")
+
+    def _finish_ok(self):
+        self.bar["value"] = 1000
+        self.phase_lbl.config(text="安装完成")
+        self.stat_lbl.config(text="")
+        self.cancel_btn.destroy()
+        btns = tk.Frame(self.page)
+        btns.pack(fill="x", pady=(8, 0))
+        tk.Button(btns, text="完成", width=12, command=self.root.destroy).pack(side="right")
+        tk.Button(btns, text="打开安装目录", width=14,
+                  command=lambda: __import__("os").startfile(self.dst_var.get())
+                  ).pack(side="right", padx=6)
+        self._log("安装完成。可从桌面快捷方式启动 AUTOlive。")
+
+    def _finish_fail(self, message: str):
+        self.phase_lbl.config(text="安装未完成", foreground="#b02020")
+        self.stat_lbl.config(text="")
+        self.cancel_btn.destroy()
+        btns = tk.Frame(self.page)
+        btns.pack(fill="x", pady=(8, 0))
+        tk.Button(btns, text="关闭", width=12, command=self.root.destroy).pack(side="right")
+        self._log(message)
+        messagebox.showerror(APP_TITLE, message)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="AUTOlive 安装器")
+    parser.add_argument("--cli", action="store_true",
+                        help="无头模式（装机支持诊断/自动化冒烟）")
+    parser.add_argument("--src", help="分卷所在目录")
+    parser.add_argument("--target", help="安装目录（--cli 解压模式必填）")
+    parser.add_argument("--verify-only", action="store_true", help="仅逐卷校验，不解压")
+    parser.add_argument("--no-shortcuts", action="store_true", help="不创建快捷方式")
+    args = parser.parse_args()
+    if args.cli:
+        if not args.src:
+            print("[setup][FAIL] --cli 需要 --src（分卷所在目录）")
+            sys.exit(2)
+        sys.exit(run_cli(args))
+    root = tk.Tk()
+    InstallerApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -19,8 +19,9 @@
 用法（仓库根）：
     runtime312\\python.exe Scripts\\build_dist.py               # 预检+构建+组装（不含打包）
     runtime312\\python.exe Scripts\\build_dist.py --skip-build   # 复用已有 webui.dist
-    runtime312\\python.exe Scripts\\build_dist.py --package      # 打包阶段：清洁度断言→zip→流式切分→逐卷 SHA-256
+    runtime312\\python.exe Scripts\\build_dist.py --package      # 打包阶段：清洁度断言→zip→流式切分→逐卷 SHA-256→安装器
     runtime312\\python.exe Scripts\\build_dist.py --zip          # --package 别名（2026-12-05 退役原打包路径）
+    runtime312\\python.exe Scripts\\build_dist.py --package --no-installer  # 打包但不构建安装器（4b，2026-12-23）
 
 版本单源：仓库根 VERSION 文件（缺失 fallback "1.0.0"）。
 磁盘预检：每阶段入口（组装 main / --package）各查一次，<135GB 早停。
@@ -464,7 +465,7 @@ def write_volumes_manifest(zpath: Path, vols: list) -> None:
 
 
 def package() -> None:
-    """--package 打包阶段（2026-12-05 T4/CEO-native F2）：清洁度→zip→切分→清单。"""
+    """--package 打包阶段（2026-12-05 T4/CEO-native F2）：清洁度→zip→切分→清单→安装器。"""
     disk_guard("--package")
     check_dist_cleanliness()
     zpath = make_zip()
@@ -479,7 +480,20 @@ def package() -> None:
     if wb.exists():
         shutil.rmtree(wb, ignore_errors=True)
         print("[package] webui.build 已清理（增量缓存让位于磁盘空间）")
-    print(f"[package][OK] 分卷齐备：{len(vols)} 卷 + volumes manifest（原 zip 与 dist 树已清理，装机端合并→校验→解压）")
+    # 4b 真安装器（2026-12-23 发行线第二批）：onefile Setup.exe 与分卷同目录分发；
+    # 跨卷流式解包在装机端进行（不落合并中间档）。--no-installer 可跳过。
+    if "--no-installer" in sys.argv:
+        print("[package] --no-installer：跳过安装器构建")
+    else:
+        disk_guard("--package:installer")
+        rc = subprocess.run([sys.executable, str(REPO / "Scripts" / "build_installer.py")],
+                            cwd=str(REPO)).returncode
+        if rc != 0:
+            print("[package][FAIL] 安装器构建失败（分卷本身已就绪；"
+                  "可修复后单跑 Scripts\\build_installer.py，或 --no-installer 跳过）")
+            sys.exit(rc)
+    print(f"[package][OK] 分卷齐备：{len(vols)} 卷 + volumes manifest + Setup 安装器"
+          f"（原 zip 与 dist 树已清理，装机端双击安装器完成校验+解压+快捷方式）")
 
 
 def main():

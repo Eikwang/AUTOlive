@@ -5,6 +5,21 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-23（发行线第二批·批 1：④安装器化 4b——真安装器 Setup.exe + 跨卷流式解包）
+
+- **真安装器**：Scripts/installer/ 自研 Nuitka 安装器（installer.py 核心 + GUI 向导
+  + installer.cmd 壳），产物 `AUTOlive-<V>-Setup.exe` 带 requireAdministrator
+  manifest（分发必带）；装机端全程不落合并中间档，无注册表，卸载语义=删目录。
+  `--no-uac` 仅构建机免 UAC 冒烟变体，勿分发。
+- **跨卷流式解包**：分卷 zip（merge_volumes.ps1 交付物）装机端由安装器内
+  MultiVolumeZipReader 流式读取——顺序读 part01..partNN + volumes.json 校验，
+  跨卷条目无需合并落盘；merge_volumes.ps1 原样保留为高级/排障回退路径。
+- **管线挂接**：build_dist `--package` 阶段挂接安装器构建（Scripts/build_installer.py），
+  产出 Setup.exe 与分卷同目录；发版流程增「阶段 3.5 安装器冒烟」（--verify-only
+  校验链 + 跨卷抽样解包 ≥24 条目）与守卫门两行（reader 守卫 / 装机端全链）。
+- **验证**：1.2.0 真分卷 7 卷 56.4G 抽样解包 24/24 条目成功（1.6s）；守卫测试
+  tests/test_installer_volume_reader.py 17 项 + tests/test_dist_release_guards.py 绿。
+
 ### 2026-12-23（发行 1.2.0 重新发行：④安装器化批随包，#12 738617f3）
 
 - **版本升号** 1.1.1 → 1.2.0（有功能性质的包变更）：④安装器化 4a 随包——快捷方式
