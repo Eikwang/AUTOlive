@@ -105,12 +105,13 @@ class UpdaterApp:
         self.page = tk.Frame(self.root, padx=16, pady=12)
         self.page.pack(fill="both", expand=True)
         version_txt = "AUTOlive 增量更新器"
-        try:
-            m = core.load_manifest(core.find_pack(self.src_dir))
-            version_txt = (f"AUTOlive {m['from_versions'][0]} → {m['to_version']} 增量更新"
-                           f"（{len(m['files'])} 个变更文件）")
-        except core.UpdateError:
-            pass
+        if self.src_dir is not None:
+            try:
+                m = core.load_manifest(core.find_pack(self.src_dir))
+                version_txt = (f"AUTOlive {m['from_versions'][0]} → {m['to_version']} 增量更新"
+                               f"（{len(m['files'])} 个变更文件）")
+            except core.UpdateError:
+                pass
         tk.Label(self.page, text=version_txt,
                  font=("Microsoft YaHei UI", 14, "bold")).pack(anchor="w")
         tk.Label(self.page, justify="left", anchor="w", text=(
@@ -214,6 +215,31 @@ class UpdaterApp:
         self.log_box.pack(anchor="w", pady=(8, 4))
         self.cancel_btn = tk.Button(self.page, text="取消更新", command=self._cancel)
         self.cancel_btn.pack(anchor="e")
+        self.closing = False
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_request)
+
+    def _on_close_request(self):
+        """进度页关窗保护：应用进行中不可直接销毁——先取消并等回滚走完，
+        否则半成品安装会让下次更新被版本锚误拒。"""
+        if self.closing:
+            return
+        if self.worker is None or not self.worker.is_alive():
+            self.root.destroy()
+            return
+        self.closing = True
+        self.cancel.set()
+        try:
+            self.cancel_btn.config(state="disabled")
+            self.phase_lbl.config(text="正在取消并回滚，请勿关闭窗口…")
+        except tk.TclError:
+            pass
+        self.root.after(300, self._wait_worker_close)
+
+    def _wait_worker_close(self):
+        if self.worker is not None and self.worker.is_alive():
+            self.root.after(300, self._wait_worker_close)
+            return
+        self.root.destroy()
 
     def _cancel(self):
         self.cancel.set()
@@ -273,6 +299,9 @@ class UpdaterApp:
         self.log_box.config(state="disabled")
 
     def _finish_ok(self):
+        if getattr(self, "closing", False):
+            self.root.destroy()
+            return
         self.bar["value"] = 1000
         self.phase_lbl.config(text="更新完成")
         self.stat_lbl.config(text="")
@@ -286,6 +315,9 @@ class UpdaterApp:
         self._log("更新完成。可从桌面快捷方式启动 AUTOlive。")
 
     def _finish_fail(self, message: str):
+        if getattr(self, "closing", False):
+            self.root.destroy()
+            return
         self.phase_lbl.config(text="更新未完成", foreground="#b02020")
         self.stat_lbl.config(text="")
         self.cancel_btn.destroy()

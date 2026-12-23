@@ -113,24 +113,35 @@ def write_pack_zip(changed: list[str], to_tree: Path, zpath: Path,
 
 
 def slice_zip(zpath: Path, vol_size: int) -> list:
-    """流式切分（build_dist.split_volumes 同语义）：返回卷清单。"""
+    """流式切分（build_dist.split_volumes 同语义）：返回卷清单。
+
+    分块拷贝（8MB 步长），整卷绝不全量驻留内存——7GB 卷内存峰值恒定 8MB。
+    """
     vols = []
     src = open(zpath, "rb")
     seq = 0
+    step = 8 * 1024 * 1024
     try:
         while True:
-            chunk = src.read(vol_size)
-            if not chunk and seq:
-                break
             seq += 1
             vpath = zpath.parent / f"{zpath.name}.part{seq:02d}"
             if vpath.exists():
                 vpath.unlink()
+            written = 0
             with open(vpath, "wb") as out:
-                out.write(chunk)
-            vols.append({"volume": vpath.name, "bytes": vpath.stat().st_size,
+                while written < vol_size:
+                    chunk = src.read(min(step, vol_size - written))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+            if written == 0 and seq > 1:
+                vpath.unlink()
+                seq -= 1
+                break
+            vols.append({"volume": vpath.name, "bytes": written,
                          "sha256": _sha256_file(vpath)})
-            if len(chunk) < vol_size:
+            if written < vol_size:
                 break
     finally:
         src.close()

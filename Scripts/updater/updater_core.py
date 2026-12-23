@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _SCRIPTS = Path(__file__).resolve().parents[1]
 if str(_SCRIPTS) not in sys.path:
@@ -45,6 +45,7 @@ except ImportError:
     _spec.loader.exec_module(ic)
 
 CHUNK = ic.CHUNK
+BS = chr(92)  # backslash（路径归一用）
 UpdateError = ic.InstallError
 VolumeSpanReader = ic.VolumeSpanReader
 _safe_target = ic._safe_target
@@ -96,7 +97,32 @@ def load_manifest(manifest_path: Path) -> dict:
     for rel, meta in data["files"].items():
         if not isinstance(meta, dict) or "sha256" not in meta or "bytes" not in meta:
             raise UpdateError(f"更新包清单 files[{rel}] 缺少 sha256/bytes（清单损坏）")
+    data["files"] = {_validate_rel(rel, "files"): meta
+                     for rel, meta in data["files"].items()}
+    data["deletions"] = [_validate_rel(rel, "deletions")
+                         for rel in data["deletions"]]
     return data
+
+
+def _validate_rel(rel: str, where: str) -> str:
+    """清单相对路径白名单校验（拒绝对路径/盘符/绝对/.. 逃逸——删除与备份
+    与落盘共用同口径）；反斜杠归一为 POSIX 分隔。任何越界即整体拒绝。"""
+    if not isinstance(rel, str) or not rel.strip():
+        raise UpdateError(f"更新包清单 {where} 含空路径（清单损坏）")
+    posix = rel.replace("\\", "/")
+    pp = PurePosixPath(posix)
+    bad = (not parts_ok(pp) or pp.is_absolute()
+           or any(seg in ("..", ".") or (len(seg) >= 2 and seg[1] == ":")
+                  for seg in pp.parts))
+    if bad:
+        raise UpdateError(
+            f"更新包清单 {where} 含非法路径条目（{rel}），已中止——"
+            "清单与包体不配套或被篡改，请重新下载更新包")
+    return posix
+
+
+def parts_ok(pp: PurePosixPath) -> bool:
+    return len(pp.parts) > 0
 
 
 # ------------------------------------------------------------------ verify --
@@ -186,8 +212,12 @@ def server_running(cfg_path: Path, port: int | None = None,
     return "；".join(reasons) if reasons else None
 
 
-def check_target(target: Path, manifest: dict) -> str:
-    """版本校验：返回目标当前版本；不满足即抛 UpdateError。"""
+def target_state(target: Path, manifest: dict) -> tuple[str, bool]:
+    """读取目标版本锚。返回 (当前版本, 是否已到 to_version)。
+
+    缺 manifest / 版本不匹配即抛 UpdateError；已到 to_version 不在此抛——
+    由 apply 区分「完整应用过」（幂等拒绝）与「中途被打断的半成品」（修复模式）。
+    """
     bm = Path(target) / BUILD_MANIFEST
     if not bm.is_file():
         raise UpdateError(
@@ -200,13 +230,21 @@ def check_target(target: Path, manifest: dict) -> str:
         raise UpdateError(f"{BUILD_MANIFEST} 读取失败：{e}——请走全量安装包重装") from e
     if not current:
         raise UpdateError(f"{BUILD_MANIFEST} 缺少 version 字段——请走全量安装包重装")
-    if current == str(manifest["to_version"]):
-        raise UpdateError(f"当前安装已是 {current}，无需重复应用本更新包。")
     if current not in [str(v) for v in manifest["from_versions"]]:
+        if current == str(manifest["to_version"]):
+            return current, True
         raise UpdateError(
             f"本更新包适用于 AUTOlive "
             f"{' / '.join(str(v) for v in manifest['from_versions'])}，"
             f"当前安装为 {current}——请下载对应版次的更新包，或直接使用全量安装包。")
+    return current, False
+
+
+def check_target(target: Path, manifest: dict) -> str:
+    """版本校验：返回目标当前版本；不满足即抛 UpdateError。"""
+    current, already = target_state(target, manifest)
+    if already:
+        raise UpdateError(f"当前安装已是 {current}，无需重复应用本更新包。")
     return current
 
 
@@ -228,17 +266,23 @@ def backup_changed(target: Path, manifest: dict,
     for rel in manifest["deletions"]:
         if (target / rel).is_file():
             deleted.append(rel)
-    for rel in overwritten + deleted:
-        src = target / rel
-        dst = backup_dir / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
     record = {"created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
               "to_version": manifest.get("to_version"),
               "overwritten": overwritten, "deleted": deleted, "created": []}
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    (backup_dir / "BACKUP_MANIFEST.json").write_text(
-        json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    try:
+        for rel in overwritten + deleted:
+            src = target / rel
+            dst = _safe_target(backup_dir, rel)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        (backup_dir / "BACKUP_MANIFEST.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    except BaseException:
+        # 备份半途失败（含磁盘满）：清掉残留的部分备份，不让它占着空间
+        if backup_dir.is_dir() and not (backup_dir / "BACKUP_MANIFEST.json").is_file():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
     return backup_dir, record
 
 
@@ -250,20 +294,58 @@ def record_created(backup_dir: Path, record: dict) -> None:
 
 # ------------------------------------------------------------------- 应用 --
 
+def _clear_replaced_dir(target: Path, d: Path, manifest: dict) -> None:
+    """落盘前清移「同路径旧目录」（新版本把目录换成了文件）。
+
+    仅当目录内全部现存文件都在删除清单里（更新前状态已被备份账目覆盖）
+    才允许整树移除；否则 fail-closed 拒绝，绝不吞掉账目外的现存文件。
+    """
+    if not d.is_dir():
+        return
+    del_set = {str(x).replace(BS, "/") for x in manifest["deletions"]}
+    strays = []
+    for f in d.rglob("*"):
+        if f.is_file():
+            rel = str(f.relative_to(target)).replace(BS, "/")
+            if rel not in del_set:
+                strays.append(rel)
+    if strays:
+        raise UpdateError(
+            f"无法应用布局变更：{d.name} 目录下存在删除清单之外的文件（如 "
+            f"{strays[0]}）——请手动确认后删除该目录再重试。")
+    shutil.rmtree(d)
+
+
 def apply_files(zf: zipfile.ZipFile, target: Path, manifest: dict,
-                on_progress=None, cancel: threading.Event | None = None) -> tuple[int, int]:
-    """落盘变更文件（覆盖/新增）。返回 (文件数, 字节数)。条目逐个过路径安全。"""
+                on_progress=None, cancel: threading.Event | None = None,
+                record: dict | None = None, backup_dir: Path | None = None
+                ) -> tuple[int, int]:
+    """落盘变更文件（覆盖/新增）。返回 (文件数, 字节数)。条目逐个过路径安全。
+
+    record/backup_dir 提供时，每个新增文件在开写之前先记账并落盘
+    BACKUP_MANIFEST——中途任何失败（含写一半）回滚都能清掉它们。
+    """
     target = Path(target)
     infos = zf.infolist()
     total_bytes = sum(i.file_size for i in infos)
     done_bytes, files = 0, 0
     last_report = 0.0
+    overwritten = set(record["overwritten"]) if record is not None else set()
     for info in infos:
         if cancel is not None and cancel.is_set():
             raise UpdateError("已取消")
-        rel = info.filename.replace("\\", "/")
+        rel = info.filename.replace(BS, "/")
         dest = _safe_target(target, rel)  # 拒绝逃逸条目（不创建任何东西）
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        parent = dest.parent
+        if parent.exists() and not parent.is_dir():
+            # 布局变更：旧版本同位置是文件、新版本是目录——旧文件已进删除备份账目
+            parent.unlink()
+        _clear_replaced_dir(target, dest, manifest)
+        if (record is not None and backup_dir is not None
+                and rel not in overwritten and rel not in record["created"]):
+            record["created"].append(rel)
+            record_created(backup_dir, record)   # 开写前先落账：写一半也能回滚
+        parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info, "r") as src, open(dest, "wb") as out:
             shutil.copyfileobj(src, out, CHUNK)
         files += 1
@@ -313,7 +395,7 @@ def delete_removed(target: Path, manifest: dict) -> int:
     target = Path(target)
     removed = 0
     for rel in manifest["deletions"]:
-        p = target / rel
+        p = _safe_target(target, rel)
         if p.is_file():
             try:
                 p.unlink()
@@ -340,7 +422,10 @@ def rollback(target: Path) -> None:
         raise UpdateError("备份清单缺失，无法回滚——请走全量安装包重装。")
     record = json.loads(bm.read_text(encoding="utf-8-sig"))
     for rel in record.get("created", []):
-        p = target / rel
+        try:
+            p = _safe_target(target, rel)
+        except UpdateError:
+            continue
         if p.is_file():
             try:
                 p.unlink()
@@ -349,15 +434,30 @@ def rollback(target: Path) -> None:
     for rel in record.get("overwritten", []) + record.get("deleted", []):
         src = backup_dir / rel
         if src.is_file():
-            dst = target / rel
+            try:
+                dst = _safe_target(target, rel)
+            except UpdateError:
+                continue
+            if dst.is_dir():
+                # 更新把文件换成了目录（或残留半成品目录）——先移除再还原文件
+                shutil.rmtree(dst, ignore_errors=True)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
     _prune_empty_dirs(target, keep=backup_dir)
 
 
 def check_space(target: Path, manifest: dict, margin: float = 1.10) -> tuple[bool, int, int]:
-    """应用盘余量预检：需要 ≈ 变更文件字节 × 1.10（删除不折抵，从紧）。"""
-    need = int(manifest["total_bytes"] * margin)
+    """应用盘余量预检：需要 ≈（变更文件字节 + 现存被覆盖/被删除文件备份字节）
+    × 1.10（删除不折抵，从紧；备份要先占同等空间）。"""
+    backup_need = 0
+    for rel in list(manifest["files"]) + list(manifest["deletions"]):
+        try:
+            p = Path(target) / rel
+            if p.is_file():
+                backup_need += p.stat().st_size
+        except OSError:
+            continue
+    need = int((manifest["total_bytes"] + backup_need) * margin)
     target_abs = Path(os.path.abspath(str(target)))
     probe = target_abs if target_abs.exists() else target_abs.anchor
     free = shutil.disk_usage(str(probe)).free
@@ -388,8 +488,20 @@ def apply(src_dir: Path, target: Path, on_log=None, on_volume=None,
     log("  未检测到在服实例。")
 
     log("第 2/5 步：目标安装校验…")
-    current = check_target(target, manifest)
-    log(f"  当前版本 {current}，可应用。")
+    current, already = target_state(target, manifest)
+    if already:
+        # 已到 to_version：先核查上次应用完整性——完整即幂等拒绝；
+        # 半成品（关窗/断电打断）则进入修复模式重新落盘，而不是拒绝。
+        log("  当前版本已是 to_version——核查上次应用完整性…")
+        try:
+            verify_applied(target, manifest)
+            raise UpdateError(f"当前安装已是 {current}，无需重复应用本更新包。")
+        except UpdateError as ve:
+            if "无需重复应用" in str(ve):
+                raise
+            log(f"  [WARN] 版本已换代但文件不完整（{ve}）——进入修复模式重新应用。")
+    else:
+        log(f"  当前版本 {current}，可应用。")
 
     log("第 3/5 步：更新包完整性校验…")
     bad = verify_pack(src_dir, manifest, on_volume=on_volume, cancel=cancel)
@@ -416,9 +528,11 @@ def apply(src_dir: Path, target: Path, on_log=None, on_volume=None,
         try:
             log(f"第 5/5 步：落盘 {len(manifest['files'])} 个文件…")
             files, total = apply_files(zf, target, manifest, on_progress=on_extract,
-                                       cancel=cancel)
+                                       cancel=cancel, record=record,
+                                       backup_dir=backup_dir)
+            # 兜底对账（apply_files 已逐文件预记账，此处只补漏）
             for rel in manifest["files"]:
-                if rel not in record["overwritten"]:
+                if rel not in record["overwritten"] and rel not in record["created"]:
                     record["created"].append(rel)
             record_created(backup_dir, record)
             removed = delete_removed(target, manifest)
