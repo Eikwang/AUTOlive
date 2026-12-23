@@ -127,12 +127,19 @@ def start_tray(on_show, on_exit, icon_path: str | Path | None,
 
     def _pump():
         try:
-            wf.Application.Run(_TrayContext())
+            print("[tray] pump: enter", file=sys.stderr, flush=True)
+            _diag("泵线程进入")
+            ctx = _TrayContext()
+            print("[tray] pump: context built", file=sys.stderr, flush=True)
+            _diag("托盘上下文构造 OK（NotifyIcon Visible）")
+            wf.Application.Run(ctx)
+            print("[tray] pump: Run returned", file=sys.stderr, flush=True)
             logger.info("[tray] 托盘消息泵退出")
         except Exception as e:
             _diag(f"消息泵异常退出: {e}")
         finally:
             ready.set()
+            print("[tray] pump: finally", file=sys.stderr, flush=True)
 
     t = threading.Thread(target=_pump, daemon=True, name="autolive-tray")
     t.start()
