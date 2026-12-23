@@ -338,7 +338,14 @@ def apply_files(zf: zipfile.ZipFile, target: Path, manifest: dict,
         dest = _safe_target(target, rel)  # 拒绝逃逸条目（不创建任何东西）
         parent = dest.parent
         if parent.exists() and not parent.is_dir():
-            # 布局变更：旧版本同位置是文件、新版本是目录——旧文件已进删除备份账目
+            # 布局变更：旧版本同位置是文件、新版本是目录。只有该文件在删除清单里
+            # （= backup_changed 已备份）才允许清移；账目外文件（用户自加/被改安装）
+            # 一律 fail-closed，绝不无声销毁。
+            if str(parent.relative_to(target)).replace(BS, "/") not in (
+                    {d.replace(BS, "/") for d in manifest["deletions"]}):
+                raise UpdateError(
+                    f"无法应用：{rel} 的父路径被删除清单之外的文件占用"
+                    f"（{parent.name}）——请手动确认后处理再重试。")
             parent.unlink()
         _clear_replaced_dir(target, dest, manifest)
         if (record is not None and backup_dir is not None
@@ -490,16 +497,23 @@ def apply(src_dir: Path, target: Path, on_log=None, on_volume=None,
     log("第 2/5 步：目标安装校验…")
     current, already = target_state(target, manifest)
     if already:
-        # 已到 to_version：先核查上次应用完整性——完整即幂等拒绝；
-        # 半成品（关窗/断电打断）则进入修复模式重新落盘，而不是拒绝。
+        # 已到 to_version：先核查上次应用完整性——完整（文件全过 + 删除清单
+        # 已执行）即幂等拒绝；半成品（关窗/断电打断，含删了一半）进入修复模式
+        # 重新落盘 + 重跑删除清单，而不是拒绝。
         log("  当前版本已是 to_version——核查上次应用完整性…")
+        problem = None
         try:
             verify_applied(target, manifest)
-            raise UpdateError(f"当前安装已是 {current}，无需重复应用本更新包。")
         except UpdateError as ve:
-            if "无需重复应用" in str(ve):
-                raise
-            log(f"  [WARN] 版本已换代但文件不完整（{ve}）——进入修复模式重新应用。")
+            problem = str(ve)
+        if problem is None:
+            leftover = [rel for rel in manifest["deletions"]
+                        if (Path(target) / rel).exists()]
+            if leftover:
+                problem = f"删除清单未执行完（残留 {leftover[0]}）"
+        if problem is None:
+            raise UpdateError(f"当前安装已是 {current}，无需重复应用本更新包。")
+        log(f"  [WARN] 版本已换代但应用未完成（{problem}）——进入修复模式重新应用。")
     else:
         log(f"  当前版本 {current}，可应用。")
 

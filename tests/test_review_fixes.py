@@ -204,3 +204,41 @@ def test_backup_failure_cleans_partial_backup_dir(tmp_path):
         with pytest.raises(OSError, match="磁盘满"):
             updater_core.backup_changed(target, manifest)
     assert not list(target.glob("update_backup_*")), "半途备份目录必须被清理"
+
+def test_layout_parent_file_outside_deletions_refused(tmp_path):
+    """清移父路径文件前必须核对删除清单——账目外文件 fail-closed 且不被动。"""
+    target, out, manifest = make_install_and_pack(tmp_path)
+    # 构造：包内有 newdir/x.txt，但目标树的 newdir 是清单外文件
+    mpath = out / "UPDATE_MANIFEST.json"
+    import zipfile as _zf
+    zpath = out / "AUTOlive-1.2.1-update.zip"
+    with _zf.ZipFile(zpath, "a") as zf:
+        zf.writestr("newdir/x.txt", b"new module")
+    bad = dict(manifest)
+    bad["files"] = {k: dict(v) for k, v in manifest["files"].items()}
+    bad["files"]["newdir/x.txt"] = {"sha256": _sha(b"new module"), "bytes": 10}
+    bad["zip_bytes"] = zpath.stat().st_size
+    bad["zip_sha256"] = _sha(zpath.read_bytes())
+    mpath.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+    _write(target / "newdir", b"user-precious")
+    with pytest.raises(updater_core.UpdateError, match="删除清单之外"):
+        updater_core.apply(out, target, allow_running=True)
+    assert (target / "newdir").read_bytes() == b"user-precious", "清单外文件不得被清移"
+
+
+def test_layout_parent_file_in_deletions_still_applies(tmp_path):
+    """合法布局变更（父路径文件在删除清单里、已备份）不受新校验影响。"""
+    target, out, _ = _layout_tree(tmp_path, old_is_file=True, new_is_file=False)
+    assert updater_core.apply(out, target, allow_running=True)["ok"]
+    assert (target / "pkg" / "module.py").read_bytes() == b"# mod"
+
+
+def test_apply_repairs_interruption_during_deletions(tmp_path):
+    """打断窗口：包文件全落盘（版本已换代）但删除清单没跑完 → 修复模式补删。"""
+    target, out, _ = make_install_and_pack(tmp_path)
+    assert updater_core.apply(out, target, allow_running=True)["ok"]
+    # 模拟：删除循环被打断——被删文件以旧内容残留
+    _write(target / "stale" / "removed.dll", b"old-only")
+    result = updater_core.apply(out, target, allow_running=True)
+    assert result["ok"], "删除残留必须进修复模式补跑删除清单"
+    assert not (target / "stale" / "removed.dll").exists()
