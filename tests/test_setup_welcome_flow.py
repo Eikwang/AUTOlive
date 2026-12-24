@@ -131,6 +131,42 @@ def test_welcome_warns_missing_volume(im, monkeypatch, tmp_path):
         assert str(app.start_btn["state"]) == "disabled", "缺卷不得开跑"
 
 
+def test_load_manifest_rejects_non_object(ic, tmp_path):
+    """R2 审查实证：.volumes.json 解析为 null/数字等非对象时必须
+    InstallError（fail-closed），不得 TypeError 逃出 UI 回调。"""
+    import pytest as _pytest
+    bad = tmp_path / MANIFEST_NAME
+    bad.write_text("null", encoding="utf-8")
+    with _pytest.raises(ic.InstallError, match="结构无效"):
+        ic.load_manifest(bad)
+    bad.write_text("42", encoding="utf-8")
+    with _pytest.raises(ic.InstallError, match="结构无效"):
+        ic.load_manifest(bad)
+
+
+def test_warning_raw_value_and_bad_manifest(im, monkeypatch, tmp_path):
+    """R2 审查实证：空格前缀路径不得显示健康（红字给原因）；清单损坏目录
+    给「结构无效」而非空白。"""
+    import tkinter as tk
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setattr(im, "_exe_base_dir", lambda: empty)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = im.InstallerApp(root)
+        app.src_var.set("  " + str(tmp_path / "no-such-dir"))
+        assert "分卷目录不存在" in app.warn_lbl["text"],             "空格前缀路径必须给出原因（不得因 strip 显示健康）"
+        bad = tmp_path / "bad-manifest"
+        bad.mkdir()
+        (bad / MANIFEST_NAME).write_text("null", encoding="utf-8")
+        app.src_var.set(str(bad))
+        assert "结构无效" in app.warn_lbl["text"], "清单损坏必须给诊断"
+    finally:
+        root.destroy()
+
+
 def test_warning_tracks_current_selection(im, monkeypatch, tmp_path):
     """R1 审查实证回归锁：健康提示随当前所选目录实算——手动/更改到缺卷
     目录时开始键禁用且红字列缺哪卷；补齐后提示清空、开始键恢复。"""

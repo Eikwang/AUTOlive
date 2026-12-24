@@ -66,6 +66,9 @@ def load_manifest(manifest_path: Path) -> dict:
         data = json.loads(Path(manifest_path).read_text(encoding="utf-8-sig"))
     except Exception as e:
         raise InstallError(f"分卷清单读取失败（{manifest_path.name}）：{e}") from e
+    if not isinstance(data, dict):
+        raise InstallError(
+            f"分卷清单结构无效（应为 JSON 对象，实为 {type(data).__name__}；清单损坏，请重新下载）")
     for key in ("zip", "zip_bytes", "volumes"):
         if key not in data:
             raise InstallError(f"分卷清单缺少字段 {key}（清单不完整，请重新下载清单）")

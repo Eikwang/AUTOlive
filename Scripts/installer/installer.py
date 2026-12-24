@@ -222,7 +222,7 @@ class InstallerApp:
     def _payload_status(self) -> str:
         """当前所选数据包目录的健康提示（""=健康）——按 src_var 实算而非
         启动快照：缺卷精确列名、清单缺失/目录不可读给第一行原因。"""
-        s = self.src_var.get().strip()
+        s = self.src_var.get()   # 原始值实算——strip 会让「空格前缀路径」显示健康
         if not s:
             return ("未在安装程序同级目录找到分卷"
                     "（需含 .volumes.json 清单），请手动定位分卷目录。")
