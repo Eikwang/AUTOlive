@@ -54,12 +54,21 @@ def find_manifest(src_dir: Path) -> Path | None:
     return hits[0]
 
 
+def missing_volumes(src_dir: Path, manifest: dict) -> list:
+    """分卷齐全性检查（只查存在性，不读内容）——缺卷返回文件名清单
+    （装机端据此精确提示重下哪卷，而不是把用户推回手动选择页）。"""
+    return [p.name for p in volume_paths(src_dir, manifest) if not p.is_file()]
+
+
 def load_manifest(manifest_path: Path) -> dict:
     """读取并结构校验 volumes manifest（字段缺失即拒绝，fail-closed）。"""
     try:
         data = json.loads(Path(manifest_path).read_text(encoding="utf-8-sig"))
     except Exception as e:
         raise InstallError(f"分卷清单读取失败（{manifest_path.name}）：{e}") from e
+    if not isinstance(data, dict):
+        raise InstallError(
+            f"分卷清单结构无效（应为 JSON 对象，实为 {type(data).__name__}；清单损坏，请重新下载）")
     for key in ("zip", "zip_bytes", "volumes"):
         if key not in data:
             raise InstallError(f"分卷清单缺少字段 {key}（清单不完整，请重新下载清单）")
