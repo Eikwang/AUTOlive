@@ -83,7 +83,7 @@ class _Recorder:
         self.calls.append("build_smoke1")
         return True
 
-    def incr(self, args, run_dir, to_tree=None):
+    def incr(self, args, run_dir, to_tree=None, empty_baseline_ok=False):
         self.calls.append("incr")
         return True
 
@@ -152,6 +152,85 @@ def test_menu_step_failure_propagates_exit1(rm, monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.input", lambda *a, **k: "")
     code = rm.menu_loop(rm.parse_args(["--menu", "3"]))
     assert code == 1, "步骤失败必须以非零退出并给出日志指引"
+
+
+# ------------------------------------- 选项 3 空基线跳过（用户实测缺陷） --
+
+def _fake_to_tree(tmp_path, version="1.3.0"):
+    # portable_tree() 按 VERSION 命名组装树——VERSION 一并落盘对齐。
+    (tmp_path / "VERSION").write_text(version, encoding="utf-8")
+    tree = tmp_path / "dist" / f"AUTOlive-{version}-portable"
+    tree.mkdir(parents=True)
+    (tree / "BUILD_MANIFEST.json").write_text(
+        '{"version": "%s"}' % version, encoding="utf-8")
+    return tree
+
+
+def test_menu_3_empty_baseline_skips_incremental_continues_package(
+        rm, monkeypatch, tmp_path):
+    """选项 3 空基线语义（用户实测缺陷修复）：基线提示输入空=跳过增量包，
+    继续打包完整分卷——不得整菜单退出（旧码 menu_loop 直接 return 1）。
+    走真实 do_incremental + 真实 resolve_baseline（input 空）。"""
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    _fake_to_tree(tmp_path)
+    monkeypatch.setattr(rm, "do_build_and_smoke1", lambda *a, **k: True)
+    calls = []
+    monkeypatch.setattr(rm, "do_package_and_smoke2",
+                        lambda run_dir: calls.append("package_smoke2") or True)
+    monkeypatch.setattr(rm, "run_step", lambda *a, **k: True)
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+    code = rm.menu_loop(rm.parse_args(["--menu", "3"]))
+    assert code == 0, "空基线=跳过增量，菜单必须继续打包而非退出"
+    assert calls == ["package_smoke2"], "incr 被跳过但 package_smoke2 必须仍执行"
+
+
+def test_menu_2_empty_baseline_still_cancels(rm, monkeypatch, tmp_path):
+    """选项 2 单独跑：空基线=取消退出（口径不变——跳过语义仅选项 3）。"""
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    _fake_to_tree(tmp_path)
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+    code = rm.menu_loop(rm.parse_args(["--menu", "2"]))
+    assert code == 1, "选项 2 空基线仍为取消退出（跳过语义仅选项 3）"
+
+
+def test_do_incremental_skip_semantics(rm, monkeypatch, tmp_path):
+    """do_incremental 三态返回：空基线+empty_baseline_ok → "skip"；默认仍 False。"""
+    to = _fake_to_tree(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+
+    class A:
+        baseline = None
+        out = None
+    assert rm.do_incremental(A(), tmp_path / "run", to_tree=to,
+                             empty_baseline_ok=True) == "skip"
+    assert rm.do_incremental(A(), tmp_path / "run", to_tree=to) is False
+
+
+def test_do_incremental_bad_baseline_path_never_skips(rm, monkeypatch, tmp_path):
+    """基线路径给了但无效 ≠ 空输入：绝不当作跳过（选项 3 也必须失败）。"""
+    to = _fake_to_tree(tmp_path)
+    monkeypatch.setattr("builtins.input",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            AssertionError("给了 --baseline 就不应进交互")))
+
+    class A:
+        baseline = str(tmp_path / "no-such-tree")
+        out = None
+    assert rm.do_incremental(A(), tmp_path / "run", to_tree=to,
+                             empty_baseline_ok=True) is False
+
+
+def test_menu_3_skip_semantics_source_wiring():
+    """源码接线守卫：选项 3 分支传 empty_baseline_ok=True，提示双口径文案在位。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    idx = text.find('elif choice == "3":')
+    seg = text[idx:text.find("else:", idx)]
+    assert "empty_baseline_ok=True" in seg, \
+        "选项 3 必须以 empty_baseline_ok=True 调增量（空=跳过语义入口）"
+    assert "空=跳过增量包，继续打包完整分卷" in text
+    assert "空=取消" in text
 
 
 # --------------------------------------------------- 上次发行版探测 --
