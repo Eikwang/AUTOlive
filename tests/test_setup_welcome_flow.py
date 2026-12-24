@@ -131,6 +131,36 @@ def test_welcome_warns_missing_volume(im, monkeypatch, tmp_path):
         assert str(app.start_btn["state"]) == "disabled", "缺卷不得开跑"
 
 
+def test_warning_tracks_current_selection(im, monkeypatch, tmp_path):
+    """R1 审查实证回归锁：健康提示随当前所选目录实算——手动/更改到缺卷
+    目录时开始键禁用且红字列缺哪卷；补齐后提示清空、开始键恢复。"""
+    import tkinter as tk
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    src = tmp_path / "payload"
+    src.mkdir()
+    (src / MANIFEST_NAME).write_text(json.dumps(_manifest()), encoding="utf-8")
+    (src / VOL1).write_bytes(b"v")
+    monkeypatch.setattr(im, "_exe_base_dir", lambda: empty)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "home"))
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = im.InstallerApp(root)
+        assert "未在安装程序同级目录找到分卷" in app.warn_lbl["text"]
+        app.src_var.set(str(src))   # 手动选到「缺 VOL2」目录
+        assert "缺少分卷" in app.warn_lbl["text"] and VOL2 in app.warn_lbl["text"],             "切换到缺卷目录必须实时显示缺哪卷（不得用启动快照）"
+        app._validate_welcome()
+        assert str(app.start_btn["state"]) == "disabled"
+        (src / VOL2).write_bytes(b"v")   # 补齐缺卷
+        app._refresh_space()
+        assert app.warn_lbl["text"] == "", "补齐后提示必须清空"
+        app._validate_welcome()
+        assert str(app.start_btn["state"]) == "normal", "补齐后开始键恢复"
+    finally:
+        root.destroy()
+
+
 def test_detect_uses_exe_base_dir_not_frozen_probe(im, monkeypatch, tmp_path):
     """frozen 路径解析口径（#22 探针：onefile 下 argv[0] 才是原始 exe）。"""
     import tkinter as tk

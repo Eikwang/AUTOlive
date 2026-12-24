@@ -176,24 +176,17 @@ class InstallerApp:
             tk.Button(row, text="更改数据包位置…",
                       command=self._pick_src).pack(anchor="w")
         else:
-            if self.src_dir is not None and self.src_missing:
-                tk.Label(self.page, justify="left", anchor="w",
-                         foreground="#b02020",
-                         text="已定位到分卷目录，但缺少分卷："
-                              + "、".join(self.src_missing)
-                              + "\n请补齐后重试（只需重下所列卷），或手动定位完整目录。"
-                         ).pack(anchor="w")
-            else:
-                tk.Label(self.page, justify="left", anchor="w",
-                         foreground="#b02020",
-                         text="未在安装程序同级目录找到分卷"
-                              "（需含 .volumes.json 清单），请手动定位分卷目录。"
-                         ).pack(anchor="w")
             row = tk.Frame(self.page)
             row.pack(fill="x", pady=2)
             tk.Label(row, text="分卷目录：").pack(side="left")
             tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
             tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
+        # 数据包健康提示随当前所选目录动态刷新（R1 审查实证：启动快照会过期，
+        # 「更改」到缺卷/无效目录时开始键禁用却无诊断）——未找到/清单缺失/
+        # 缺卷（精确列名）都在此红字显示，健康即清空。
+        self.warn_lbl = tk.Label(self.page, justify="left", anchor="w",
+                                 foreground="#b02020", text="")
+        self.warn_lbl.pack(anchor="w", pady=(2, 0))
 
         row2 = tk.Frame(self.page)
         row2.pack(fill="x", pady=(6, 2))
@@ -226,7 +219,28 @@ class InstallerApp:
         if d:
             self.dst_var.set(d)
 
+    def _payload_status(self) -> str:
+        """当前所选数据包目录的健康提示（""=健康）——按 src_var 实算而非
+        启动快照：缺卷精确列名、清单缺失/目录不可读给第一行原因。"""
+        s = self.src_var.get().strip()
+        if not s:
+            return ("未在安装程序同级目录找到分卷"
+                    "（需含 .volumes.json 清单），请手动定位分卷目录。")
+        try:
+            m = core.load_manifest(core.find_manifest(s))
+        except core.InstallError as e:
+            return str(e).splitlines()[0]
+        except OSError:
+            return "所选目录不可读。"
+        miss = core.missing_volumes(s, m)
+        if miss:
+            return ("缺少分卷：" + "、".join(miss)
+                    + "——只需重下所列卷，补齐后即可继续。")
+        return ""
+
     def _refresh_space(self):
+        if getattr(self, "warn_lbl", None) is not None:
+            self.warn_lbl.config(text=self._payload_status())
         if getattr(self, "src_lbl", None) is not None:
             self.src_lbl.config(
                 text=f"已自动定位数据包：{self.src_var.get() or '（未定位）'}")
