@@ -105,43 +105,87 @@ def test_payload_dir_prefers_dist_falls_back_onefile_build(bi, tmp_path, monkeyp
 
 # ----------------------------------------------------------- 诊断层 --
 
+def test_startup_diag_handler_precedes_tkinter_import():
+    """R1 审查实证（onefile 探针）：sys.frozen 不存在、sys.argv[0] 才是
+    原始 exe 路径。1.2.1 根因是 import 期 ImportError——诊断处理器必须
+    先于 tkinter import 就位且模块顶层 import 有守卫（exit=3）。"""
+    for src, stem in ((INSTALLER_SRC, "installer"), (UPDATER_SRC, "updater")):
+        text = src.read_text(encoding="utf-8")
+        h = text.find("def _startup_diag_log")
+        t = text.find("import tkinter")
+        assert 0 < h < t, f"{stem}: 诊断处理器必须先于 tkinter import"
+        guard = text.find("except Exception as _tk_exc")
+        assert 0 < guard < text.find("def run_cli"), \
+            f"{stem}: tkinter import 必须有模块级守卫"
+        assert "sys.exit(3)" in text[guard:guard + 400], \
+            f"{stem}: import 失败必须 exit=3"
+        assert "sys.argv[0]" in text, f"{stem}: 必须用 argv[0] 定位原始 exe 目录"
+        assert "def _exe_base_dir" in text
+        assert 'getattr(sys, "frozen"' not in text, \
+            f"{stem}: frozen 判定在 Nuitka 下恒假，不得再用于定位（探针实证）"
+
+
 def test_installer_gui_startup_fallback_wiring():
-    """GUI 启动异常必须落盘诊断文件并以 exit=3 退出（无控制台形态的
-    「无响应」由此变「有日志、有退出码」）。"""
+    """Tk()/mainloop 运行期异常仍有 main() 兜底（exit=3）。"""
     text = INSTALLER_SRC.read_text(encoding="utf-8")
-    assert "def _startup_diag_log" in text
     idx = text.find("def main()")
     seg = text[idx:]
     assert "root.mainloop()" in seg
     assert "except Exception as e:" in seg, "main 的 GUI 段必须有兜底 except"
     assert "sys.exit(3)" in seg, "启动失败必须以非零可诊断码退出"
     assert "_startup_diag_log(e)" in seg
-    assert "installer_startup_error.log" in text
-    assert "AUTOlive-installer_startup_error.log" in text
+    assert "installer_startup_error" in text   # 时间戳文件名前缀
+    assert "AUTOlive-installer_startup_error" in text   # %TEMP% 兜底名
 
 
 def test_updater_gui_startup_fallback_wiring():
     """更新器同款兜底（同一构建方式=同一缺陷面）。"""
     text = UPDATER_SRC.read_text(encoding="utf-8")
-    assert "def _startup_diag_log" in text
     idx = text.find("def main()")
     seg = text[idx:]
     assert "root.mainloop()" in seg
     assert "except Exception as e:" in seg
     assert "sys.exit(3)" in seg
-    assert "updater_startup_error.log" in text
-    assert "AUTOlive-updater_startup_error.log" in text
+    assert "_startup_diag_log(e)" in seg
+    assert "updater_startup_error" in text
+    assert "AUTOlive-updater_startup_error" in text
 
 
-def test_startup_diag_log_writes_file(bi, tmp_path, monkeypatch):
-    """诊断落盘行为面：以 installer 侧 helper 为样本（更新器同款实现）。"""
+def test_startup_diag_log_persistent_location(tmp_path, monkeypatch):
+    """R1 审查实证：日志必须落持久位（argv[0] exe 同目录），不得写进
+    onefile 临时解包目录（__file__ 指向处，随进程消失）。"""
     import importlib.util
     spec = importlib.util.spec_from_file_location("installer_guard", INSTALLER_SRC)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    fake_exe = tmp_path / "frozen.exe"
-    fake_exe.write_bytes(b"MZ")
-    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    exe = tmp_path / "AUTOlive-1.2.1-Setup.exe"
+    exe.write_bytes(b"MZ")
+    payload = tmp_path / "onefile_tmp"
+    payload.mkdir()
+    monkeypatch.setattr(sys, "argv", [str(exe)])
+    monkeypatch.setattr(mod, "__file__", str(payload / "installer.py"))
     lp = mod._startup_diag_log(RuntimeError("tk dll gone"))
     assert Path(lp).is_file(), "诊断文件必须落盘"
+    assert "onefile_tmp" not in lp, "日志不得写进一次性解包目录"
+    assert Path(lp).parent == tmp_path, "日志必须落在原始 exe 同目录"
     assert "tk dll gone" in Path(lp).read_text(encoding="utf-8")
+
+
+def test_tkinter_import_failure_gets_diagnostic_log(tmp_path):
+    """行为级（1.2.1 根因形态复现）：import 期 tkinter 失败必须落诊断
+    文件并 exit=3——而非静默 exit=1 无日志。"""
+    import os
+    import shutil
+    import subprocess
+    shutil.copy(INSTALLER_SRC, tmp_path / "installer.py")
+    shutil.copy(REPO / "Scripts" / "installer" / "installer_core.py",
+                tmp_path / "installer_core.py")
+    (tmp_path / "tkinter.py").write_text(
+        "raise ImportError('simulated broken _tkinter')\n", encoding="utf-8")
+    env = {**os.environ, "PYTHONUTF8": "1"}
+    r = subprocess.run([sys.executable, str(tmp_path / "installer.py")],
+                       capture_output=True, cwd=tmp_path, env=env, timeout=60)
+    assert r.returncode == 3, f"import 期失败必须 exit=3（实测 {r.returncode}）"
+    logs = list(tmp_path.glob("installer_startup_error_*.log"))
+    assert logs, "诊断文件必须落在脚本/exe 同目录（持久位）"
+    assert "ImportError" in logs[0].read_text(encoding="utf-8")
