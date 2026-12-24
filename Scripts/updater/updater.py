@@ -16,10 +16,53 @@
 import argparse
 import queue
 import sys
+import tempfile
 import threading
-import tkinter as tk
+import time
+import traceback
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+
+# ---------------------------------------------------- 启动诊断兜底 --
+# 控制台禁用的单文件形态里，启动异常无处可去（1.2.1 双击无响应教训：
+# tkinter import 期 ImportError → 静默 exit=1）。诊断处理器必须先于
+# tkinter import 就位；落盘走持久位——Nuitka onefile 实测 sys.frozen
+# 不存在、sys.executable/__file__ 都指向随进程消失的临时解包目录，只有
+# sys.argv[0] 保留原始 exe 路径；文件名带时间戳，多次失败不互覆。
+
+def _exe_base_dir() -> Path:
+    """原始 exe 所在目录（持久位）：onefile 下用 sys.argv[0]，源码跑用 __file__。"""
+    try:
+        p = Path(sys.argv[0]).resolve()
+        if p.suffix.lower() == ".exe" and p.is_file():
+            return p.parent
+    except OSError:
+        pass
+    return Path(__file__).resolve().parent
+
+
+def _startup_diag_log(exc: BaseException) -> str:
+    note = ("AUTOlive 更新器启动失败诊断\n"
+            "（双击无响应时把本文件发给支持人员）\n\n"
+            + "".join(traceback.format_exception(exc)).strip() + "\n")
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for lp in (_exe_base_dir() / ("updater_startup_error_" + stamp + ".log"),
+               Path(tempfile.gettempdir())
+               / ("AUTOlive-updater_startup_error_" + stamp + ".log")):
+        try:
+            lp.write_text(note, encoding="utf-8")
+            return str(lp)
+        except OSError:
+            continue
+    return "（诊断文件写入失败）\n" + note
+
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+except Exception as _tk_exc:  # noqa: BLE001 —— 1.2.1 根因正是这一步
+    _lp = _startup_diag_log(_tk_exc)
+    print(f"[update][FAIL] tkinter 初始化失败：{_tk_exc}（诊断：{_lp}）")
+    sys.exit(3)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import updater_core as core  # noqa: E402
@@ -89,8 +132,7 @@ class UpdaterApp:
         self.root.after(100, self._poll_queue)
 
     def _autodetect_src(self) -> Path | None:
-        here = Path(sys.executable if getattr(sys, "frozen", False)
-                    else __file__).resolve().parent
+        here = _exe_base_dir()   # onefile 下 __file__/executable 都是临时解包目录
         for cand in (here, Path.home() / "Downloads", Path.home() / "Desktop"):
             try:
                 if core.find_pack(cand):
@@ -344,9 +386,14 @@ def main():
             print("[update][FAIL] --cli 需要 --src（更新包所在目录）")
             sys.exit(2)
         sys.exit(run_cli(args))
-    root = tk.Tk()
-    UpdaterApp(root)
-    root.mainloop()
+    try:
+        root = tk.Tk()
+        UpdaterApp(root)
+        root.mainloop()
+    except Exception as e:  # noqa: BLE001 —— 无控制台形态：启动异常必须可诊断
+        lp = _startup_diag_log(e)
+        print(f"[update][FAIL] 更新器启动失败：{e}（诊断：{lp}）")
+        sys.exit(3)
 
 
 if __name__ == "__main__":
