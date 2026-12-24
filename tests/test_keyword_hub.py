@@ -124,7 +124,7 @@ class TestSourceRouting:
         hub = _make_hub()
         rec = hub.recognize({"content": "复读", "username": "u"}, "talk")
         assert rec.choreo_accepted is True
-        assert calls == [("keyword", "复读")]
+        assert [(c[0], c[1]) for c in calls] == [("keyword", "复读")]
         # 积分/按键映射/点歌仍全量识别
         assert rec.integral_sign is False
         assert hub.recognize({"content": "签到", "username": "u"}, "talk").integral_sign is True
@@ -352,8 +352,9 @@ class _FakeChoreo:
     def __init__(self, calls):
         self._calls = calls
 
-    def on_keyword(self, content):
-        self._calls.append(("keyword", content))
+    def on_keyword(self, content, data=None):
+        # 2026-12-24 kw_loop 批次：载荷透传（reply_link/choreo_source）随记录
+        self._calls.append(("keyword", content, dict(data or {})))
         return True
 
     def on_gift(self, data):
@@ -373,7 +374,7 @@ class TestChoreoRouting:
         assert rec.choreo_accepted is True
         rec_g = hub.recognize({"gift_name": "小火箭", "username": "u"}, "gift")
         assert rec_g.choreo_takeover is True
-        assert calls == [("keyword", "你好"), ("gift", "小火箭")]
+        assert [(c[0], c[1]) for c in calls] == [("keyword", "你好"), ("gift", "小火箭")]
 
     def test_system_source_choreo_fired(self, monkeypatch):
         calls = []
@@ -382,7 +383,7 @@ class TestChoreoRouting:
         hub = _make_hub()
         rec = hub.recognize({"content": "你好"}, "schedule")
         assert rec.choreo_accepted is True
-        assert calls == [("keyword", "你好")]
+        assert [(c[0], c[1]) for c in calls] == [("keyword", "你好")]
 
     def test_idle_origin_choreo_skipped(self, monkeypatch):
         """③ 闲时自源守卫（2026-10-27）：origin=system-idle 的 comment 源跳过编排
@@ -399,7 +400,7 @@ class TestChoreoRouting:
         # 同内容普通弹幕照常触发（守卫只对闲时源生效）
         rec2 = hub.recognize({"content": "你好", "username": "u"}, "comment")
         assert rec2.choreo_accepted is True
-        assert calls == [("keyword", "你好")]
+        assert [(c[0], c[1]) for c in calls] == [("keyword", "你好")]
 
 
 class TestChainWiringSourceGuard:
@@ -408,7 +409,7 @@ class TestChainWiringSourceGuard:
     def test_comment_chain_single_recognition(self):
         from utils.handlers import comment_handler as mod
         src = inspect.getsource(mod)
-        assert src.count('keyword_recognize(data, "comment")') == 1, \
+        assert src.count('keyword_recognize(_kw_data, "comment")') == 1, \
             "弹幕链必须恰好单次调用识别中枢（零重复匹配守卫）"
         for call in ('integral_sign_consume(data)',
                      'integral_handle("crud", data, hub_result=rec)',

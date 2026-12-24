@@ -5,6 +5,30 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-24（动作编排：关键词规则主线自动循环延长——kw_loop 批次）
+
+- **kw_loop 锚**：弹幕关键词触发（reply_link 链锚，comment_handler 识别中枢前
+  生成的念白+LLM 回复配对链 id 经 keyword_hub→on_keyword 透传）的规则序列主线
+  自动循环至回复链消费完成再离场回默认——修复「长回复画面早退→礼物答谢画面
+  vs 弹幕回复音频错位」（用户实测洗洁精案例）；闲时未格式化条目触发 keyword
+  规则复用 copy_tether 文案内容锚；格式化直投 12-22 批次已具备循环不变。
+- **终结判定**：on_audio_complete 新增 reply_link 参数（RealFace
+  _notify_choreo_complete / builtin _fire_completion→audio_core 双路透传）——
+  链回执（comment/read_comment）命中锚+reply_link_alive provider 判死（两队列
+  无链残留 ∪ _llm_inflight ∪ 念白配对 pending ∪ 播放器内部/在播条目）→
+  copy_done 登记主线终结；保险丝+链活跃双防线防早退/永循环（R-3 同构）。
+- **让位/切回**：kw_loop 序列具名状态归 RESIDENT——更高/同权重 standard 触发
+  按 resident 让位语义切走挂起（挂起锚 anchor_kind=keyword+链锚），对方播完
+  重播 enter 切回循环主线；挂起期链消费完跳过切回直回默认（⑦-B 同构）；
+  keyword 锚挂起期新 dynamic_text 不重定向锚（copy 锚既有 resident_updated
+  语义不变）；歌曲起播 RC2 对 kw_loop 同样挂起切回。
+- **不变量**：音频队列零改动（插队不变量构造性保持）；copy_tether/resident
+  既有语义零变化；无 reply_link 触发（模拟触发/旧调用）行为与现状一致。
+- 守卫：tests/test_choreo_kw_loop_20261224.py 18 项先红后绿（挂锚/循环不早退/
+  消费完离场/链回执过滤/锚刷新/保险丝收尾+provider 续期/礼物切走切回/queue
+  模式不破坏/挂起期消费完跳切回/挂起不重定向/闲时未格式化/载荷透传）；
+  文档 flowchartTD v2.13.5 + RUNBOOK §6.5。
+
 ### 2026-12-24（发行线收官批：发版菜单——管线编排入口）
 
 - **发版菜单**：Scripts\build_release_menu.bat（GB18030+CRLF 薄启动器，

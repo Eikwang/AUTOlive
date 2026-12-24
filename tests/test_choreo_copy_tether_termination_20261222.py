@@ -237,7 +237,8 @@ class TestOtherGroupPendingSingleSource:
         fake_choreo = MagicMock()
         captured = {}
 
-        def _capture(qtype, content, step_id, group_pending=0, copy_groups_pending=0):
+        def _capture(qtype, content, step_id, group_pending=0, copy_groups_pending=0,
+                     reply_link=""):
             captured["copy_groups_pending"] = copy_groups_pending
             captured["group_pending"] = group_pending
 

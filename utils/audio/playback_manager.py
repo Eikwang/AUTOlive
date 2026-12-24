@@ -246,6 +246,45 @@ class PlaybackMixin:
             pass
         return False
 
+    def reply_link_alive(self, link: str) -> bool:
+        """kw_loop（2026-12-24 关键词循环批次）弹幕回复链活跃快照（编排主线
+        循环保险丝续期/链终结判定数据源，provider 模式同 copy_pipeline_alive）：
+        该 reply_link 的条目仍在两队列（待合成/待播放）∨ LLM 在产登记
+        （_llm_inflight，120s TTL 自愈）∨ 念白配对 pending ∨ 播放器内部队列
+        /在播条目命中 → True。锁外快照（[:] 惯例），异常 fail-open False
+        （编排侧保险丝语义保底——链不可知按死亡收尾，不永循环）。"""
+        link = str(link or "")
+        if not link:
+            return False
+        try:
+            with self.message_queue_lock:
+                for d in list(self.message_queue):
+                    if isinstance(d, dict) and str(d.get("reply_link") or "") == link:
+                        return True
+            with self.voice_tmp_path_queue_lock:
+                for d in list(self.voice_tmp_path_queue):
+                    if isinstance(d, dict) and str(d.get("reply_link") or "") == link:
+                        return True
+            if str(link) in QueueMixin._llm_inflight:
+                return True
+            with QueueMixin._reply_gate_lock:
+                if str(link) in QueueMixin._reply_gate_pending:
+                    return True
+            player = getattr(self, "audio_player", None)
+            getter = getattr(player, "internal_normal_entries", None)
+            if callable(getter):
+                for d in (getter() or []):
+                    if isinstance(d, dict) and str(d.get("reply_link") or "") == link:
+                        return True
+            get_playing = getattr(player, "get_playing_entry", None)
+            if callable(get_playing):
+                _pe = get_playing()
+                if isinstance(_pe, dict) and str(_pe.get("reply_link") or "") == link:
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _copy_state_machine(self):
         """文案特殊态状态子机访问点（T2 门控收敛，2026-11-30）：惰性创建
         被动持有者（无锁——读写发生在既有锁/消费单协程内，锁契约见模块头）。
@@ -1913,6 +1952,12 @@ class PlaybackMixin:
                 _choreo_guard.set_copy_pipeline_alive_provider(self.copy_pipeline_alive)
             except Exception:
                 pass
+            # kw_loop（2026-12-24 关键词循环批次）：注册弹幕回复链活跃查询
+            # provider——kw_loop 主线循环保险丝/链终结判定的链活跃数据源。
+            try:
+                _choreo_guard.set_reply_link_alive_provider(self.reply_link_alive)
+            except Exception:
+                pass
         def _safe_in_mute_window():
             # P2-9（2026-11-29 健全审查批次）：编排守卫查询异常不外泄——本段
             # 位于伴奏门创建之后、push finally 放行之前，查询异常外泄会跳过
@@ -2491,7 +2536,8 @@ class PlaybackMixin:
                     data_json.get("type", ""), data_json.get("content", ""),
                     data_json.get("choreo_step_id") or None,
                     group_pending=_group_pending,
-                    copy_groups_pending=len(_other_group_ids))
+                    copy_groups_pending=len(_other_group_ids),
+                    reply_link=str(data_json.get("reply_link") or ""))
         except Exception as e:
             logger.debug(f"动作编排完成回调异常（依赖 F1 超时兜底）：{e}")
 

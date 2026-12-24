@@ -417,6 +417,11 @@ class ChoreoEngine:
         # provider 注入）——主线循环 loop_deadline 保险丝到期时询问「文案任务
         # 是否仍活跃」，活跃=让位等待而非链路死亡，续期循环不离场。
         self.copy_pipeline_alive_provider: Optional[Callable[[], bool]] = None
+        # kw_loop（2026-12-24 关键词循环批次）：弹幕回复链活跃查询 provider
+        # （PlaybackMixin.reply_link_alive 经 facade set_reply_link_alive_provider
+        # 注入）——kw_loop 主线循环保险丝到期时询问「该回复链是否仍活跃」
+        # （队列残留段/LLM 在产/念白配对 pending），活跃=让位等待不离场。
+        self.reply_pipeline_alive_provider: Optional[Callable[[str], bool]] = None
         # C1（2026-11-27 挂起锚双栈批次，P0-2 根治）：挂起锚按 kind 分离双槽
         # ——resident 锚（文案挂起：让位/RC2 登记，恢复=切回文案画面）与
         # song 锚（点歌挂起：d9/e4 防御域）独立占用、互不覆写。旧单槽的
@@ -570,12 +575,15 @@ class ChoreoEngine:
 
         分类优先序=hold_for_song 先于 resident（song hold 序列恒归 SONG_HOLD；
         两标志按构建点互斥——resident=dynamic_text 序列、hold=song 规则主线）。
-        """
+
+        kw_loop（2026-12-24 关键词循环批次）：keyword 循环序列归 RESIDENT——
+        让位行（_tg_resident_yield）对 kw_loop 同样可达（「切走再切回」对齐
+        语义；其余转移行为 "*" 行，不受具名状态影响）。"""
         if self.state != "sequence" or self.seq is None:
             return "DEFAULT"
         if self.seq.get("hold_for_song"):
             return "SONG_HOLD"
-        if self.seq.get("resident"):
+        if self.seq.get("resident") or self.seq.get("kw_loop"):
             return "RESIDENT"
         return "SEQ"
 
@@ -596,7 +604,8 @@ class ChoreoEngine:
             return f"{name}:await_switch"
         if step.get("hold_for_song"):
             return "song_hold"
-        if ((seq.get("resident") or seq.get("copy_tether")) and name == "main"
+        if ((seq.get("resident") or seq.get("copy_tether") or seq.get("kw_loop"))
+                and name == "main"
                 and step.get("audio_mode") == "none"):
             return "res_hold_loop"
         return name
@@ -663,18 +672,26 @@ class ChoreoEngine:
         return (self.seq is not None and rule.interrupt == "queue")
 
     def _tg_susp_resident_dynamic_text(self, rule, trigger_type) -> bool:
-        """resident 挂起占用中且本轮触发为新 dynamic_text（挂起指针更新分支）。"""
+        """resident 挂起占用中且本轮触发为新 dynamic_text（挂起指针更新分支）。
+
+        kw_loop（2026-12-24 关键词循环批次）：keyword 锚挂起（anchor_kind=
+        "keyword"）不重定向——新 dynamic_text 按权重走排队（切回承诺保持）；
+        copy 锚挂起（含存量缺省）既有 resident_updated 语义不变。"""
         susp = self.song_suspended
         return (self._arbitration_active() and susp is not None
                 and susp.get("kind") == "resident"
+                and (susp.get("anchor_kind") or "copy") == "copy"
                 and trigger_type == "dynamic_text")
 
     def _tg_resident_yield(self, rule, trigger_type) -> bool:
         """resident 序列让位（T8/d13：更高/同权重 standard 或 999 特权 resident
-        被任意 standard 让位）。"""
+        被任意 standard 让位）。
+        kw_loop（2026-12-24 关键词循环批次）：keyword 循环序列对齐「切走再切回」
+        语义——更高/同权重 standard 触发同样让位挂起（copy_tether 序列保持
+        抢占门语义不变，12-22 批次口径）。"""
         seq = self.seq
         if not (self._arbitration_active() and seq is not None
-                and seq.get("resident")):
+                and (seq.get("resident") or seq.get("kw_loop"))):
             return False
         cur_p = self._rule_priority(self.cfg.rule_by_id(seq["rule_id"]))
         new_p = self._rule_priority(rule)
@@ -866,6 +883,11 @@ class ChoreoEngine:
         # 旧锚失配（详见 _patch_completion_anchor docstring）
         if trigger_type == "dynamic_text":
             self._patch_completion_anchor(completion_text)
+        # kw_loop 锚刷新（2026-12-24 批次，2026-11-25 问题③根修同构）：keyword
+        # 触发携带 reply_link 时，活动 kw_loop 序列链锚刷新至最新链——同规则
+        # 连发弹幕「最后一条消费完才终结」。
+        if trigger_type == "keyword":
+            self._patch_kw_link(data)
         if not self.cfg.enable or not self.enabled_rules:
             return {"accepted": False, "takeover": False, "rule": None, "commands": commands,
                     "reason": "disabled", "retry_after_s": None}
@@ -1143,6 +1165,56 @@ class ChoreoEngine:
             return None
         return (now + _t) if _t > 0 else None
 
+    @staticmethod
+    def _kw_loop_arm(trigger_type: str, data: Optional[dict]):
+        """kw_loop 挂锚判定（2026-12-24 关键词循环批次，用户批准默认开启）。
+
+        keyword 触发的循环锚选择：
+        - 弹幕源（data.reply_link 非空，comment_handler 在识别中枢前生成的
+          念白+回复配对链 id）→ 链锚（kw_loop=True + reply_link 留痕）；
+        - 闲时未格式化条目（choreo_source=idle_time_task，keyword_hub 中枢
+          触发，match_value=文案全文）→ 文案内容锚（copy_tether 承载）；
+        - 其余（模拟触发 API/旧调用）→ 不挂循环（行为与现状一致）。
+
+        Returns: (armed, reply_link)
+        """
+        if trigger_type != "keyword":
+            return False, ""
+        d = data or {}
+        link = str(d.get("reply_link") or "")
+        if link:
+            return True, link
+        if str(d.get("choreo_source") or "") == "idle_time_task":
+            return True, ""
+        return False, ""
+
+    def _reply_pipeline_alive(self, link: str) -> bool:
+        """kw_loop 链活跃判定（引擎层规整，形态同 _copy_pipeline_alive 防御）：
+        provider 未注册/异常/链接空 → False（保险丝语义保底——链不可知时按
+        死亡收尾，不永循环）。查询本体=PlaybackMixin.reply_link_alive。"""
+        link = str(link or "")
+        if not link:
+            return False
+        _p = self.reply_pipeline_alive_provider
+        if _p is None:
+            return False
+        try:
+            return bool(_p(link))
+        except Exception:
+            return False
+
+    def _patch_kw_link(self, data: Optional[dict]):
+        """kw_loop 锚刷新（2026-11-25 问题③根修同构）：同规则连发弹幕时，
+        被拒/忽略触发（in_progress）的回复音频照常入播放链——活动 kw_loop
+        序列的链锚一律刷新至最新链，保证「最后一条消费完才终结」（早链先
+        消费，其回执不再终结循环）。仅活动序列；挂起锚由挂起语义管理
+        （新链随排队重放入队时自挂）。"""
+        link = str((data or {}).get("reply_link") or "")
+        if not link:
+            return
+        if self.seq is not None and self.seq.get("kw_loop"):
+            self.seq["reply_link"] = link
+
     def _start_sequence(self, rule: RuleCfg, data: dict, now: float, commands: List,
                         match_value: str = "", trigger_type: str = "") -> dict:
         """DEFAULT→SEQUENCE：计数+1、按档位物化三步、发出 enter 切换。
@@ -1155,7 +1227,14 @@ class ChoreoEngine:
         启动的序列挂 copy_tether——copy_done 终结（文案播完→主线终结→离场）
         与规则类型解耦。log 实证（2026-12-22）：keyword 型规则被闲时文案触发
         序列非 resident，copy_done 不生效，主线按素材全时长（实测 491.64s）
-        播放并阻塞一切触发；dynamic copy 路径 keyword 型规则同缺口。"""
+        播放并阻塞一切触发；dynamic copy 路径 keyword 型规则同缺口。
+
+        kw_loop（2026-12-24 关键词循环批次，用户批准默认开启）：keyword 触发
+        携带 reply_link（弹幕源）→ 序列挂 kw_loop 链锚——主线循环至该回复链
+        （念白+LLM 回复）消费完成再离场；闲时未格式化条目（choreo_source=
+        idle_time_task）触发 keyword 规则 → 复用 copy_tether 文案内容锚
+        （B1 组事件终结，回执 qtype 已在 COPY_SOURCE_QTYPES）。无 reply_link
+        的触发（模拟触发/旧调用）不挂循环=行为与现状一致。"""
         self.counters[rule.rule_id] = self.counters.get(rule.rule_id, 0) + 1
         self._seq_counter += 1
         # A1（2026-11-27）：档位物化改吃滑动窗口频次（_tier_count）——打断
@@ -1166,6 +1245,10 @@ class ChoreoEngine:
         # 启动的序列挂文案终结锚——与规则类型解耦（keyword 型规则被文案触发
         # 同样按「文案播完→主线终结→离场」语义收尾；log 实证缺口见方法 docstring）
         _tether = (trigger_type == "dynamic_text")
+        # kw_loop（2026-12-24 关键词循环批次）：keyword 触发挂自动循环锚——
+        # 弹幕源（reply_link）=链锚；闲时未格式化源（choreo_source=idle_time_task）
+        # =文案内容锚（copy_tether 承载，回执 qtype 已在 COPY_SOURCE_QTYPES）
+        _kw, _rlink = self._kw_loop_arm(trigger_type, data)
         self.seq = {
             "rule_id": rule.rule_id,
             "steps": steps,
@@ -1188,16 +1271,25 @@ class ChoreoEngine:
             # 打断者完成切回（③编排队列切回机制）；999 规则⊆dynamic_text
             # 照常成为 resident（让位特权见 decide_trigger resident 分支）
             "resident": (rule.trigger_type == "dynamic_text"),
+            # kw_loop（2026-12-24 关键词循环批次）：弹幕源链锚——主线循环至
+            # 该回复链消费完成（on_audio_complete 链终结判定 + reply_link_alive
+            # provider）；reply_link 随 seq 留痕供同规则重触发锚刷新。
+            "kw_loop": (_kw and bool(_rlink)),
+            "reply_link": (_rlink if (_kw and _rlink) else ""),
             # Gap B（2026-11-24 动作编排完善批次）：resident 主线循环锚点——
             # resident_copy=文案匹配值（trends_copywriting 完成回执双向包含
             # 精确终结循环）；loop_deadline=step_timeout 保险丝（回执丢失防
             # 永循环）；copy_done/loop_i 循环状态。
+            # kw_loop 闲时未格式化源：resident_copy=文案全文（match_value），
+            # 复用 copy_tether/B1 组事件终结。
             "resident_copy": (str(match_value or "")
-                              if rule.trigger_type == "dynamic_text" else ""),
+                              if (rule.trigger_type == "dynamic_text"
+                                  or (_kw and not _rlink)) else ""),
             "copy_done": False,
             "loop_deadline": (now + float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
-                              if (rule.trigger_type == "dynamic_text" or _tether) else 0.0),
-            "copy_tether": _tether,
+                              if (rule.trigger_type == "dynamic_text" or _tether or _kw)
+                              else 0.0),
+            "copy_tether": (_tether or (_kw and not _rlink)),
             "loop_i": 0,
             # Gap A（2026-11-24 批次）：无缝门延迟抢占单槽（None=无请求）
             "preempt_request": None,
@@ -1230,6 +1322,9 @@ class ChoreoEngine:
         self._seq_counter += 1
         _tc = self._tier_count(rule, now)
         new_steps = build_steps(rule, _tc, self._seq_counter)
+        # kw_loop（2026-12-24 关键词循环批次）：打断启动的新 keyword 序列挂
+        # 自动循环锚（与 _start_sequence 同语义）
+        _kw_i, _rlink_i = self._kw_loop_arm(trigger_type, data)
         # 旧 exit 切换请求已发出则不重插 exit，直接排新 enter（CP-3）
         queue = list(new_steps)
         if not seq["exit_started"]:
@@ -1257,9 +1352,15 @@ class ChoreoEngine:
             "song_deadline_floor": self._song_floor_deadline(data, now),
             # copy_tether（2026-12-22 用户实测根修批次）：文案源触发打断启动的
             # 新序列挂文案终结锚（与 _start_sequence 同语义）
-            "copy_tether": (trigger_type == "dynamic_text"),
+            "copy_tether": ((trigger_type == "dynamic_text")
+                            or (_kw_i and not _rlink_i)),
+            # kw_loop（2026-12-24 关键词循环批次）：keyword 触发打断启动的新
+            # 序列同样挂自动循环锚（与 _start_sequence 同语义）
+            "kw_loop": (_kw_i and bool(_rlink_i)),
+            "reply_link": _rlink_i,
+            "resident_copy": (str(match_value or "") if (_kw_i and not _rlink_i) else ""),
             "loop_deadline": (now + float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
-                              if trigger_type == "dynamic_text" else 0.0),
+                              if (trigger_type == "dynamic_text" or _kw_i) else 0.0),
         }
         commands.append(LogCmd("info",
                                f"[编排] 他键触发：{old_rule_id} 计数清零，切换至 {rule.rule_id}"
@@ -1277,6 +1378,10 @@ class ChoreoEngine:
         kind=resident：deadline=step_timeout 保险丝（播报时长不可知的诚实
         上限；到期回默认=播报已结束）。
         A3 遥测（2026-11-27）：挂起计数按 kind 分账。
+
+        kw_loop（2026-12-24 关键词循环批次）：挂起锚带 anchor_kind/reply_link
+        ——keyword 循环序列让位时锚带链锚（anchor_kind="keyword"），恢复
+        重建 kw_loop 序列；copy 锚序列（含存量挂起，缺省 "copy"）语义不变。
 
         与 _interrupt_sequence 的差异：不撤销歌曲链路（伴奏/人声归音频侧；编排
         inflight 在 hold 步应为 None，残留答谢由既有完成回调静默忽略）；旧序列
@@ -1326,10 +1431,20 @@ class ChoreoEngine:
                          or seq.get("match_value") or "")
                      if kind == "resident" else ""),
             "copy_done": False,
+            # kw_loop（2026-12-24 关键词循环批次）：锚类型标记——keyword 循环
+            # 序列让位挂起带链锚（恢复重建 kw_loop）；存量/文案锚缺省 "copy"
+            #（_tg_susp_resident_dynamic_text 判定与既有恢复语义不变）。
+            "anchor_kind": ("keyword" if (kind == "resident" and seq.get("kw_loop"))
+                            else "copy"),
+            "reply_link": (str(seq.get("reply_link") or "")
+                           if (kind == "resident" and seq.get("kw_loop")) else ""),
         }
         self._seq_counter += 1
         self.counters[rule.rule_id] = self.counters.get(rule.rule_id, 0) + 1
         new_steps = build_steps(rule, self.counters[rule.rule_id], self._seq_counter)
+        # kw_loop（2026-12-24 关键词循环批次）：让位启动的新 keyword 序列挂
+        # 自动循环锚（与 _start_sequence 同语义）
+        _kw_y, _rlink_y = self._kw_loop_arm(trigger_type, data)
         # 2026-11-16 动态文案插播&切回批次：resident 插播先播旧规则离场段
         # （画面离场过渡；resident 步骤纯画面为主，不撤销 inflight——挂起恢复
         # 后剩余画面段照常推进，残留音频完成回调因 inflight 重置被静默忽略）
@@ -1358,9 +1473,15 @@ class ChoreoEngine:
                           if select_tier(rule, self.counters[rule.rule_id]) else ""),
             # copy_tether（2026-12-22 用户实测根修批次）：文案源触发让位启动的
             # 新序列挂文案终结锚（与 _start_sequence 同语义）
-            "copy_tether": (trigger_type == "dynamic_text"),
+            "copy_tether": ((trigger_type == "dynamic_text")
+                            or (_kw_y and not _rlink_y)),
+            # kw_loop（2026-12-24 关键词循环批次）：keyword 触发让位启动的新
+            # 序列挂自动循环锚（与 _start_sequence 同语义）
+            "kw_loop": (_kw_y and bool(_rlink_y)),
+            "reply_link": _rlink_y,
+            "resident_copy": (str(match_value or "") if (_kw_y and not _rlink_y) else ""),
             "loop_deadline": (now + float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
-                              if trigger_type == "dynamic_text" else 0.0),
+                              if (trigger_type == "dynamic_text" or _kw_y) else 0.0),
         }
         commands.append(LogCmd(
             "info", f"[编排] {'song 伴唱' if kind == 'song' else 'dynamic_text resident'}"
@@ -1370,7 +1491,8 @@ class ChoreoEngine:
         return {"accepted": True, "takeover": rule.has_tts_audio(), "rule": rule, "commands": commands}
 
     def _recover_song_hold(self, rule: RuleCfg, deadline: float, now: float,
-                           kind: str = "song", copy_text: str = "") -> List:
+                           kind: str = "song", copy_text: str = "",
+                           anchor_kind: str = "copy", reply_link: str = "") -> List:
         """d2/e9 恢复（T8 泛化 resident 同构）：回主画面（基础档 hold，deadline
         续挂起锚）。
 
@@ -1387,6 +1509,11 @@ class ChoreoEngine:
         归一化包含匹配时，hold 精确提前结束回默认（不再只依赖保险丝）。"""
         self._seq_counter += 1
         tier = select_tier(rule, 1)
+        # kw_loop（2026-12-24 关键词循环批次）：keyword 锚挂起恢复重建 kw_loop
+        # 序列（resident=False，链锚随锚恢复）；copy 锚恢复既有语义不变。
+        # anchor_kind=="keyword" 仅由 kind="resident" 挂起写入（song 挂起恒
+        # 缺省 copy），song 恢复路径不受影响。
+        _is_kw = (str(anchor_kind or "copy") == "keyword")
         overrides = tier.segment_overrides if tier else {}
         base = rule.name_step("main")
         is_song = (kind == "song")
@@ -1468,10 +1595,13 @@ class ChoreoEngine:
             "trigger_data": {},
             # ⑦-B：resident 恢复 hold 的文案完成对齐锚点（song 恢复恒空）
             "match_value": ("" if is_song else str(copy_text or "")),
-            "resident_copy": ("" if is_song else str(copy_text or "")),
+            "resident_copy": ("" if is_song or _is_kw else str(copy_text or "")),
             "tier_mood": "base",
             "hold_for_song": is_song,
-            "resident": (not is_song),
+            "resident": (not is_song and not _is_kw),
+            # kw_loop（2026-12-24 关键词循环批次）：keyword 锚恢复重建循环序列
+            "kw_loop": _is_kw,
+            "reply_link": (str(reply_link or "") if _is_kw else ""),
             # Gap B（2026-11-24 批次）：恢复序列主线/hold 继续循环至文案消费完
             # （回执终结）或挂起 deadline 保险丝——current_deadline 会被
             # on_switch_result 覆盖为素材时长，独立 loop_deadline 兜底。
@@ -1529,7 +1659,8 @@ class ChoreoEngine:
         # 倒放无缝往返（口型音频驱动不受影响）；enter/exit 与普通主线保持
         # 默认锯齿循环（短段单次播放，模式无感）。
         _pingpong = (step["name"] == "main"
-                     and bool(step.get("hold_for_song") or self.seq.get("resident")))
+                     and bool(step.get("hold_for_song") or self.seq.get("resident")
+                              or self.seq.get("kw_loop")))
         commands.append(SwitchSegment(step["step_id"], step["segment"], at,
                                       step_name=step["name"],
                                       loop_mode="pingpong" if _pingpong else "loop"))
@@ -1796,7 +1927,7 @@ class ChoreoEngine:
                     commands.extend(self._switch_song_rule(
                         _matched, now, remaining, song_name))
                     return commands
-                if (self.seq.get("resident")
+                if ((self.seq.get("resident") or self.seq.get("kw_loop"))
                         and not self.seq.get("hold_for_song")):
                     # 2026-11-24 歌毕闪帧根修：初始窗口与 F-B 刷新同口径
                     # （歌曲结束估算+歌后备窗）——RC1 刷新覆盖前不裸用 60s
@@ -1815,6 +1946,12 @@ class ChoreoEngine:
                         "copy": str(self.seq.get("resident_copy")
                                     or self.seq.get("match_value") or ""),
                         "copy_done": bool(self.seq.get("copy_done")),
+                        # kw_loop（2026-12-24 关键词循环批次）：keyword 循环序列
+                        # 歌曲起播同样挂起切 song hold，歌毕按挂起恢复切回
+                        "anchor_kind": ("keyword" if self.seq.get("kw_loop")
+                                        else "copy"),
+                        "reply_link": (str(self.seq.get("reply_link") or "")
+                                       if self.seq.get("kw_loop") else ""),
                     }
                     commands.append(LogCmd(
                         "info", f"[编排] 歌曲起播挂起播报序列（{self.seq['rule_id']}，"
@@ -1918,8 +2055,14 @@ class ChoreoEngine:
     def on_audio_complete(self, qtype: str, content: str, now: float,
                           step_id: Optional[str] = None,
                           group_pending: int = 0,
-                          copy_groups_pending: int = 0) -> List:
+                          copy_groups_pending: int = 0,
+                          reply_link: str = "") -> List:
         """播放完成回调关联（CL-2 + O6 实例序号，2026-10-28 消费批次）。
+
+        reply_link（kw_loop 2026-12-24 关键词循环批次）：回执条目的弹幕回复
+        链 id（RealFace data_json 原生携带 / builtin _fire_completion 载荷
+        item_reply_link 透传）——kw_loop 序列链终结判定与挂起期链消费登记
+        的匹配键；旧调用（缺省空串）不进链判定=零行为变化。
 
         group_pending（2026-11-25 画面同步修复）：回执条目自身 split_group 组
         在两队列的剩余段数（播放侧计算传入；无组条目=0）——文案完成判定须
@@ -1972,6 +2115,30 @@ class ChoreoEngine:
                 logger.info("[编排] 挂起播报文案音频消费完成（结构化组事件："
                             "本组空+全局空，插播期间登记，恢复时跳过切回直回默认）")
                 return []
+        # ①-kw（kw_loop 2026-12-24 关键词循环批次）：keyword 锚挂起期间的链
+        # 终结判定——链回执（comment/read_comment）命中挂起锚 reply_link 且
+        # 链已无残留（provider 判死）→ 登记 susp.copy_done（恢复时跳过切回
+        # 直回默认，⑦-B 同构）；链仍活=回执推进=消费链存活证明，挂起
+        # deadline 接链回执续期（R-1a 同构，打断者长播不提前过点）。
+        if (susp is not None and susp.get("kind") == "resident"
+                and (susp.get("anchor_kind") or "copy") == "keyword"
+                and susp.get("reply_link") and not susp.get("copy_done")
+                and qtype in ("comment", "read_comment")
+                and str(reply_link or "") == str(susp["reply_link"])):
+            if self._reply_pipeline_alive(susp["reply_link"]):
+                try:
+                    _grace = float(getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
+                    _new_dl = now + _grace
+                    if _new_dl > float(susp.get("deadline") or 0.0):
+                        susp["deadline"] = _new_dl
+                except Exception:
+                    pass
+                return []
+            susp["copy_done"] = True
+            self.metrics["copy_done_structural"] += 1  # A3 遥测：结构化链事件方式
+            logger.info("[编排] 挂起关键词回复链消费完成（链回执+链无残留，"
+                        "插播期间登记，恢复时跳过切回直回默认）")
+            return []
         # ②恢复 hold 期间：inflight 必空（hold 步纯画面/无步级音轨）——文案完成
         # 回执「结构化组事件」命中=文案音频真实消费完，hold 精确提前结束回默认
         # （不再只依赖 step_timeout 保险丝；qtype 过滤防他链路音频误配）
@@ -2005,6 +2172,24 @@ class ChoreoEngine:
                 if self.seq["steps"][self.seq["idx"]]["name"] == "main":
                     return self._complete_step(now, timeout_degrade=False)
                 return []
+        # ②-kw（kw_loop 2026-12-24 关键词循环批次）：恢复循环期间链终结判定——
+        # 链回执命中序列锚且链无残留（provider 判死）→ copy_done → 主线终结
+        # 离场；链仍活=回执推进=续期 loop_deadline（R-3 同构，防早退）。
+        if (not inflight and self.seq.get("kw_loop")
+                and self.seq.get("reply_link") and not self.seq.get("copy_done")
+                and qtype in ("comment", "read_comment")
+                and str(reply_link or "") == str(self.seq["reply_link"])):
+            if self._reply_pipeline_alive(self.seq["reply_link"]):
+                self.seq["loop_deadline"] = now + float(
+                    getattr(self.cfg, "step_timeout_s", 60.0) or 60.0)
+                return []
+            self.seq["copy_done"] = True
+            self.metrics["copy_done_structural"] += 1  # A3 遥测：结构化链事件方式
+            logger.info("[编排] 关键词回复链消费完成，主线循环终结"
+                        "（链回执+链无残留，kw_loop 2026-12-24 批次）")
+            if self.seq["steps"][self.seq["idx"]]["name"] == "main":
+                return self._complete_step(now, timeout_degrade=False)
+            return []
         if not inflight:
             return []
         if step_id:
@@ -2108,7 +2293,7 @@ class ChoreoEngine:
             # ok=False 降级跳步）的步骤从未被接受——不得进循环分支（否则
             # 「失败→跳步→循环→再失败」零间隔自旋打爆线程，全量回归实测
             # 308 万轮直至进程崩溃）；只有切换被接受且正常完成的 main 才循环。
-            if ((seq.get("resident") or seq.get("copy_tether"))
+            if ((seq.get("resident") or seq.get("copy_tether") or seq.get("kw_loop"))
                     and not seq.get("copy_done")
                     and seq.get("step_accepted")
                     and step.get("audio_mode") == "none"):
@@ -2119,8 +2304,14 @@ class ChoreoEngine:
                 # 终结）。到期时若文案消费管线仍活跃（两队列有文案段/内联
                 # 编组在产=让位等待）→ 续期循环不离场；管线真死（无段无在产）
                 # → 保险丝照常收尾，防永循环语义保持。
+                # kw_loop（2026-12-24 关键词循环批次）：链活跃并入同判定——
+                # 弹幕回复链（reply_link）仍有残留段/LLM 在产/配对 pending
+                # =让位等待，续期不离场（provider 形态同 copy_pipeline_alive）。
                 _dl_ok = now < float(seq.get("loop_deadline") or 0.0)
-                if not _dl_ok and not self._copy_pipeline_alive():
+                _link = str(seq.get("reply_link") or "")
+                _alive = (self._copy_pipeline_alive()
+                          or bool(_link and self._reply_pipeline_alive(_link)))
+                if not _dl_ok and not _alive:
                     pass  # 保险丝到期且管线死亡 → 落下方正常推进离场
                 else:
                     if not _dl_ok:
@@ -2220,8 +2411,14 @@ class ChoreoEngine:
                     # 2026-12-22 用户实测根修批次：文案源回执续期按单源表取
                     # 各类型最新消费时刻（闲时文案回执 qtype=idle_time_task
                     # 同样续期挂起 deadline，不再只认 trends_copywriting）
+                    # kw_loop（2026-12-24 批次）：keyword 锚挂起期接弹幕回复链
+                    # 消费回执续期（qtype=comment/read_comment 分类型回执单源）。
+                    if (susp.get("anchor_kind") or "copy") == "keyword":
+                        _qtys = ("comment", "read_comment")
+                    else:
+                        _qtys = COPY_SOURCE_QTYPES
                     _last = max(float(_QM._consumed_mono_by_type.get(qt, 0.0) or 0.0)
-                                for qt in COPY_SOURCE_QTYPES)
+                                for qt in _qtys)
                     _anchor = float(susp.get("consumed_anchor") or 0.0)
                     if _last > _anchor:
                         susp["consumed_anchor"] = _last
@@ -2256,7 +2453,9 @@ class ChoreoEngine:
                 commands.extend(self._recover_song_hold(
                     susp_rule, susp_deadline, now,
                     kind=susp.get("kind") or "song",
-                    copy_text=str(susp.get("copy") or "")))
+                    copy_text=str(susp.get("copy") or ""),
+                    anchor_kind=str(susp.get("anchor_kind") or "copy"),
+                    reply_link=str(susp.get("reply_link") or "")))
                 return commands
             if susp_rule is not None and susp_deadline is not None and now >= susp_deadline:
                 self.metrics["suspend_expired_default"] += 1  # A3 遥测
@@ -2589,11 +2788,16 @@ class ActionChoreographer:
             logger.error(f"[编排] on_gift 异常（直通处理）：problem=编排判定异常；cause={type(e).__name__}: {e}；fix=已降级直通（原生答谢照常）")
             return False
 
-    def on_keyword(self, text: str) -> bool:
-        """comment_handler 格式检查后、按键映射前调用。命中即触发画面序列（无答谢语义）。"""
+    def on_keyword(self, text: str, data: Optional[dict] = None) -> bool:
+        """comment_handler 格式检查后、按键映射前调用。命中即触发画面序列（无答谢语义）。
+
+        data（kw_loop 2026-12-24 批次）：触发载荷透传——reply_link（弹幕源
+        念白+回复配对链 id，循环终结锚）与 choreo_source（触发源标记，
+        idle_time_task=闲时未格式化条目走 copy_tether 文案锚）。"""
         try:
             with self._lock:
-                decision = self.engine.decide_trigger("keyword", str(text or ""), {})
+                decision = self.engine.decide_trigger("keyword", str(text or ""),
+                                                      dict(data or {}))
                 self._dispatch(decision["commands"])
             return bool(decision["accepted"])
         except Exception as e:
@@ -2665,6 +2869,15 @@ class ActionChoreographer:
         except Exception:
             pass
 
+    def set_reply_link_alive_provider(self, provider) -> None:
+        """kw_loop（2026-12-24 关键词循环批次）：注册弹幕回复链活跃查询
+        （PlaybackMixin.reply_link_alive 注入，provider 模式同上）。幂等
+        覆盖；provider 异常由引擎侧规整兜底（链不可知=按死亡收尾）。"""
+        try:
+            self.engine.reply_pipeline_alive_provider = provider
+        except Exception:
+            pass
+
     def is_active_step(self, step_id: str) -> bool:
         """B2 第二批出队因果门查询（2026-11-27，playback_manager 出队编排
         条目时调用）：step_id 是否属于当前活动序列。
@@ -2719,20 +2932,23 @@ class ActionChoreographer:
     def on_audio_complete(self, qtype: str, content: str,
                           step_id: Optional[str] = None,
                           group_pending: int = 0,
-                          copy_groups_pending: int = 0) -> None:
+                          copy_groups_pending: int = 0,
+                          reply_link: str = "") -> None:
         """播放完成回调（playback_manager RealFace push 路径每条目完成处，asyncio 线程）。
 
         O6（2026-10-28 消费批次）：回调携带 choreo_step_id（非空）时按实例序号
         精确匹配，同内容重复入队不再误配。group_pending（2026-11-25 画面同步
         修复）：回执条目 split_group 组两队列剩余段数（文案完成判定用）。
         copy_groups_pending（B1，2026-11-27）：其它文案组数（结构化终结全局条件）。
+        reply_link（kw_loop，2026-12-24）：回执条目弹幕回复链 id（链终结判定）。
         """
         try:
             with self._lock:
                 commands = self.engine.on_audio_complete(qtype, str(content or ""),
                                                          self._clock(), step_id,
                                                          group_pending,
-                                                         copy_groups_pending)
+                                                         copy_groups_pending,
+                                                         str(reply_link or ""))
             self._dispatch(commands)
         except Exception as e:
             logger.error(f"[编排] 完成回调异常：problem=完成关联异常；cause={type(e).__name__}: {e}；fix=依赖 F1 超时兜底推进")

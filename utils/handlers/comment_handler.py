@@ -560,7 +560,14 @@ class CommentHandler:
             if "ori_content" not in data:
                 data["ori_content"] = data["content"]
             data["content"] = content
-            rec = self.my_handle.keyword_recognize(data, "comment")
+            # kw_loop（2026-12-24 关键词循环批次）：识别输入带链锚——弹幕源
+            # reply_link（念白+回复配对链 id，上方生成）浅拷贝透传编排触发
+            # （原 data 不动，后续写库/按键映射链零变化）。
+            _kw_data = data
+            if _reply_link:
+                _kw_data = dict(data)
+                _kw_data["reply_link"] = _reply_link
+            rec = self.my_handle.keyword_recognize(_kw_data, "comment")
 
             # 记录数据库（Stats：流程图 Keyword→Stats{开启→DB 写入}——中枢识别
             # 后写库，与图一致；写库内容仍为过滤后弹幕）

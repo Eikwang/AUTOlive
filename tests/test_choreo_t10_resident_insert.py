@@ -126,10 +126,12 @@ def test_plug_inserts_old_exit_before_new_sequence():
     assert [s["name"] for s in steps[1:]] == ["main"]  # gift 规则（单 main）
     assert eng.counters["dt"] == 0             # D-4 清零（e9 恢复=基础档前提）
     # ⑦-B（2026-11-17 动作编排审查批次）：挂起登记文案对齐锚点（copy=触发
-    # match_value，copy_done 挂起期回执先行登记）
+    # match_value，copy_done 挂起期回执先行登记）；anchor_kind/reply_link 为
+    # kw_loop 批次新增锚类型标记（copy 锚缺省语义不变）
     assert eng.song_suspended == {"rule_id": "dt", "deadline": 1062.0,
                                   "entered_at": 1002.0, "kind": "resident",
-                                  "copy": "文案一", "copy_done": False}
+                                  "copy": "文案一", "copy_done": False,
+                                  "anchor_kind": "copy", "reply_link": ""}
     # 不撤销旧序列音轨（挂起恢复语义——resident 步骤纯画面为主，残留音频
     # 完成回调因 inflight 重置被静默忽略）
     assert [c for c in d["commands"] if type(c).__name__ == "CancelAudio"] == []
