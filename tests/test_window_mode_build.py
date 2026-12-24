@@ -377,8 +377,118 @@ def test_shutdown_hook_conditional_registration():
 
 
 def test_confirm_close_passthrough():
-    """Eng F7：window_args['confirm_close'] 透传在位（尖刀已证全量透传 pywebview）。"""
-    assert 'window_args["confirm_close"] = True' in _frontend_text()
+    """Eng F7 + 批 3（4e）：confirm_close 按 close_to_tray 分流透传——
+    托盘模式（默认开）关窗=隐藏无确认；托盘启动失败/显式关闭该键 → 旧语义
+    确认退出（两处赋值都必须在位，缺一即出现「隐藏却无托盘」或「托盘模式
+    仍弹英文确认」的语义破洞）。"""
+    text = _frontend_text()
+    assert 'window_args["confirm_close"] = not _close_to_tray' in text, \
+        "native 分支必须按 close_to_tray 分流 confirm_close"
+    idx_fallback = text.find("def _start_tray_manager")
+    assert 'window_args["confirm_close"] = True' in text[idx_fallback:], \
+        "托盘启动失败回退必须恢复 confirm_close=True（旧关窗语义）"
+
+
+# ============ 批 3：托盘最小化（4e）守卫 ============
+
+TRAY = REPO / "frontend" / "tray.py"
+
+
+def test_tray_module_exists_and_lazy_clr():
+    """frontend/tray.py 在位且 pythonnet/CLR 全部延迟导入——源码模式与守卫
+    测试 import 本模块零 CLR 副作用（无模块级 clr/WinForms import）。"""
+    assert TRAY.is_file(), "frontend/tray.py 必须存在"
+    text = TRAY.read_text(encoding="utf-8")
+    top = text.split(chr(10) + chr(10) + "def ")[0]
+    assert "import clr" not in top and "System.Windows.Forms" not in top, \
+        "CLR/WinForms 禁止模块级导入（源码模式/守卫零副作用）"
+    assert "import clr" in text.split("def start_tray")[1], \
+        "clr 必须延迟导入到 start_tray 内"
+
+
+def test_tray_menu_chinese_and_exit_confirm():
+    """托盘菜单与退出确认必须中文（批 3 挂账闭环：确认仅在显式退出时出现）。"""
+    text = TRAY.read_text(encoding="utf-8")
+    assert "MENU_SHOW = " in text and "显示 AUTOlive" in text
+    assert "MENU_EXIT = " in text and "退出 AUTOlive" in text
+    idx_exit = text.find("def _on_exit")
+    idx_next = text.find("def ", idx_exit + 10)
+    seg = text[idx_exit:idx_next]
+    assert "MessageBox.Show" in seg, "确认弹窗只允许出现在退出处理路径"
+    assert text.count("MessageBox.Show") == 1, "关窗路径不得有确认弹窗（托盘语义）"
+    assert "EXIT_CONFIRM" in seg and "MessageBoxButtons.OKCancel" in seg
+    assert "确定要退出" in text and "正在运行的任务将停止" in text, \
+        "退出确认文案必须中文（批 3 挂账闭环）"
+
+
+def test_tray_exit_reuses_destroy_chain():
+    """托盘「退出」必须走 WindowProxy.destroy → closed → stop_and_exit 既有
+    收尸链——不得自建停服路径（AUTO-8 §2.2 硬口径）。"""
+    text = (REPO / "frontend" / "main.py").read_text(encoding="utf-8")
+    idx = text.find("def _on_exit")
+    seg = text[idx:text.find("def _tray_worker", idx) if text.find("def _tray_worker", idx) != -1 else text.find("class AutoliveApp", idx)]
+    assert "mw.destroy()" in seg, "托盘退出必须销毁主窗口（destroy 走收尸链）"
+    assert "stop_and_exit" not in seg and "stop_programs" not in seg, \
+        "托盘退出不得直调收尸/停服——收尸由 closed 事件触发的既有退出链承载"
+
+
+def test_tray_fallback_no_orphan_hidden_window():
+    """托盘启动失败必须回退旧关窗语义（confirm_close=True + 旗标关）——
+    杜绝「窗口隐藏却无托盘、用户失去退出途径」的孤儿态。"""
+    text = (REPO / "frontend" / "main.py").read_text(encoding="utf-8")
+    idx = text.find("def _start_tray_manager")
+    seg = text[idx:text.find("class AutoliveApp", idx)]
+    assert "if not ok:" in seg
+    assert "_CLOSE_TO_TRAY_STATE[" + chr(34) + "enabled" + chr(34) + "] = False" in seg
+    assert 'window_args["confirm_close"] = True' in seg
+
+
+def test_closing_veto_wiring_and_forbidden_hide():
+    """子进程 closing 否决接线守卫（尖刀 spike_tray_close.py 口径）：
+    run() 按旗标安装否决；否决体必须 native.Hide() 直调 + return False；
+    **禁用 pywebview 包装的 window.hide()**（FormClosing 内嵌套 Invoke 死锁）。"""
+    text = (REPO / "frontend" / "main.py").read_text(encoding="utf-8")
+    idx = text.find("def run(self):")
+    assert idx != -1, "_NativeWindowProcessCapture.run 覆写必须在位"
+    idx_veto = text.find("def _install_closing_veto")
+    seg = text[idx_veto:text.find("class AutoliveApp", idx_veto)]
+    assert "_autolive_close_to_tray" in text[idx:idx_veto], \
+        "run() 必须按旗标决定是否安装否决"
+    assert "window.native.Hide()" in seg, "否决体必须 native.Hide() 直调"
+    assert "return False" in seg, "否决体必须 return False 否决关闭"
+    veto_body = seg[:seg.find("except Exception as e:")]
+    assert "window.hide()" not in veto_body, \
+        "禁用 pywebview 包装 hide（FormClosing 内嵌套 Control.Invoke 死锁）"
+    assert "_bind_pywebview_events" in seg, "接线点=包装 _bind_pywebview_events"
+
+
+def test_tray_start_in_native_branch_with_favicon():
+    """托盘只在 native 分支启动（浏览器回退零变化，AUTO-8 §2.2 决策点）；
+    图标路径复用 logo.ico 两态分流（_favicon）。"""
+    text = (REPO / "frontend" / "main.py").read_text(encoding="utf-8")
+    idx_native = text.find("if use_native:")
+    idx_else = text.find("native 窗口未启用", idx_native)
+    seg = text[idx_native:idx_else]
+    assert "close_to_tray" in seg and "default=True" in seg, \
+        "close_to_tray 默认开（用户诉求即默认行为）"
+    assert "_start_tray_manager(_favicon)" in seg, "图标复用两态分流的 logo.ico 路径"
+
+
+def test_tray_pump_daemon_thread():
+    """托盘泵线程 daemon——父进程退出（stop_and_exit / os._exit）不被泵阻塞。"""
+    text = TRAY.read_text(encoding="utf-8")
+    assert "daemon=True" in text
+
+
+def test_tray_start_tray_idempotent_and_guards():
+    """start_tray 幂等 + 图标缺失/CLR 失败 fail-closed 返回 False（调用方回退）。"""
+    text = TRAY.read_text(encoding="utf-8")
+    idx = text.find("def start_tray")
+    seg = text[idx:text.find("def stop_tray", idx)]
+    assert 'if _STATE["started"]:' in seg, "幂等入口"
+    assert "is_file()" in seg, "图标缺失 fail-closed"
+    assert "except Exception" in seg and "return False" in seg, "CLR 失败 fail-closed"
+
 
 
 def test_window_process_capture_class_picklable(fm):

@@ -5,6 +5,28 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-23（发行线第二批·批 3：4e 托盘最小化——关窗≠退出，托盘常驻）
+
+- **托盘常驻**：native 模式下父进程挂 pythonnet WinForms NotifyIcon（零新增依赖），
+  菜单「显示 AUTOlive」恢复窗口、「退出 AUTOlive…」中文确认后经 WindowProxy.destroy 
+  → closed 事件 → 既有 stop_and_exit 收尸链（无新停服路径）；双击图标恢复窗口，
+  首启气泡提示（图标复用 logo.ico 两态分流，专用线程消息泵不阻塞主进程）。
+- **关窗语义**：close_to_tray（默认开）→ 关窗=隐藏进托盘、无确认弹窗；子进程侧 
+  patch _NativeWindowProcessCapture.run 装 closing 否决（window.native.Hide() 直调 
+  + return False——pywebview 包装 hide 在 FormClosing 内嵌套 Invoke 死锁，尖刀实证禁用）。
+  显式关闭该键 → 旧语义（关窗=退出，确认弹窗保留）；托盘启动失败自动回退旧语义
+  （绝不出现「隐藏却无托盘」孤儿态）；浏览器回退模式零变化。
+- **挂账闭环**：「关窗确认英文弹窗」按托盘语义消解——确认仅在托盘显式退出时出现且为中文。
+- **尖刀实证**（AUTO-8 §2.3 两不确定点）：WebView2 closing 否决全链（否决/隐藏/show 
+  复现/二次否决/destroy）+ NotifyIcon（图标/中文菜单/气泡/消息泵/干净退出）均 PASS。
+- **守卫**：tests/test_window_mode_build.py 扩 9 项（语义分流/否决接线/禁用嵌套 hide/
+  回退兜底/菜单中文/destroy 链复用/泵 daemon/lazy CLR），修复前 main 上 9 红后绿。
+- **构建配置**：ctypes 显式收编（--include-module=ctypes）——pythonnet/clr 收编后 frozen
+  启动报 Nuitka_ImportHardModuleEntry ctypes 硬导入失败（真机实证），显式 include 修复。
+- **真机验收**（frozen exe，2026-12-24）：①托盘模式 E2E 全过——窗口在/8086 在→关窗
+  隐藏+句柄存活+服务存活+进程存活（关窗≠退出）+托盘启用日志；②close_to_tray=false
+  回归全过——关窗弹确认框、确认后优雅退出（15s 内收尸链走完、端口释放）。
+
 ### 2026-12-23（发行线第二批·批 2：4d 增量更新——update.zip 更新包 + 更新器 Update.exe）
 
 - **更新包构建器**（Scripts\build_update_pack.py）：两棵 dist 树全量逐文件 SHA-256 diff

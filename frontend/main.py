@@ -223,6 +223,7 @@ _RETIRED_CONFIG_KEYS: list = [
 from nicegui.native import native as _nicegui_native_mod
 
 _NATIVE_WINDOW_STATE = {"shown": False, "closed": False, "process": None}
+_CLOSE_TO_TRAY_STATE = {"enabled": False}   # 批 3 托盘（4e）：父→窗口子进程语义旗标
 
 
 class _NativeWindowProcessCapture(_nicegui_native_mod.SPAWN_CONTEXT.Process):
@@ -233,8 +234,53 @@ class _NativeWindowProcessCapture(_nicegui_native_mod.SPAWN_CONTEXT.Process):
     实证=窗口子进程秒死）。模块级类 pickle 名=frontend.main._NativeWindowProcessCapture。"""
 
     def start(self):
+        # 批 3 托盘（4e）：start 在父进程执行、先于 spawn 序列化——把 close_to_tray
+        # 语义旗标烙进实例，子进程 run() 据此安装 closing 否决（关窗=隐藏）。
+        self._autolive_close_to_tray = _CLOSE_TO_TRAY_STATE["enabled"]
         super().start()
         _NATIVE_WINDOW_STATE["process"] = self
+
+    def run(self):
+        if getattr(self, "_autolive_close_to_tray", False):
+            self._install_closing_veto()
+        super().run()
+
+    @staticmethod
+    def _install_closing_veto() -> None:
+        """子进程侧 closing 否决（尖刀 spike_tray_close.py 实证口径）：
+
+        包装 native_mode._bind_pywebview_events，在既有事件桥接之后追加
+        closing 处理器——`window.native.Hide()` 直调 + return False 否决关闭。
+        **禁用 pywebview 包装的 hide 调用**：FormClosing（UI 线程）内嵌套
+        Control.Invoke 死锁（尖刀 v1 实证挂死）。隐藏后窗口进程存活，父进程
+        check_shutdown 轮询不触发——服务继续运行，托盘「退出」走 WindowProxy
+        .destroy（destroy 不触发 closing，尖刀实证 closing_fired 不增）→
+        既有 stop_and_exit 收尸链原样复用。
+        """
+        try:
+            from nicegui.native import native_mode as _nm
+            _orig_bind = _nm._bind_pywebview_events
+            if getattr(_orig_bind, "_autolive_tray_veto", False):
+                return
+            import webview as _webview
+
+            def _bind_with_closing_veto(window, event_sender):
+                _orig_bind(window, event_sender)
+                logger.info("[tray][child] closing 否决已接线（关窗=隐藏到托盘）")
+
+                def _on_closing():
+                    try:
+                        window.native.Hide()
+                    except Exception as e:
+                        logger.warning(f"[tray][child] 隐藏失败: {e}")
+                    return False   # 否决关闭
+
+                window.events.closing += _on_closing
+
+            _bind_with_closing_veto._autolive_tray_veto = True
+            _nm._bind_pywebview_events = _bind_with_closing_veto
+        except Exception as e:
+            logger.warning(f"[tray][child] closing 否决安装失败——关窗回退确认退出: {e}")
 
 
 def _resolve_native_mode(is_frozen: bool, native_window_cfg, webview_stack: tuple) -> tuple:
@@ -439,6 +485,49 @@ def _install_native_window_watchers() -> None:
         threading.Thread(target=_watch, daemon=True, name="native-window-watcher").start()
     except Exception as e:
         logger.warning(f"[native] watcher 安装失败（不阻断）: {e}")
+
+
+def _start_tray_manager(icon_path: str | None) -> bool:
+    """批 3 托盘（4e）：父进程 NotifyIcon 托盘（frontend/tray.py，尖刀 B 实证）。
+
+    同步等待泵就绪（≤5s）——成败先于 ui.run 判定：失败即回退旧关窗语义
+    （confirm_close=True），绝不出现「窗口隐藏却无托盘、用户失去退出途径」。
+    菜单「显示」→ WindowProxy.show（method_queue 跨进程，尖刀 A 证 show 复现）；
+    「退出」→ 中文确认 → WindowProxy.destroy → closed → stop_and_exit 收尸链。
+    """
+    def _main_window():
+        return getattr(getattr(_nicegui_core.app, "native", None), "main_window", None)
+
+    def _on_show():
+        mw = _main_window()
+        if mw is None:
+            logger.warning("[tray] main_window 不存在——无法恢复窗口")
+            return
+        mw.show()
+
+    def _on_exit():
+        mw = _main_window()
+        if mw is None:
+            logger.warning("[tray] main_window 不存在——退出走兜底停服")
+            _nicegui_core.app.shutdown()
+            return
+        logger.info("[tray] 托盘退出确认——销毁主窗口走收尸链")
+        mw.destroy()
+
+    try:
+        from frontend import tray as _tray
+        print("[tray] start_tray enter", file=sys.stderr, flush=True)
+        ok = _tray.start_tray(on_show=_on_show, on_exit=_on_exit, icon_path=icon_path)
+        print(f"[tray] start_tray returned {ok}", file=sys.stderr, flush=True)
+    except Exception as e:
+        print(f"[tray] start_tray EXC: {e}", file=sys.stderr, flush=True)
+        logger.warning(f"[tray] 托盘启动异常——关窗语义回退确认退出: {e}")
+        ok = False
+    if not ok:
+        logger.warning("[tray] 托盘未启用——关窗语义回退：确认后退出（旧行为）")
+        _CLOSE_TO_TRAY_STATE["enabled"] = False
+        _nicegui_core.app.native.window_args["confirm_close"] = True
+    return ok
 
 
 class AutoliveApp:
@@ -2971,10 +3060,18 @@ class AutoliveApp:
             native_window_cfg=get_nested_value(self.config._config, "webui", "native_window", default=None),
             webview_stack=_probe_webview_stack())
         if use_native:
-            # 关窗确认（Eng F7，尖刀已证 core.app.native.window_args 全量透传 pywebview）
-            _nicegui_core.app.native.window_args["confirm_close"] = True
+            # 关窗语义分流（批 3 托盘 4e）：close_to_tray（默认开）→ 关窗=隐藏进
+            # 托盘、无确认弹窗（英文确认挂账按托盘语义消解闭环）；显式关闭该键
+            # → 旧语义：关窗=退出，确认弹窗保留（English 确认残余仅存在于关闭
+            # 托盘的装机，装机指南注明理由）。
+            _close_to_tray = bool(get_nested_value(
+                self.config._config, "webui", "close_to_tray", default=True))
+            _CLOSE_TO_TRAY_STATE["enabled"] = _close_to_tray
+            _nicegui_core.app.native.window_args["confirm_close"] = not _close_to_tray
             # 子进程可见性 watcher（Eng F5）：窗口子进程未 shown 即死亡 → 告警+弹窗
             _install_native_window_watchers()
+            if _close_to_tray:
+                _start_tray_manager(_favicon)
             # 收尸条件化（Eng F3）：仅 frozen+native 决策为真时注册——源码模式
             # Ctrl+C 行为不变（验收 2）；关窗=stop_and_exit 序列触发本钩子。
             _nicegui_core.app.on_shutdown(self._shutdown_collect_children)

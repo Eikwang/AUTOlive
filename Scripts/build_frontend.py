@@ -181,6 +181,9 @@ def nuitka_args(jobs: str = None) -> list:
         # complete_dll_deps 后置补全（main() 既有流程）承载 libcrypto/ffi 等缺口
         "--include-package=pythonnet",
         "--include-module=clr",
+        # 批 3（4e）：ctypes 显式收编——pythonnet/clr 收编后 frozen 启动硬导入 ctypes 失败
+        # （Nuitka_ImportHardModuleEntry，2026-12-23 真机验收实证；显式 include 是标准修法）
+        "--include-module=ctypes",
         "--include-package-data=pythonnet",
         # 限流防卡死（2026-11-22 首次构建致整机卡死复盘）：--jobs/--lto 仅在
         # 显式传参时生效；默认满核并行（用户裁决恢复最初高性能方案）。
