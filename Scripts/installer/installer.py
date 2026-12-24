@@ -27,6 +27,30 @@ import installer_core as core  # noqa: E402
 APP_TITLE = "AUTOlive 安装器"
 
 
+# ---------------------------------------------------- 启动诊断兜底 --
+# 控制台禁用的单文件形态里，启动异常无处可去（1.2.1 双击无响应教训）：
+# 落盘诊断文件（安装器 exe 旁优先，退 %TEMP%）并以 exit=3 退出——
+# 「无响应」必须变成「有日志、有退出码」。
+
+def _startup_diag_log(exc: BaseException) -> str:
+    import tempfile
+    import traceback
+    note = ("AUTOlive 安装器启动失败诊断\n"
+            "（双击无响应时把本文件发给支持人员）\n\n"
+            + "".join(traceback.format_exception(exc)).strip() + "\n")
+    here = Path(sys.executable if getattr(sys, "frozen", False)
+                else __file__).resolve().parent
+    for lp in (here / "installer_startup_error.log",
+               Path(tempfile.gettempdir()) / "AUTOlive-installer_startup_error.log"):
+        try:
+            lp.write_text(note, encoding="utf-8")
+            return str(lp)
+        except OSError:
+            continue
+    return "（诊断文件写入失败，异常见下）\n" + note
+
+
+
 # ------------------------------------------------------------------ CLI --
 
 def run_cli(args) -> int:
@@ -305,9 +329,14 @@ def main():
             print("[setup][FAIL] --cli 需要 --src（分卷所在目录）")
             sys.exit(2)
         sys.exit(run_cli(args))
-    root = tk.Tk()
-    InstallerApp(root)
-    root.mainloop()
+    try:
+        root = tk.Tk()
+        InstallerApp(root)
+        root.mainloop()
+    except Exception as e:  # noqa: BLE001 —— 无控制台形态：启动异常必须可诊断
+        lp = _startup_diag_log(e)
+        print(f"[setup][FAIL] 安装器启动失败：{e}（诊断：{lp}）")
+        sys.exit(3)
 
 
 if __name__ == "__main__":
