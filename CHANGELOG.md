@@ -5,6 +5,20 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-24（发行线收官批：发版菜单——管线编排入口）
+
+- **发版菜单**：Scripts\build_release_menu.bat（GB18030+CRLF 薄启动器，
+  与 diagnostic_mode.bat 同编码纪律）+ Scripts\release_menu.py（编排层）——
+  选项 1 完整发行版（组装→冒烟一轮含窗口可见性/8086 断言→打包分卷+安装器→
+  冒烟二轮分卷校验+跨卷抽样≥24）/ 2 增量更新包（基线 diff→pack-builder→更新器
+  exe→verify-only）/ 3 完整+增量（增量自动排在打包前——--package 会删组装树）/ Q。
+- 复用不复制：只编排既有管线脚本；日志落 build_release_logs\<时间戳>\，
+  失败给日志指引并暂停；参数透传 --menu/--skip-build/--skip-smoke/--baseline/--out。
+- 守卫：tests/test_release_menu_build.py 20 项（bat 编码纪律/接线、参数解析、
+  菜单分支调用序列 mock、上次发行版探测、基线解析、冒烟工具面），
+  pre-batch main 上 17 error+3 fail（先红）后全绿。
+- 文档：装机指南「附：开发者构建入口」节；发版流程顶部指向菜单入口。
+
 ### 2026-12-23（发行线第二批·批 3：4e 托盘最小化——关窗≠退出，托盘常驻）
 
 - **托盘常驻**：native 模式下父进程挂 pythonnet WinForms NotifyIcon（零新增依赖），
