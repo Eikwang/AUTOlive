@@ -61,15 +61,16 @@ def find_tk_dlls() -> list:
     """定位运行时环境里的 Tcl/Tk DLL（conda 布局 Library\bin 优先）。"""
     base = Path(sys.base_prefix if hasattr(sys, "base_prefix") else sys.prefix)
     exe_dir = Path(sys.executable).resolve().parent
-    seen = []
+    seen, out = set(), []
     for d in (exe_dir / "Library" / "bin", base / "Library" / "bin",
               base, exe_dir):
         if d.is_dir():
             for name in TK_DLL_NAMES:
                 p = d / name
-                if p.is_file() and p not in seen:
-                    seen.append(p)
-    return seen
+                if p.is_file() and p.resolve() not in seen:
+                    seen.add(p.resolve())
+                    out.append(p)
+    return out
 
 
 def payload_dir() -> Path:

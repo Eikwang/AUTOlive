@@ -38,15 +38,16 @@ def find_tk_dlls() -> list:
     """定位运行时环境里的 Tcl/Tk DLL（conda 布局 Library\bin 优先）。"""
     base = Path(sys.base_prefix if hasattr(sys, "base_prefix") else sys.prefix)
     exe_dir = Path(sys.executable).resolve().parent
-    seen = []
+    seen, out = set(), []
     for d in (exe_dir / "Library" / "bin", base / "Library" / "bin",
               base, exe_dir):
         if d.is_dir():
             for name in TK_DLL_NAMES:
                 p = d / name
-                if p.is_file() and p not in seen:
-                    seen.append(p)
-    return seen
+                if p.is_file() and p.resolve() not in seen:
+                    seen.add(p.resolve())
+                    out.append(p)
+    return out
 
 
 def payload_dir() -> Path:
@@ -57,42 +58,6 @@ def payload_dir() -> Path:
         if d.is_dir():
             return d
     return BUILD_DIR / f"{stem}.dist"
-
-
-
-# ---------------------------------------------------- Tcl/Tk DLL 收编 --
-# 根因（1.2.1 实证）：Nuitka tk-inter 插件在 conda 布局 runtime 下只拷
-# tcl/tk 数据文件，不拷 tcl86t.dll/tk86t.dll（在 <env>\Library\bin）——
-# _tkinter.pyd 导入失败，控制台禁用形态静默 exit=1（双击无响应）。
-# 显式收编两 DLL + 构建后核验，不赌插件行为（Nuitka 4.3.5→升级前长期在位）。
-
-TK_DLL_NAMES = ("tcl86t.dll", "tk86t.dll")
-
-
-def find_tk_dlls() -> list:
-    """定位运行时环境里的 Tcl/Tk DLL（conda 布局 Library\bin 优先）。"""
-    base = Path(sys.base_prefix if hasattr(sys, "base_prefix") else sys.prefix)
-    exe_dir = Path(sys.executable).resolve().parent
-    seen = []
-    for d in (exe_dir / "Library" / "bin", base / "Library" / "bin",
-              base, exe_dir):
-        if d.is_dir():
-            for name in TK_DLL_NAMES:
-                p = d / name
-                if p.is_file() and p not in seen:
-                    seen.append(p)
-    return seen
-
-
-def payload_dir() -> Path:
-    """Nuitka 保留的独立形态目录（dist 优先，onefile-build 兜底）。"""
-    stem = SOURCE.stem
-    for name in (f"{stem}.dist", f"{stem}.onefile-build"):
-        d = BUILD_DIR / name
-        if d.is_dir():
-            return d
-    return BUILD_DIR / f"{stem}.dist"
-
 
 
 
