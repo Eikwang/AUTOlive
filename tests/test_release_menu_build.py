@@ -258,13 +258,16 @@ def _fake_artifact(tmp_path, version_changed=False):
     """伪造 build_nuitka/webui.dist/AUTOlive.exe + VERSION（mtime 控新旧）。"""
     import os
     exe = tmp_path / "build_nuitka" / "webui.dist" / "AUTOlive.exe"
-    exe.parent.mkdir(parents=True)
+    exe.parent.mkdir(parents=True, exist_ok=True)  # 可重入（变更态重摆）
     exe.write_bytes(b"MZ")
     (tmp_path / "VERSION").write_text("1.3.0", encoding="utf-8")
-    if version_changed:
-        # VERSION 比产物新 → 「代码/版本可能已变」
-        st = exe.stat()
-        os.utime(exe, (st.st_atime - 100, st.st_mtime - 100))
+    # 显式时间序（R2 审查：文件系统时钟在两次 write 间推进会误判 changed）——
+    # 产物永远早于 VERSION；变更态再让 VERSION 反超产物。
+    base = exe.stat().st_mtime
+    os.utime(exe, (base - 1000, base - 1000))
+    os.utime(tmp_path / "VERSION",
+             (base + 1000, base + 1000) if version_changed
+             else (base - 2000, base - 2000))
     return exe
 
 
@@ -276,13 +279,12 @@ def test_ask_skip_build_mapping_and_defaults(rm, monkeypatch, tmp_path, capsys):
     args = rm.parse_args([])
 
     monkeypatch.setattr("builtins.input", lambda *a, **k: "")
-    rm.ask_skip_build(args)
-    assert args.skip_build is True, "VERSION 未变：空输入=默认复用"
+    assert rm.ask_skip_build(args) is True, "VERSION 未变：空输入=默认复用"
+    assert args.skip_build is False, "答案只作用本轮——不得改写 args（R1 审查）"
 
     args = rm.parse_args([])
     monkeypatch.setattr("builtins.input", lambda *a, **k: "n")
-    rm.ask_skip_build(args)
-    assert args.skip_build is False, "显式 n=全量编译"
+    assert rm.ask_skip_build(args) is False, "显式 n=全量编译"
 
     args = rm.parse_args([])
     prompts = []
@@ -290,19 +292,13 @@ def test_ask_skip_build_mapping_and_defaults(rm, monkeypatch, tmp_path, capsys):
         prompts.append(str(prompt))
         return ""
     monkeypatch.setattr("builtins.input", _inp)
-    (tmp_path / "VERSION").write_text("1.3.1", encoding="utf-8")  # 变更态
-    import os
-    st = (tmp_path / "build_nuitka" / "webui.dist" / "AUTOlive.exe").stat()
-    os.utime(tmp_path / "build_nuitka" / "webui.dist" / "AUTOlive.exe",
-             (st.st_atime - 100, st.st_mtime - 100))
-    rm.ask_skip_build(args)
-    assert args.skip_build is False, "VERSION 已变：空输入=默认全量（建议 N）"
+    _fake_artifact(tmp_path, version_changed=True)   # 重摆显式时间序：VERSION 新于产物
+    assert rm.ask_skip_build(args) is False, "VERSION 已变：空输入=默认全量（建议 N）"
     assert "旧代码" in capsys.readouterr().out, "变更态文案必须提示可能打进旧代码"
 
     args = rm.parse_args([])
     monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
-    rm.ask_skip_build(args)
-    assert args.skip_build is True, "变更态显式 y=操作员自负复用"
+    assert rm.ask_skip_build(args) is True, "变更态显式 y=操作员自负复用"
 
 
 def test_ask_skip_build_no_artifact_and_cli_flag(rm, monkeypatch, tmp_path):
@@ -314,12 +310,12 @@ def test_ask_skip_build_no_artifact_and_cli_flag(rm, monkeypatch, tmp_path):
     monkeypatch.setattr("builtins.input", _boom)
 
     args = rm.parse_args([])
-    rm.ask_skip_build(args)
-    assert args.skip_build is False, "产物不存在：不问，直接全量编译"
+    assert rm.ask_skip_build(args) is False, "产物不存在：不问，返回全量"
+    assert args.skip_build is False, "args 不得被改写"
 
     args = rm.parse_args(["--skip-build"])
-    rm.ask_skip_build(args)
-    assert args.skip_build is True, "CLI 旗标直接生效且不发问"
+    assert rm.ask_skip_build(args) is True, "CLI 旗标直接生效且不发问"
+    assert args.skip_build is True
 
 
 def test_menu_interactive_asks_and_maps_to_build(rm, monkeypatch, tmp_path):
@@ -407,15 +403,47 @@ def test_menu_unattended_never_asks_reuse(rm, monkeypatch, tmp_path):
     assert code == 0 and seen["skip"] is False
 
 
+def test_reuse_choice_scoped_to_current_build(rm, monkeypatch, tmp_path, capsys):
+    """R1 审查实证回归锁：复用答案只作用于本轮构建——菜单下一轮发行必须
+    重新问（VERSION 变更态默认 N + 旧代码提示），不得粘性静默跳过编译。"""
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    seen = []
+    monkeypatch.setattr(rm, "do_build_and_smoke1",
+                        lambda args, run_dir: seen.append(args.skip_build) or True)
+    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda run_dir: True)
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    states = iter([{"exists": True, "version_changed": False},
+                   {"exists": True, "version_changed": True}])
+    monkeypatch.setattr(rm, "build_artifact_state", lambda: next(states))
+
+    # 轮1：选1答y（复用）；轮2：选1答空（变更态默认N）；轮3：q 退出
+    picks = iter(["1", "y", "", "1", "", "", "q"])
+    def fake_input(prompt="", **k):
+        p = str(prompt)
+        if "选择" in p or "复用" in p:
+            return next(picks)
+        return ""
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    code = rm.menu_loop(rm.parse_args([]))
+    assert code == 0
+    assert seen == [True, False], \
+        "轮1复用生效；轮2必须重新问且变更态默认全量"
+    assert capsys.readouterr().out.count("旧代码") == 1, \
+        "变更提示只在轮2出现（轮1 VERSION 未变不发）"
+
+
 def test_reuse_ask_source_wiring():
     """源码接线守卫：问句只挂在交互路径（not one_shot）且仅选项 1/3。"""
     text = MENU_PY.read_text(encoding="utf-8")
     idx = text.find("def menu_loop")
     seg = text[idx:text.find("def parse_args", idx)]
     assert 'choice in ("1", "3") and not one_shot' in seg
-    assert "ask_skip_build(args)" in seg
-    assert seg.count("ask_skip_build(args)") == 1, "问句注入点唯一（menu_loop）"
+    assert "ask_skip_build(run_args)" in seg
+    assert seg.count("ask_skip_build(run_args)") == 1, "问句注入点唯一（menu_loop）"
     assert "def ask_skip_build(args)" in text
+    assert "argparse.Namespace(**vars(args))" in seg, \
+        "本轮答案必须走 args 副本（不粘性外溢，R1 审查实证）"
 
 
 # --------------------------------------------------- 上次发行版探测 --

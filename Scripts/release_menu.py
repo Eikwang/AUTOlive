@@ -447,27 +447,29 @@ def build_artifact_state() -> dict:
     return {"exists": True, "version_changed": changed}
 
 
-def ask_skip_build(args) -> None:
+def ask_skip_build(args) -> bool:
     """交互路径：进入选项 1/3 后、构建步骤前问是否复用上次编译产物。
 
-    - CLI --skip-build 已给 → 直接生效不问（与问句语义一致）。
-    - 产物不存在 → 不问，直接全量编译。
+    返回**本轮构建**是否复用——不改写 args（答案不得外溢到菜单下一轮发行，
+    否则 VERSION/代码变更后被粘性静默跳过编译，R1 审查实证）。
+
+    - CLI --skip-build 已给 → 直接 True 不问（与问句语义一致）。
+    - 产物不存在 → 不问，False（全量编译）。
     - VERSION 比产物新 → 默认建议全量（[y/N]），文案提示可能打进旧代码。
     - 产物在场且 VERSION 未变 → 默认建议复用（[Y/n]）。
     """
     if args.skip_build:
-        return
+        return True
     st = build_artifact_state()
     if not st["exists"]:
-        return
+        return False
     cost = "复用=省 20-40 分钟编译但要求代码没改过；全量=慢但保险"
     if st["version_changed"]:
         print("[提示] VERSION 在上次编译后有改动——复用可能把旧代码打进发行包。")
         raw = input(f"检测到上次编译产物，是否复用？{cost} [y/N]：")
-        args.skip_build = raw.strip().lower() not in ("", "n", "no", "否")
-    else:
-        raw = input(f"检测到上次编译产物，是否复用？{cost} [Y/n]：")
-        args.skip_build = raw.strip().lower() not in ("n", "no", "否")
+        return raw.strip().lower() not in ("", "n", "no", "否")
+    raw = input(f"检测到上次编译产物，是否复用？{cost} [Y/n]：")
+    return raw.strip().lower() not in ("n", "no", "否")
 
 
 # ------------------------------------------------------------- 菜单 --
@@ -498,12 +500,16 @@ def menu_loop(args) -> int:
         if choice == "q":
             print("退出。")
             return 0
+        run_args = args
         if choice in ("1", "3") and not one_shot:
             # 交互路径构建前问「是否复用上次编译产物」：CLI --skip-build 已给
             # 则直接生效不问；--menu 无人值守不问（防挂起）；选项 2 无编译不问。
-            ask_skip_build(args)
+            # 答案只作用于本轮构建（写进 run_args 副本、不改写 args）——菜单
+            # 下一轮发行必须重新问（R1 审查实证：粘性复用静默跳过编译）。
+            run_args = argparse.Namespace(**vars(args))
+            run_args.skip_build = ask_skip_build(run_args)
         if choice == "1":
-            ok = (do_build_and_smoke1(args, run_dir)
+            ok = (do_build_and_smoke1(run_args, run_dir)
                   and do_package_and_smoke2(run_dir))
         elif choice == "2":
             ok = do_incremental(args, run_dir)
@@ -512,9 +518,9 @@ def menu_loop(args) -> int:
             #（--package 会删除组装树——增量必须在它之前；R1 审查实证）
             # 空基线=跳过增量继续打包（用户实测缺陷修复：旧码在此整菜单退出）；
             # 增量真失败仍终止。do_incremental 三态：True/False/"skip"。
-            if not do_build_and_smoke1(args, run_dir):
+            if not do_build_and_smoke1(run_args, run_dir):
                 return 1
-            if do_incremental(args, run_dir, empty_baseline_ok=True) is False:
+            if do_incremental(run_args, run_dir, empty_baseline_ok=True) is False:
                 return 1
             ok = do_package_and_smoke2(run_dir)
         else:
