@@ -15,6 +15,8 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
 看对应日志文件；失败即暂停（开发者看完再回车退出）。
 
 注意（发版流程口径）：
+- 选项 3 的基线树提示**输入空=跳过增量包**，继续打包完整分卷；选项 2 单独
+  跑时输入空=取消退出（两种口径不同，提示文案会如实标明）。
 - `build_dist.py --package` 完成后会**删除组装树**——选项 3 的增量包步骤
   安排在打包**之前**（增量 diff 需要新版组装树在场）。
 - 冒烟一轮需要把组装树复制到非仓库路径（模拟机构装机环境，~80G）——菜单
@@ -334,30 +336,51 @@ def do_full_release(args, run_dir: Path) -> bool:
 
 # --------------------------------------------- 选项 2：增量更新包 --
 
-def resolve_baseline(args) -> Path | None:
+class BaselineInvalid(Exception):
+    """基线路径给了但无效（缺 BUILD_MANIFEST.json）——与空输入严格区分：
+    无效路径必须失败，绝不当跳过（R1 审查实证：静默跳过会让 --package
+    删掉组装树，重试须全量重组装）。"""
+
+
+def resolve_baseline(args, allow_empty: bool = False) -> Path | None:
+    """解析基线树：空输入 → None（取消/跳过意图）；路径无效 → BaselineInvalid。"""
+    hint = "空=跳过增量包，继续打包完整分卷" if allow_empty else "空=取消"
     if args.baseline:
         p = Path(args.baseline)
     else:
-        raw = input("上一版 dist 树路径（如 D:\\smoke_update\\install_120；空=取消）：").strip().strip('"')
+        raw = input(f"上一版 dist 树路径（如 D:\\smoke_update\\install_120；{hint}）：").strip().strip('"')
         if not raw:
             return None
         p = Path(raw)
     if not (p / "BUILD_MANIFEST.json").is_file():
         print(f"[FAIL] 基线树无效（缺 BUILD_MANIFEST.json）：{p}")
-        return None
+        raise BaselineInvalid(str(p))
     return p
 
 
-def do_incremental(args, run_dir: Path, to_tree: Path | None = None) -> bool:
-    """选项 2 主体：基线解析→pack-builder→更新器构建→verify-only。"""
+def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
+                   empty_baseline_ok: bool = False):
+    """选项 2 主体：基线解析→pack-builder→更新器构建→verify-only。
+
+    返回 True=成功 / False=失败 / "skip"=用户输入空基线且 empty_baseline_ok
+    （仅选项 3 传该语义：跳过增量继续打包）。基线路径给了但无效一律 False。
+    """
     to_tree = to_tree or portable_tree()
     if not (to_tree / "BUILD_MANIFEST.json").is_file():
         print(f"[FAIL] 新版组装树缺失：{to_tree}")
         print("       增量 diff 需要新版组装树在场——先跑选项 1（或 3），")
         print("       或把目标树指向解包后的新版树。注意：--package 完成后组装树会被删除。")
         return False
-    baseline = resolve_baseline(args)
+    try:
+        baseline = resolve_baseline(args, allow_empty=empty_baseline_ok)
+    except BaselineInvalid:
+        return False   # 基线路径无效：在打包前失败拦截（组装树还在，可重试）
     if baseline is None:
+        # 契约保证 resolve_baseline 返回 None ⇔ 交互输入为空——明确的
+        # 跳过/取消意图，不存在「无效路径伪装成 None」的通道。
+        if empty_baseline_ok:
+            print("[跳过] 未提供基线树——跳过增量包，继续打包完整分卷。")
+            return "skip"
         print("[取消] 未提供基线树。")
         return False
     bv = json.loads((baseline / "BUILD_MANIFEST.json").read_text(encoding="utf-8-sig")).get("version")
@@ -411,7 +434,7 @@ MENU_TEXT = """
 ==================== AUTOlive 发版菜单 ====================
   1) 完整发行版（组装→冒烟一轮→打包分卷+安装器→冒烟二轮）
   2) 增量更新包（基线树 diff→update.zip+Update.exe→校验）
-  3) 完整+增量（先 1 后 2——增量在打包前做，需基线树）
+  3) 完整+增量（先 1 后 2——增量在打包前做；基线留空=跳过增量只打包）
   Q) 退出
 当前 VERSION：{version}
 上次发行版：{last}
@@ -441,9 +464,11 @@ def menu_loop(args) -> int:
         elif choice == "3":
             # 时序：组装+冒烟一轮（组装树在场）→ 增量包 → 打包+冒烟二轮
             #（--package 会删除组装树——增量必须在它之前；R1 审查实证）
+            # 空基线=跳过增量继续打包（用户实测缺陷修复：旧码在此整菜单退出）；
+            # 增量真失败仍终止。do_incremental 三态：True/False/"skip"。
             if not do_build_and_smoke1(args, run_dir):
                 return 1
-            if not do_incremental(args, run_dir):
+            if do_incremental(args, run_dir, empty_baseline_ok=True) is False:
                 return 1
             ok = do_package_and_smoke2(run_dir)
         else:
