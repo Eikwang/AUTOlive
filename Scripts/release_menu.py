@@ -107,7 +107,8 @@ def last_release_info() -> str:
                     infos.append(f"组装树 {bm.name}（version={data.get('version')}）")
                 except Exception:
                     infos.append(f"组装树 {bm.name}（manifest 不可读）")
-        for vj in sorted(dist.glob("AUTOlive-*-portable.zip.volumes.json")):
+        # write_volumes_manifest 用 zpath.stem——落盘名无 .zip 后缀
+        for vj in sorted(dist.glob("AUTOlive-*-portable.volumes.json")):
             infos.append(f"分卷清单 {vj.name}")
         um = dist / "UPDATE_MANIFEST.json"
         if um.is_file():
@@ -190,7 +191,10 @@ def step_smoke_round1(run_dir: Path, skip_smoke: bool) -> bool:
         return False
     smoke_dir = Path(os.environ.get("AUTOLIVE_SMOKE_DIR") or
                      f"C:{os.sep}smoke_release")
-    exe = tree / "AUTOlive.exe"
+    # 启动必须用副本树里的 exe：bootstrap_frozen 会把 cwd 归位到 exe 父目录并在
+    # 该处写 log/config.json——跑原树会污染组装树（--package 清洁度门必拒），
+    # 且冒烟的"非仓库隔离"语义失效。
+    exe = smoke_dir / "AUTOlive.exe"
     # 复制组装树（模拟机构装机环境：无仓库兄弟目录）
     if (smoke_dir / "AUTOlive.exe").is_file():
         print(f"[OK] 冒烟目录已有上轮拷贝，复用：{smoke_dir}")
@@ -264,7 +268,7 @@ def step_smoke_round2(run_dir: Path) -> bool:
     try:
         from installer import installer_core as core
         manifest = core.load_manifest(core.find_manifest(dist))
-        zf, reader = core.open_payload(dist, manifest)
+        zf, reader, _top = core.open_payload(dist, manifest)
         try:
             names = [n for n in zf.namelist() if not n.endswith("/")]
             sample = names[:: max(1, len(names) // 24)][:24]
@@ -293,19 +297,29 @@ def step_smoke_round2(run_dir: Path) -> bool:
     return True
 
 
-def do_full_release(args, run_dir: Path) -> bool:
-    """选项 1 主体：预检→组装→冒烟一轮→打包→冒烟二轮。"""
+def do_build_and_smoke1(args, run_dir: Path) -> bool:
+    """选项 1 前段：组装 + 冒烟一轮（组装树仍在场——增量 diff 依赖它）。"""
     build_cmd = [str(PYTHON), str(SCRIPTS / "build_dist.py")]
     if args.skip_build:
         build_cmd.append("--skip-build")
     if not run_step(run_dir, "01-build-dist", "构建+组装（预检→编译→组装→validate→manifest）",
                     build_cmd):
         return False
-    if not step_smoke_round1(run_dir, skip_smoke=args.skip_smoke):
-        return False
+    return step_smoke_round1(run_dir, skip_smoke=args.skip_smoke)
+
+
+def do_package_and_smoke2(run_dir: Path) -> bool:
+    """选项 1 后段：打包 + 冒烟二轮（会删除组装树——增量必须在它之前）。"""
     if not step_package(run_dir):
         return False
     return step_smoke_round2(run_dir)
+
+
+def do_full_release(args, run_dir: Path) -> bool:
+    """选项 1 主体：组装→冒烟一轮→打包→冒烟二轮。"""
+    if not do_build_and_smoke1(args, run_dir):
+        return False
+    return do_package_and_smoke2(run_dir)
 
 
 # --------------------------------------------- 选项 2：增量更新包 --
@@ -349,15 +363,27 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None) -> bool:
                    "--out", str(out_dir)])
     if not ok:
         return False
-    if not run_step(run_dir, "06-update-exe", "更新器 exe 构建（AUTOlive-<toV>-Update.exe，requireAdministrator）",
-                    [str(PYTHON), str(SCRIPTS / "build_updater.py")]):
-        return False
+    # build_updater.py 固定读仓库 dist\UPDATE_MANIFEST.json 取 toV 并把 exe 写
+    # 到仓库 dist——自定义 --out 时须先同步清单，再把 exe 暂存进 out_dir
+    #（否则更新器版本取错/分发目录缺件，R1 审查实证）。
     manifest = out_dir / "UPDATE_MANIFEST.json"
     if not manifest.is_file():
-        # 切片/异目录产物：从 05 日志尾部找 manifest 路径
         tail(log_path(run_dir, "05-update-pack.log"), 5)
         print(f"[FAIL] 未在 {out_dir} 找到 UPDATE_MANIFEST.json")
         return False
+    repo_dist_manifest = REPO / "dist" / "UPDATE_MANIFEST.json"
+    shutil.copyfile(manifest, repo_dist_manifest)
+    if not run_step(run_dir, "06-update-exe", "更新器 exe 构建（AUTOlive-<toV>-Update.exe，requireAdministrator）",
+                    [str(PYTHON), str(SCRIPTS / "build_updater.py")]):
+        return False
+    to_v = json.loads(manifest.read_text(encoding="utf-8-sig")).get("to_version")
+    exe_src = REPO / "dist" / f"AUTOlive-{to_v}-Update.exe"
+    if not exe_src.is_file():
+        print(f"[FAIL] 更新器 exe 未产出：{exe_src}（查看 06-update-exe 日志）")
+        return False
+    exe_dst = out_dir / f"AUTOlive-{to_v}-Update.exe"
+    shutil.copyfile(exe_src, exe_dst)
+    print(f"    更新器三件齐备于 {out_dir}：update.zip + UPDATE_MANIFEST.json + {exe_dst.name}")
     if not run_step(run_dir, "07-update-verify", "更新器 verify-only 校验（包体 SHA-256+清单结构）",
                     [str(PYTHON), str(SCRIPTS / "updater" / "updater.py"),
                      "--cli", "--src", str(out_dir), "--verify-only"]):
@@ -396,13 +422,18 @@ def menu_loop(args) -> int:
             print("退出。")
             return 0
         if choice == "1":
-            ok = do_full_release(args, run_dir)
+            ok = (do_build_and_smoke1(args, run_dir)
+                  and do_package_and_smoke2(run_dir))
         elif choice == "2":
             ok = do_incremental(args, run_dir)
         elif choice == "3":
-            if not do_full_release(args, run_dir):
+            # 时序：组装+冒烟一轮（组装树在场）→ 增量包 → 打包+冒烟二轮
+            #（--package 会删除组装树——增量必须在它之前；R1 审查实证）
+            if not do_build_and_smoke1(args, run_dir):
                 return 1
-            ok = do_incremental(args, run_dir)
+            if not do_incremental(args, run_dir):
+                return 1
+            ok = do_package_and_smoke2(run_dir)
         else:
             print("无效选项。")
             continue

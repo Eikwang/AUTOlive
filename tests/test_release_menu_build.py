@@ -79,19 +79,29 @@ class _Recorder:
     def __init__(self):
         self.calls = []
 
-    def full(self, args, run_dir):
-        self.calls.append("full")
+    def build_smoke1(self, args, run_dir):
+        self.calls.append("build_smoke1")
         return True
 
     def incr(self, args, run_dir, to_tree=None):
         self.calls.append("incr")
         return True
 
+    def package_smoke2(self, run_dir):
+        self.calls.append("package_smoke2")
+        return True
+
+    def full(self, args, run_dir):
+        self.calls.append("full")
+        return True
+
 
 def _run_menu(rm, monkeypatch, tmp_path, choices, menu=None):
     rec = _Recorder()
-    monkeypatch.setattr(rm, "do_full_release", rec.full)
+    monkeypatch.setattr(rm, "do_build_and_smoke1", rec.build_smoke1)
+    monkeypatch.setattr(rm, "do_package_and_smoke2", rec.package_smoke2)
     monkeypatch.setattr(rm, "do_incremental", rec.incr)
+    monkeypatch.setattr(rm, "do_full_release", rec.full)
     monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
     inputs = iter(choices)
     monkeypatch.setattr("builtins.input", lambda *a, **k: next(inputs))
@@ -100,11 +110,11 @@ def _run_menu(rm, monkeypatch, tmp_path, choices, menu=None):
     return code, rec.calls
 
 
-def test_menu_1_runs_full_only(rm, monkeypatch, tmp_path):
+def test_menu_1_runs_full_stages(rm, monkeypatch, tmp_path):
     code, calls = _run_menu(rm, monkeypatch, tmp_path, ["完成。按回车返回菜单…"],
                             menu="1")
     assert code == 0
-    assert calls == ["full"]
+    assert calls == ["build_smoke1", "package_smoke2"]
 
 
 def test_menu_2_runs_incremental_only(rm, monkeypatch, tmp_path):
@@ -114,11 +124,14 @@ def test_menu_2_runs_incremental_only(rm, monkeypatch, tmp_path):
     assert calls == ["incr"]
 
 
-def test_menu_3_runs_full_then_incremental(rm, monkeypatch, tmp_path):
+def test_menu_3_incremental_before_package(rm, monkeypatch, tmp_path):
+    """选项 3 时序守卫（R1 审查实证）：组装+冒烟 → 增量 → 打包。
+    --package 会删除组装树——增量 diff 必须在打包之前拿到组装树。"""
     code, calls = _run_menu(rm, monkeypatch, tmp_path, ["完成。按回车返回菜单…"],
                             menu="3")
     assert code == 0
-    assert calls == ["full", "incr"], "选项 3 必须先完整后增量（增量需组装树在场）"
+    assert calls == ["build_smoke1", "incr", "package_smoke2"]
+    assert calls.index("incr") < calls.index("package_smoke2")
 
 
 def test_menu_q_exits_without_steps(rm, monkeypatch, tmp_path):
@@ -132,7 +145,8 @@ def test_menu_invalid_choice_loops(rm, monkeypatch, tmp_path):
 
 
 def test_menu_step_failure_propagates_exit1(rm, monkeypatch, tmp_path):
-    monkeypatch.setattr(rm, "do_full_release", lambda *a, **k: False)
+    monkeypatch.setattr(rm, "do_build_and_smoke1", lambda *a, **k: False)
+    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda *a, **k: True)
     monkeypatch.setattr(rm, "do_incremental", lambda *a, **k: True)
     monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
     monkeypatch.setattr("builtins.input", lambda *a, **k: "")
@@ -225,6 +239,39 @@ def test_smoke_window_assertion_wiring():
     seg = text[idx:text.find("def port_open", idx)]
     assert "EnumWindows" in seg and "IsWindowVisible" in seg
     assert "GetWindowTextW" in seg and "AUTOlive" in seg
+
+
+def test_r1_fixes_source_wiring():
+    """R1 五条修复的源码接线守卫（编排层无头可测面）。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    # TE6：冒烟启动用副本树 exe（污染防线）
+    idx = text.find("def step_smoke_round1")
+    seg = text[idx:text.find("def step_package", idx)]
+    assert 'exe = smoke_dir / "AUTOlive.exe"' in seg, \
+        "冒烟必须启动副本树 exe（bootstrap_frozen 归位 cwd 会污染组装树）"
+    assert 'exe = tree / "AUTOlive.exe"' not in seg
+    # TE7：open_payload 三元组
+    assert "zf, reader, _top = core.open_payload" in text
+    # TEA：卷清单 glob 对齐 write_volumes_manifest（zpath.stem 无 .zip）
+    assert 'dist.glob("AUTOlive-*-portable.volumes.json")' in text
+    assert 'dist.glob("AUTOlive-*-portable.zip.volumes.json")' not in text
+    # TE9：自定义 --out 时 manifest 同步 + exe 暂存
+    assert "shutil.copyfile(manifest, repo_dist_manifest)" in text
+    assert "shutil.copyfile(exe_src, exe_dst)" in text
+    # TE8：选项 3 分支为三段时序
+    idx3 = text.find('elif choice == "3":')
+    seg3 = text[idx3:text.find("else:", idx3)]
+    assert "do_build_and_smoke1" in seg3 and "do_incremental" in seg3 \
+        and "do_package_and_smoke2" in seg3
+
+
+def test_full_release_composed_of_stages():
+    """选项 1 = 前段（组装+冒烟）+ 后段（打包+冒烟二轮）——阶段化供选项 3 重排。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    idx = text.find("def do_full_release")
+    seg = text[idx:text.find("def resolve_baseline", idx)]
+    assert "do_build_and_smoke1" in seg and "do_package_and_smoke2" in seg
+    assert seg.index("do_build_and_smoke1") < seg.index("do_package_and_smoke2")
 
 
 def test_run_step_failure_guides_log(rm, monkeypatch, tmp_path):
