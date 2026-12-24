@@ -14,6 +14,9 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
 日志：build_release_logs/<时间戳>/<步号>-<步骤名>.log——任一步失败按指引
 看对应日志文件；失败即暂停（开发者看完再回车退出）。
 
+交互口径：选项 1/3 构建前会问「是否复用上次编译产物」（--skip-build 的交互
+形态；产物不存在不问，--menu 无人值守不问，CLI 给旗标则直接生效）。
+
 注意（发版流程口径）：
 - 选项 3 的基线树提示**输入空=跳过增量包**，继续打包完整分卷；选项 2 单独
   跑时输入空=取消退出（两种口径不同，提示文案会如实标明）。
@@ -428,6 +431,47 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
     return True
 
 
+# ------------------------------------- 交互问句：复用上次编译产物 --
+
+def build_artifact_state() -> dict:
+    """上次编译产物状态（尽力而为口径）：build_nuitka/webui.dist/AUTOlive.exe
+    在场与否 + VERSION 相对产物的新旧（mtime 口径——产物编译后又改过
+    VERSION 即视为「代码/版本可能已变」，无编译期版本标记可查）。"""
+    exe = REPO / "build_nuitka" / "webui.dist" / "AUTOlive.exe"
+    if not exe.is_file():
+        return {"exists": False}
+    changed = False
+    vf = REPO / "VERSION"
+    if vf.is_file() and vf.stat().st_mtime > exe.stat().st_mtime:
+        changed = True
+    return {"exists": True, "version_changed": changed}
+
+
+def ask_skip_build(args) -> bool:
+    """交互路径：进入选项 1/3 后、构建步骤前问是否复用上次编译产物。
+
+    返回**本轮构建**是否复用——不改写 args（答案不得外溢到菜单下一轮发行，
+    否则 VERSION/代码变更后被粘性静默跳过编译，R1 审查实证）。
+
+    - CLI --skip-build 已给 → 直接 True 不问（与问句语义一致）。
+    - 产物不存在 → 不问，False（全量编译）。
+    - VERSION 比产物新 → 默认建议全量（[y/N]），文案提示可能打进旧代码。
+    - 产物在场且 VERSION 未变 → 默认建议复用（[Y/n]）。
+    """
+    if args.skip_build:
+        return True
+    st = build_artifact_state()
+    if not st["exists"]:
+        return False
+    cost = "复用=省 20-40 分钟编译但要求代码没改过；全量=慢但保险"
+    if st["version_changed"]:
+        print("[提示] VERSION 在上次编译后有改动——复用可能把旧代码打进发行包。")
+        raw = input(f"检测到上次编译产物，是否复用？{cost} [y/N]：")
+        return raw.strip().lower() not in ("", "n", "no", "否")
+    raw = input(f"检测到上次编译产物，是否复用？{cost} [Y/n]：")
+    return raw.strip().lower() not in ("n", "no", "否")
+
+
 # ------------------------------------------------------------- 菜单 --
 
 MENU_TEXT = """
@@ -456,8 +500,16 @@ def menu_loop(args) -> int:
         if choice == "q":
             print("退出。")
             return 0
+        run_args = args
+        if choice in ("1", "3") and not one_shot:
+            # 交互路径构建前问「是否复用上次编译产物」：CLI --skip-build 已给
+            # 则直接生效不问；--menu 无人值守不问（防挂起）；选项 2 无编译不问。
+            # 答案只作用于本轮构建（写进 run_args 副本、不改写 args）——菜单
+            # 下一轮发行必须重新问（R1 审查实证：粘性复用静默跳过编译）。
+            run_args = argparse.Namespace(**vars(args))
+            run_args.skip_build = ask_skip_build(run_args)
         if choice == "1":
-            ok = (do_build_and_smoke1(args, run_dir)
+            ok = (do_build_and_smoke1(run_args, run_dir)
                   and do_package_and_smoke2(run_dir))
         elif choice == "2":
             ok = do_incremental(args, run_dir)
@@ -466,9 +518,9 @@ def menu_loop(args) -> int:
             #（--package 会删除组装树——增量必须在它之前；R1 审查实证）
             # 空基线=跳过增量继续打包（用户实测缺陷修复：旧码在此整菜单退出）；
             # 增量真失败仍终止。do_incremental 三态：True/False/"skip"。
-            if not do_build_and_smoke1(args, run_dir):
+            if not do_build_and_smoke1(run_args, run_dir):
                 return 1
-            if do_incremental(args, run_dir, empty_baseline_ok=True) is False:
+            if do_incremental(run_args, run_dir, empty_baseline_ok=True) is False:
                 return 1
             ok = do_package_and_smoke2(run_dir)
         else:
