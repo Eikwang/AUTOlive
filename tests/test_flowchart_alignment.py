@@ -183,7 +183,8 @@ class TestChoreoTopology:
         assert 'TEXT_SOURCES = ("comment", "talk")' in hub, "talk 源不在全量识别源"
         assert "_recognize_text(data, source)" in hub, "文本源未统一路由 _recognize_text"
         rt = hub[hub.index("def _recognize_text"):hub.index("def _recognize_gift")]
-        assert "self._match_choreo_keyword(content)" in rt and "(False, True)" not in rt, (
+        # 2026-12-24 kw_loop 批次：调用带 data/source 透传（链锚载荷）
+        assert "self._match_choreo_keyword(content, data, source)" in rt and "(False, True)" not in rt, (
             "talk 源功能集编排订阅被关闭——违背 v2.5 终版 Capture→Keyword→Compile 统一识别语义")
 
     def test_choreo_queue_mode_implemented(self):

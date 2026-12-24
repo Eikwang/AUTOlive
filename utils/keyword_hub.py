@@ -133,7 +133,8 @@ class KeywordHub:
         # 触发——闲时文案/LLM 触发链内容可能含编排关键词，系统自引发画面切换属
         # 非预期行为；LLM 对话触发语义保持（process_data 照常入链）。
         if not (source == "comment" and data.get("origin") == "system-idle"):
-            rec.choreo_accepted = self._safe(lambda: self._match_choreo_keyword(content), False)
+            rec.choreo_accepted = self._safe(
+                lambda: self._match_choreo_keyword(content, data, source), False)
         return rec
 
     def _recognize_gift(self, data):
@@ -156,7 +157,8 @@ class KeywordHub:
             rec.choreo_accepted = self._safe(
                 lambda: self._match_choreo_dynamic_text(content), False)
         else:
-            rec.choreo_accepted = self._safe(lambda: self._match_choreo_keyword(content), False)
+            rec.choreo_accepted = self._safe(
+                lambda: self._match_choreo_keyword(content, data, source), False)
         return rec
 
     # ==================== 匹配器（严格对照原实现语义） ====================
@@ -289,13 +291,21 @@ class KeywordHub:
 
     # —— 动作编排（判定即触发，单点调用无重复）——
 
-    def _match_choreo_keyword(self, content):
+    def _match_choreo_keyword(self, content, data=None, source=""):
+        """kw_loop（2026-12-24 关键词循环批次）：编排触发载荷透传——
+        reply_link（弹幕源念白+回复配对链 id，comment_handler 在识别中枢前
+        生成；循环终结锚）与 choreo_source（触发源标记，idle_time_task=
+        闲时未格式化条目走文案内容锚）。data 浅拷贝不回写原事件。"""
         try:
             from utils.orchestration import get_choreographer
             choreo = get_choreographer()
             if choreo is None:
                 return False
-            return bool(choreo.on_keyword(content))
+            payload = {"choreo_source": str(source or "")}
+            link = str((data or {}).get("reply_link") or "")
+            if link:
+                payload["reply_link"] = link
+            return bool(choreo.on_keyword(content, payload))
         except Exception as e:
             logger.debug(f"编排关键词判定异常（忽略）：{e}")
             return False

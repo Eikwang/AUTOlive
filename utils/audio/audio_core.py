@@ -134,7 +134,11 @@ class Audio(QueueMixin, PlaybackMixin, SynthesisMixin, UtilsMixin):
                     from utils.orchestration import get_choreographer
                     _choreo = get_choreographer()
                     if _choreo is not None:
-                        _choreo.on_audio_complete(_type, _content, _step_id)
+                        # kw_loop（2026-12-24 关键词循环批次）：item_reply_link
+                        # 随载荷透传（链终结判定匹配键；旧载荷缺省空串零变化）
+                        _choreo.on_audio_complete(
+                            _type, _content, _step_id,
+                            reply_link=str(_item.get("item_reply_link") or ""))
                     self.report_consumed(_type, _content)  # G2：Sort 侧消费回执（完成点②）
                 except Exception:
                     pass  # 编排异常不回传播放器线程（沿 playback_manager 隔离惯例）
