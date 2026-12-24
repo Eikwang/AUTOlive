@@ -3274,13 +3274,18 @@ class RenderLoop:
     def _composite_out(self, frame):
         """统一出帧出口（R-eng11①：直通与 blend 两口均改道——2026-10-27 画面输出批次）。
 
-        canvas_compositor 缺省缺席（上游兼容）：无合成器时原帧直出，行为与
-        分叉前逐字节一致。合成异常在 compositor 内部降级直出并计数
-        （R-eng11④），不进本循环的逐帧熔断（降级语义=直出而非停线）。
+        canvas_compositor 缺省（显式 --no-composite）：原帧直出，行为与
+        分叉前逐字节一致。合成层在场但 disabled（构造失败占位/自动旁路）：
+        fit_fallback 保底适配到画布尺寸——虚拟摄像头设备分辨率不随素材原生
+        尺寸漂移（2026-12-24 显示画面批次，AUTO-10 调查病灶路径根修）；
+        适配失败在 fit_fallback 内部末级直出。合成异常在 compositor 内部
+        降级并计数（R-eng11④），不进本循环的逐帧熔断（降级语义=适配而非停线）。
         """
         comp = getattr(self, 'canvas_compositor', None)
-        if comp is None or not comp.enabled:
+        if comp is None:
             return frame
+        if not comp.enabled:
+            return comp.fit_fallback(frame)
         try:
             with self._segment_lock:
                 seg = (self._character_data.current_segment

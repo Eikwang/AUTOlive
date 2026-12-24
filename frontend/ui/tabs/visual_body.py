@@ -152,6 +152,65 @@ def create_visual_body_tab(
                  "不可同时读取同一设备；重装/改名=重新填写名称点击安装（覆盖注册）").style(
             "color: var(--text-hint); font-size: var(--font-size-body)")
 
+        # ================= 显示画面（2026-12-24 批次，用户定案） =================
+        # 横屏/竖屏 × 1080P/2K 四预设；落 realface_realtime.canvas_w/canvas_h
+        # （后端已消费键——启动编排经 --canvas-w/h 下发，main.py 单一来源）；
+        # 缺省=历史行为 1280×720（存量用户行为不突变）。
+        # AUTO-10 调查结论：画布统一后出帧恒设定尺寸→daemon 首帧即按设定尺寸
+        # 开摄像头（设备分辨率稳定）；合成层旁路走 fit_fallback 保底同尺寸。
+        _DISPLAY_PRESETS = {
+            "default": ("默认（1280×720·历史行为）", 1280, 720),
+            "landscape_1080p": ("横屏 1080P（1920×1080）", 1920, 1080),
+            "landscape_2k": ("横屏 2K（2560×1440）", 2560, 1440),
+            "portrait_1080p": ("竖屏 1080P（1080×1920）", 1080, 1920),
+            "portrait_2k": ("竖屏 2K（1440×2560）", 1440, 2560),
+        }
+        _PRESET_BY_SIZE = {(w, h): key for key, (_, w, h) in _DISPLAY_PRESETS.items()}
+
+        def _display_preset_key() -> str:
+            try:
+                w = int(get_nested_value(config, "realface_realtime",
+                                         "canvas_w", default=1280))
+                h = int(get_nested_value(config, "realface_realtime",
+                                         "canvas_h", default=720))
+            except (TypeError, ValueError):
+                return "default"
+            return _PRESET_BY_SIZE.get((w, h), "custom")
+
+        _cur_w = get_nested_value(config, "realface_realtime", "canvas_w", default=1280)
+        _cur_h = get_nested_value(config, "realface_realtime", "canvas_h", default=720)
+        _display_options = {key: label for key, (label, _, _) in _DISPLAY_PRESETS.items()}
+        if _display_preset_key() == "custom":
+            _display_options["custom"] = f"自定义（{_cur_w}×{_cur_h}）"
+
+        def _on_display_change(e):
+            if e.value == "custom":
+                return  # 自定义=仅回显现值，不改配置
+            label, w, h = _DISPLAY_PRESETS[e.value]
+            set_config_callback("realface_realtime", "canvas_w", value=w, _notify=False)
+            set_config_callback("realface_realtime", "canvas_h", value=h, _notify=False)
+            ui.notify(position="top", type="positive",
+                      message=f"显示画面已设为 {label}——重启系统（数字人服务重启亦可）后生效；"
+                              "素材将按设定分辨率等比缩放、空白区域背景填充")
+
+        FormField.create_select(
+            label='显示画面（虚拟摄像头输出分辨率）',
+            options=_display_options,
+            value=_display_preset_key(),
+            on_change=_on_display_change,
+            style="width:100%;",
+        ).tooltip("统一画布分辨率预设：横屏=1920×1080/2560×1440，竖屏=1080×1920/1440×2560。"
+                  "所有素材等比缩放进设定分辨率、空白区域背景填充；启动系统后虚拟摄像头"
+                  "恒按设定输出。重启系统（或数字人服务重启）后生效；默认=历史行为 1280×720")
+
+        if get_nested_value(config, "realface_realtime", "composite_enabled",
+                            default=True) is False:
+            ui.label("⚠ realface_realtime.composite_enabled=false（统一画布合成层已禁用）"
+                     "——显示画面设定不生效，虚拟摄像头按素材原生分辨率直出").style(
+                "width:100%;padding:6px 10px;border-radius:6px;"
+                "background:var(--color-danger-strong);color:var(--color-on-primary);"
+                "font-size: var(--font-size-body)")
+
     # ================= 卡片 2：数字人基础配置区 =================
     # 2026-10-26 配置面收敛：端口/解释器/段调度改为系统内部量——
     #   端口：拉起时自动择址（被占自动切换），实际端口写入 data/realface_runtime.json，

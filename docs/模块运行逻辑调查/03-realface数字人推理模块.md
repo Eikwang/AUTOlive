@@ -108,6 +108,17 @@ TTS/歌曲切片 wav 落盘
 
 客户端创建点：`utils/audio/audio_core.py:153-155` + `register_client`（`realface_client.py:991-993`）。
 
+**画面输出分辨率（显示画面设定，2026-12-24 批次补注，AUTO-10 调查定案）**：
+虚拟摄像头设备分辨率=**实际出帧尺寸**（daemon 首帧开摄像头，随 header w/h 变化重开，
+`camera_daemon.py:68-91`——无独立"摄像头分辨率"配置）。统一画布政策下出帧恒画布
+尺寸=『画面设置-虚拟摄像头』「显示画面」预设（横屏/竖屏 × 1080P/2K 四组合，
+`realface_realtime.canvas_w/canvas_h`，缺省 1280×720 历史行为，数字人服务重启生效）；
+素材 contain 等比缩放+空白背景填充（`canvas_compositor.py:contain_frame`）。合成层
+旁路（构造失败占位/自动旁路）经 `fit_fallback` 保底仍适配画布尺寸，设备分辨率不漂移
+（`render_loop._composite_out` 分支）；显式 `--no-composite` 仍原生直出（设备分辨率=
+调度首段素材原生尺寸——wy 素材以竖屏为主，此即历史上"启动时有时竖屏"的路径之一；
+另一路径=消费端 OBS 保持旧协商格式的滤镜 letterbox 显示，`unity_capture.py:8-14`）。
+
 ### 2.2 音画同步机制（帧锁定，无墙钟）
 
 核心设计：**音频位置 ≡ 显示帧位置 ≡ 口型位置**，音频永远等口型，绝不反向（`output_buffer.py:11-19`、`render_loop.py:1141-1148`）。
