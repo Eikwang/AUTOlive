@@ -195,10 +195,20 @@ def step_smoke_round1(run_dir: Path, skip_smoke: bool) -> bool:
     # 该处写 log/config.json——跑原树会污染组装树（--package 清洁度门必拒），
     # 且冒烟的"非仓库隔离"语义失效。
     exe = smoke_dir / "AUTOlive.exe"
-    # 复制组装树（模拟机构装机环境：无仓库兄弟目录）
-    if (smoke_dir / "AUTOlive.exe").is_file():
-        print(f"[OK] 冒烟目录已有上轮拷贝，复用：{smoke_dir}")
+    # 复制组装树（模拟机构装机环境：无仓库兄弟目录）。
+    # 副本陈旧防线（R2 审查实证）：默认 C:\smoke_release 会被跨版次复用——
+    # 以 BUILD_MANIFEST.json 字节比对源树，不同即整树重拷，绝不拿上一版
+    # 的 exe 冒烟本版（断言全过≠本版可装）。
+    src_manifest = tree / "BUILD_MANIFEST.json"
+    smoke_manifest = smoke_dir / "BUILD_MANIFEST.json"
+    stale = (smoke_manifest.is_file() and src_manifest.is_file()
+             and smoke_manifest.read_bytes() != src_manifest.read_bytes())
+    if (smoke_dir / "AUTOlive.exe").is_file() and not stale:
+        print(f"[OK] 冒烟目录已有同版拷贝，复用：{smoke_dir}")
     else:
+        if stale:
+            print("[WARN] 冒烟目录为上一版副本——整树重拷（陈旧副本不得冒烟本版）")
+            shutil.rmtree(smoke_dir, ignore_errors=True)
         print(f"\n=== [smoke1] 复制组装树 → {smoke_dir}（~80G，需 10-30 分钟）")
         lp = log_path(run_dir, "smoke1-copy.log")
         with open(lp, "wb") as f:
@@ -372,7 +382,8 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None) -> bool:
         print(f"[FAIL] 未在 {out_dir} 找到 UPDATE_MANIFEST.json")
         return False
     repo_dist_manifest = REPO / "dist" / "UPDATE_MANIFEST.json"
-    shutil.copyfile(manifest, repo_dist_manifest)
+    if manifest.resolve() != repo_dist_manifest.resolve():
+        shutil.copyfile(manifest, repo_dist_manifest)   # 默认 out=dist 时为同一文件，跳过
     if not run_step(run_dir, "06-update-exe", "更新器 exe 构建（AUTOlive-<toV>-Update.exe，requireAdministrator）",
                     [str(PYTHON), str(SCRIPTS / "build_updater.py")]):
         return False
@@ -382,7 +393,8 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None) -> bool:
         print(f"[FAIL] 更新器 exe 未产出：{exe_src}（查看 06-update-exe 日志）")
         return False
     exe_dst = out_dir / f"AUTOlive-{to_v}-Update.exe"
-    shutil.copyfile(exe_src, exe_dst)
+    if exe_src.resolve() != exe_dst.resolve():
+        shutil.copyfile(exe_src, exe_dst)   # 默认 out=dist 时为同一文件，跳过
     print(f"    更新器三件齐备于 {out_dir}：update.zip + UPDATE_MANIFEST.json + {exe_dst.name}")
     if not run_step(run_dir, "07-update-verify", "更新器 verify-only 校验（包体 SHA-256+清单结构）",
                     [str(PYTHON), str(SCRIPTS / "updater" / "updater.py"),

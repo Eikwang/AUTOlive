@@ -274,6 +274,17 @@ def test_full_release_composed_of_stages():
     assert seg.index("do_build_and_smoke1") < seg.index("do_package_and_smoke2")
 
 
+def test_r2_fixes_source_wiring():
+    """R2 两条修复的源码接线守卫。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    # HIGH：默认 out==仓库 dist 时同文件 copyfile 必炸——路径相等即跳过
+    assert "manifest.resolve() != repo_dist_manifest.resolve()" in text
+    assert "exe_src.resolve() != exe_dst.resolve()" in text
+    # MEDIUM：冒烟副本陈旧防线（BUILD_MANIFEST 字节比对 → 整树重拷）
+    assert "smoke_manifest.read_bytes() != src_manifest.read_bytes()" in text
+    assert "shutil.rmtree(smoke_dir" in text
+
+
 def test_run_step_failure_guides_log(rm, monkeypatch, tmp_path):
     """步骤失败必须给出可看的日志文件并暂停（菜单核心承诺）。"""
     seen = {}
