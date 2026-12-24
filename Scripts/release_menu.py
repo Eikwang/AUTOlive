@@ -336,7 +336,14 @@ def do_full_release(args, run_dir: Path) -> bool:
 
 # --------------------------------------------- 选项 2：增量更新包 --
 
+class BaselineInvalid(Exception):
+    """基线路径给了但无效（缺 BUILD_MANIFEST.json）——与空输入严格区分：
+    无效路径必须失败，绝不当跳过（R1 审查实证：静默跳过会让 --package
+    删掉组装树，重试须全量重组装）。"""
+
+
 def resolve_baseline(args, allow_empty: bool = False) -> Path | None:
+    """解析基线树：空输入 → None（取消/跳过意图）；路径无效 → BaselineInvalid。"""
     hint = "空=跳过增量包，继续打包完整分卷" if allow_empty else "空=取消"
     if args.baseline:
         p = Path(args.baseline)
@@ -347,7 +354,7 @@ def resolve_baseline(args, allow_empty: bool = False) -> Path | None:
         p = Path(raw)
     if not (p / "BUILD_MANIFEST.json").is_file():
         print(f"[FAIL] 基线树无效（缺 BUILD_MANIFEST.json）：{p}")
-        return None
+        raise BaselineInvalid(str(p))
     return p
 
 
@@ -364,11 +371,14 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
         print("       增量 diff 需要新版组装树在场——先跑选项 1（或 3），")
         print("       或把目标树指向解包后的新版树。注意：--package 完成后组装树会被删除。")
         return False
-    baseline = resolve_baseline(args, allow_empty=empty_baseline_ok)
+    try:
+        baseline = resolve_baseline(args, allow_empty=empty_baseline_ok)
+    except BaselineInvalid:
+        return False   # 基线路径无效：在打包前失败拦截（组装树还在，可重试）
     if baseline is None:
-        if empty_baseline_ok and not args.baseline:
-            # 空=明确的跳过意图（选项 3）：继续打包完整分卷，不算失败。
-            # 基线路径给了但无效的 None 不走这里——无效路径必须失败。
+        # 契约保证 resolve_baseline 返回 None ⇔ 交互输入为空——明确的
+        # 跳过/取消意图，不存在「无效路径伪装成 None」的通道。
+        if empty_baseline_ok:
             print("[跳过] 未提供基线树——跳过增量包，继续打包完整分卷。")
             return "skip"
         print("[取消] 未提供基线树。")

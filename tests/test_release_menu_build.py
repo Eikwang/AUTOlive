@@ -222,6 +222,25 @@ def test_do_incremental_bad_baseline_path_never_skips(rm, monkeypatch, tmp_path)
                              empty_baseline_ok=True) is False
 
 
+def test_menu_3_interactive_invalid_baseline_fails_not_skip(
+        rm, monkeypatch, tmp_path):
+    """选项 3 交互输入无效基线路径：必须失败退出，不得静默跳过增量继续
+    打包（--package 会删除组装树，静默跳过让重试付出全量重组装代价）。
+    R1 审查实证：旧码「not args.baseline」判据把交互无效路径当空输入。"""
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    _fake_to_tree(tmp_path)
+    monkeypatch.setattr(rm, "do_build_and_smoke1", lambda *a, **k: True)
+    calls = []
+    monkeypatch.setattr(rm, "do_package_and_smoke2",
+                        lambda run_dir: calls.append("package_smoke2") or True)
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    bad = tmp_path / "not-a-tree"
+    monkeypatch.setattr("builtins.input", lambda *a, **k: str(bad))
+    code = rm.menu_loop(rm.parse_args(["--menu", "3"]))
+    assert code == 1, "无效基线路径必须失败退出，不得静默跳过增量"
+    assert calls == [], "无效路径不得继续打包（组装树会被 --package 删除）"
+
+
 def test_menu_3_skip_semantics_source_wiring():
     """源码接线守卫：选项 3 分支传 empty_baseline_ok=True，提示双口径文案在位。"""
     text = MENU_PY.read_text(encoding="utf-8")
@@ -285,10 +304,13 @@ def test_do_incremental_rejects_missing_to_tree(rm, monkeypatch, tmp_path):
 
 
 def test_resolve_baseline_rejects_no_manifest(rm, monkeypatch, tmp_path):
+    """无效基线路径 raise BaselineInvalid（≠ None——None 只保留给空输入，
+    否则选项 3 的跳过语义会吞掉无效路径的失败，R1 审查实证）。"""
     bad = tmp_path / "bad"
     bad.mkdir()
     monkeypatch.setattr("builtins.input", lambda *a, **k: str(bad))
-    assert rm.resolve_baseline(argparse.Namespace(baseline=None)) is None
+    with pytest.raises(rm.BaselineInvalid):
+        rm.resolve_baseline(argparse.Namespace(baseline=None))
 
 
 def test_resolve_baseline_accepts_manifest(rm, tmp_path):
