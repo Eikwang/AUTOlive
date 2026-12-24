@@ -14,6 +14,9 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
 日志：build_release_logs/<时间戳>/<步号>-<步骤名>.log——任一步失败按指引
 看对应日志文件；失败即暂停（开发者看完再回车退出）。
 
+交互口径：选项 1/3 构建前会问「是否复用上次编译产物」（--skip-build 的交互
+形态；产物不存在不问，--menu 无人值守不问，CLI 给旗标则直接生效）。
+
 注意（发版流程口径）：
 - 选项 3 的基线树提示**输入空=跳过增量包**，继续打包完整分卷；选项 2 单独
   跑时输入空=取消退出（两种口径不同，提示文案会如实标明）。
@@ -428,6 +431,45 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
     return True
 
 
+# ------------------------------------- 交互问句：复用上次编译产物 --
+
+def build_artifact_state() -> dict:
+    """上次编译产物状态（尽力而为口径）：build_nuitka/webui.dist/AUTOlive.exe
+    在场与否 + VERSION 相对产物的新旧（mtime 口径——产物编译后又改过
+    VERSION 即视为「代码/版本可能已变」，无编译期版本标记可查）。"""
+    exe = REPO / "build_nuitka" / "webui.dist" / "AUTOlive.exe"
+    if not exe.is_file():
+        return {"exists": False}
+    changed = False
+    vf = REPO / "VERSION"
+    if vf.is_file() and vf.stat().st_mtime > exe.stat().st_mtime:
+        changed = True
+    return {"exists": True, "version_changed": changed}
+
+
+def ask_skip_build(args) -> None:
+    """交互路径：进入选项 1/3 后、构建步骤前问是否复用上次编译产物。
+
+    - CLI --skip-build 已给 → 直接生效不问（与问句语义一致）。
+    - 产物不存在 → 不问，直接全量编译。
+    - VERSION 比产物新 → 默认建议全量（[y/N]），文案提示可能打进旧代码。
+    - 产物在场且 VERSION 未变 → 默认建议复用（[Y/n]）。
+    """
+    if args.skip_build:
+        return
+    st = build_artifact_state()
+    if not st["exists"]:
+        return
+    cost = "复用=省 20-40 分钟编译但要求代码没改过；全量=慢但保险"
+    if st["version_changed"]:
+        print("[提示] VERSION 在上次编译后有改动——复用可能把旧代码打进发行包。")
+        raw = input(f"检测到上次编译产物，是否复用？{cost} [y/N]：")
+        args.skip_build = raw.strip().lower() not in ("", "n", "no", "否")
+    else:
+        raw = input(f"检测到上次编译产物，是否复用？{cost} [Y/n]：")
+        args.skip_build = raw.strip().lower() not in ("n", "no", "否")
+
+
 # ------------------------------------------------------------- 菜单 --
 
 MENU_TEXT = """
@@ -456,6 +498,10 @@ def menu_loop(args) -> int:
         if choice == "q":
             print("退出。")
             return 0
+        if choice in ("1", "3") and not one_shot:
+            # 交互路径构建前问「是否复用上次编译产物」：CLI --skip-build 已给
+            # 则直接生效不问；--menu 无人值守不问（防挂起）；选项 2 无编译不问。
+            ask_skip_build(args)
         if choice == "1":
             ok = (do_build_and_smoke1(args, run_dir)
                   and do_package_and_smoke2(run_dir))
