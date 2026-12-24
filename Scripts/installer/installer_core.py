@@ -54,6 +54,12 @@ def find_manifest(src_dir: Path) -> Path | None:
     return hits[0]
 
 
+def missing_volumes(src_dir: Path, manifest: dict) -> list:
+    """分卷齐全性检查（只查存在性，不读内容）——缺卷返回文件名清单
+    （装机端据此精确提示重下哪卷，而不是把用户推回手动选择页）。"""
+    return [p.name for p in volume_paths(src_dir, manifest) if not p.is_file()]
+
+
 def load_manifest(manifest_path: Path) -> dict:
     """读取并结构校验 volumes manifest（字段缺失即拒绝，fail-closed）。"""
     try:

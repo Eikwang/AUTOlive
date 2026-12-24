@@ -124,23 +124,27 @@ class InstallerApp:
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
         self.ui_queue: queue.Queue = queue.Queue()
-        self.src_dir = self._autodetect_src()
+        self.src_dir, self.src_missing = self._autodetect_src()
         self._welcome_active = True
         self._build_welcome()
         self.root.after(100, self._poll_queue)
 
     # —— 分卷自动发现：安装器 exe 同目录 → 常见下载目录
-    def _autodetect_src(self) -> Path | None:
-        here = _exe_base_dir()   # onefile 下 __file__/executable 都是临时解包目录
-        for cand in (here, Path.home() / "Downloads", Path.home() / "Desktop"):
+    # 命中口径=清单在场且逐卷齐全（缺卷如实报缺哪卷，不静默降级手动页）。
+    def _autodetect_src(self) -> tuple:
+        for cand in (_exe_base_dir(),   # onefile 下 __file__/executable 都是临时解包目录
+                     Path.home() / "Downloads", Path.home() / "Desktop"):
             try:
-                if core.find_manifest(cand):
-                    return cand
+                mp = core.find_manifest(cand)
+                if not mp:
+                    continue
+                m = core.load_manifest(mp)
+                return cand, core.missing_volumes(cand, m)
             except core.InstallError:
                 continue
             except OSError:
                 continue
-        return None
+        return None, []
 
     def _build_welcome(self):
         self.page = tk.Frame(self.root, padx=16, pady=12)
@@ -158,12 +162,38 @@ class InstallerApp:
             "安装器将自动完成：逐卷校验 → 解压 → 创建桌面/开始菜单快捷方式。"
         )).pack(anchor="w", pady=(6, 10))
 
-        row = tk.Frame(self.page)
-        row.pack(fill="x", pady=2)
-        tk.Label(row, text="分卷目录：").pack(side="left")
         self.src_var = tk.StringVar(value=str(self.src_dir or ""))
-        tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
-        tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
+        self.src_lbl = None
+        if self.src_dir is not None and not self.src_missing:
+            # 数据包已自动定位（与安装器同目录分发）：免选页——用户只需选
+            # 安装位置；保留「更改」入口防呆（用户实测交互口径）。
+            self.src_lbl = tk.Label(self.page, justify="left", anchor="w",
+                                    foreground="#207020",
+                                    text=f"已自动定位数据包：{self.src_dir}")
+            self.src_lbl.pack(anchor="w")
+            row = tk.Frame(self.page)
+            row.pack(fill="x", pady=2)
+            tk.Button(row, text="更改数据包位置…",
+                      command=self._pick_src).pack(anchor="w")
+        else:
+            if self.src_dir is not None and self.src_missing:
+                tk.Label(self.page, justify="left", anchor="w",
+                         foreground="#b02020",
+                         text="已定位到分卷目录，但缺少分卷："
+                              + "、".join(self.src_missing)
+                              + "\n请补齐后重试（只需重下所列卷），或手动定位完整目录。"
+                         ).pack(anchor="w")
+            else:
+                tk.Label(self.page, justify="left", anchor="w",
+                         foreground="#b02020",
+                         text="未在安装程序同级目录找到分卷"
+                              "（需含 .volumes.json 清单），请手动定位分卷目录。"
+                         ).pack(anchor="w")
+            row = tk.Frame(self.page)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text="分卷目录：").pack(side="left")
+            tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
+            tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
 
         row2 = tk.Frame(self.page)
         row2.pack(fill="x", pady=(6, 2))
@@ -197,6 +227,9 @@ class InstallerApp:
             self.dst_var.set(d)
 
     def _refresh_space(self):
+        if getattr(self, "src_lbl", None) is not None:
+            self.src_lbl.config(
+                text=f"已自动定位数据包：{self.src_var.get() or '（未定位）'}")
         try:
             m = core.load_manifest(core.find_manifest(self.src_var.get()))
             ok, need, free = core.check_space(self.dst_var.get(), m)
@@ -214,7 +247,9 @@ class InstallerApp:
             return
         ok = True
         try:
-            core.load_manifest(core.find_manifest(self.src_var.get()))
+            m = core.load_manifest(core.find_manifest(self.src_var.get()))
+            if core.missing_volumes(self.src_var.get(), m):
+                ok = False   # 缺卷不得开跑——精确提示重下哪卷，装到一半才断更伤
             if not self.dst_var.get().strip():
                 ok = False
         except core.InstallError:
