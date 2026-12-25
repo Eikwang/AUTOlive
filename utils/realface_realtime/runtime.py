@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 from utils.my_log import logger
@@ -133,3 +134,30 @@ def parse_api_port(api_base: str) -> int:
         return int(urlparse(api_base).port or DEFAULT_PORT)
     except Exception:
         return DEFAULT_PORT
+
+
+# ----------------------------------------------------------------------
+# 编译保护面（2026-12-25 C 项：realface 代码保护——Nuitka --module .pyd）
+# ----------------------------------------------------------------------
+
+def compiled_launch_cmd(interpreter: str, base_dir: str, marker_pyd: str,
+                        c_entry: str, fallback_cmd: list) -> list:
+    """编译保护面双入口：base_dir 存在 .pyd 标记 → `-c` 直调入口；否则源码回退。
+
+    背景（2026-12-25 真机试验，D:\\AI\\_compile_trial）：Nuitka --module 编译包
+    的 loader 不实现 get_code，`python -m 包.模块`（runpy）在编译包下必败；
+    `-c "from 包.模块 import main; main()"` 经真机冒烟验证等效（argparse 仍
+    吃后续 argv）。fastrag 同理（uvicorn.run 在 __main__ 守卫内，-c 逐字复刻
+    守卫参数）。命令参数追加由调用方负责。
+    """
+    if (Path(str(base_dir)) / marker_pyd).is_file():
+        return [str(interpreter), "-c", c_entry]
+    return [str(x) for x in fallback_cmd]
+
+
+# 编译保护面 -c 入口（与各服务源码 __main__ 守卫逐字同参，2026-12-25 真机试验）：
+REALTIME_SERVE_ENTRY = "from realtime_serve.main import main; main()"
+CAMERA_DAEMON_ENTRY = "from realtime_serve.camera_daemon import main; main()"
+FASTRAG_SERVER_ENTRY = ("import uvicorn, server; uvicorn.run(server.app, "
+                        "host='127.0.0.1', port=server.SERVER_PORT, "
+                        "log_level='info', workers=1, limit_concurrency=50)")

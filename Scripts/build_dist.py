@@ -55,6 +55,8 @@ NUITKA_DIST = REPO / "build_nuitka" / "webui.dist"
 SKIP_BUILD = "--skip-build" in sys.argv
 PACKAGE = "--package" in sys.argv or "--zip" in sys.argv  # --zip 别名到 --package（L2 退役）
 MAKE_ZIP = False  # 组装 main 不含打包（F2 编排）——打包只走 --package
+# 代码保护编译逃生口（2026-12-25 C 项）：开发调试时跳过编译+删源码步骤
+SKIP_COMPILE_PROTECT = "--skip-compile-protect" in sys.argv
 
 # 磁盘预检阈值：全程分阶段峰值 ≈110-115G（编译 5.4G → 组装 61G → 冒烟 110G → 打包 110G → 切分 110G），135GB 兜底
 DISK_MIN_GB = 135
@@ -108,7 +110,74 @@ ROOT_FILES = ["main.py", "webui.py", "config.example.json",
 # config/ 运行时目录随包（2026-12-05 ENG-native H1）：utils/config.py:116 启动加载
 # config/base.json+platforms/*，GSV 托管默认 -c 指 config/tts_infer_probe.yaml——
 # 缺目录=多文件配置静默降级+GSV 拉起即死
-ROOT_DIRS = ["config_templates", "config", "licenses"]  # licenses/=随附许可义务（T5）
+ROOT_DIRS = ["config_templates", "config", "licenses"]
+
+# --------------------------------------------------------------- 代码保护编译面 --
+# C 项（2026-12-25 用户裁决：目标=代码保护）：暂存副本内 realface 代码以
+# Nuitka --module 编译为 .pyd（机器码级保护）后删除源码——开发环境不动。
+# 目标=真机试验通过集（D:\AI\_compile_trial 冒烟：serve 25fps /status=200、
+# gaze CUDA graph、camera_daemon 持环、fastrag server /docs=200、全 realface
+# 零 .py 下九包导入全通；-c 双入口见 utils/realface_realtime/runtime.py）。
+# 元组形态：(相对 realface 目标, --include-package 参数或 None=单文件)。
+# 残留源码（如实口径，装机指南同步）：train_fine_tune.py + data_preprocess/**
+# + tools|train 训练脚本——pipeline 以文件路径拉起训练驱动脚本，编译它们需
+# 逐脚本入口重构（训练侧后续批次评估）；model/训练逻辑本体（fine_tune 包+
+# networks 包）已编译。
+COMPILE_PROTECT = [
+    ("realtime_serve", "realtime_serve"),
+    ("networks", "networks"),
+    ("pytorch_gaze_redirection", "pytorch_gaze_redirection"),
+    ("audio.py", None),
+    ("hparams.py", None),
+    ("demo_EDTalk_A.py", None),
+    # fine_tune：--include-package 对此包定位失败（Nuitka，2026-12-25 真机
+    # 两次复现）——逐文件编译；空 __init__.py 删除后按命名空间包导入（已验证）
+    ("fine_tune/dataset.py", None),
+    ("fine_tune/trainer_fine_tune.py", None),
+    ("fine_tune/vgg19.py", None),
+    # fastrag-python（B 项定性=运行时被调用：知识库服务启动物即此目录源码，
+    # 必须随包；一并编译。目录名含连字符不可 import，逐文件方案）
+    ("fastrag/fastrag-python/server.py", None),
+    ("fastrag/fastrag-python/config.py", None),
+    ("fastrag/fastrag-python/config_override.py", None),
+    ("fastrag/fastrag-python/fastrag_native.py", None),
+    ("fastrag/fastrag-python/query.py", None),
+    ("fastrag/fastrag-python/build_index_native.py", None),
+    ("fastrag/fastrag-python/api_client.py", None),
+]
+
+
+def compile_protected_sources(stage_realface: Path, interpreter: Path) -> None:
+    """暂存 realface 代码保护编译：Nuitka --module 编译为 .pyd + 删源码。
+
+    每个目标在其所在目录内编译（.pyd 落目标同级——运行拉起 cwd=realface_dir/
+    fastrag-python，sys.path 首位即命中）；产物随包、开发环境不动。
+    编译失败=硬失败（保护面残缺不可静默发行；逃生口=--skip-compile-protect）。
+    """
+    for rel, pkg in COMPILE_PROTECT:
+        target = stage_realface / rel
+        if not target.exists():
+            print(f"[compile-protect][FAIL] 目标缺失: realface/{rel}（源码树不完整？）")
+            sys.exit(1)
+        cmd = [str(interpreter), "-m", "nuitka", "--module"]
+        if pkg:
+            cmd.append(f"--include-package={pkg}")
+        cmd += ["--nofollow-imports", f"--output-dir={target.parent}",
+                "--remove-output", str(target)]
+        r = subprocess.run(cmd, cwd=str(target.parent))
+        if r.returncode != 0:
+            print(f"[compile-protect][FAIL] realface/{rel} 编译失败 rc={r.returncode}")
+            sys.exit(1)
+        # 删源码：目录=删全部 .py（数据文件保留，如 noice.wav/weights/）；
+        # 单文件=删 .py 本体；.pyi 签名存根一并清（泄露函数签名面）
+        if target.is_dir():
+            for p in target.rglob("*.py"):
+                p.unlink()
+        else:
+            target.unlink()
+        for p in target.parent.glob("*.pyi"):
+            p.unlink()
+        print(f"[compile-protect] realface/{rel} -> .pyd（暂存源码已移除）")  # licenses/=随附许可义务（T5）
 
 
 def robocopy(src: Path, dst: Path, exclude_dirs=None) -> int:
@@ -282,6 +351,14 @@ def assemble() -> None:
             print(f"[assemble][FAIL] {src} 复制失败 rc={rc}")
             sys.exit(rc)
 
+    # 2.5) 代码保护编译（2026-12-25 C 项：用户裁决目标=代码保护）——
+    # 暂存副本 realface 代码 Nuitka 编译+删源码；开发环境不动
+    if SKIP_COMPILE_PROTECT:
+        print("[compile-protect][SKIP] --skip-compile-protect：realface 保留源码（开发/调试口径）")
+    else:
+        compile_protected_sources(DIST_ROOT / "realface",
+                                  REPO / "runtime312" / "python.exe")
+
     # 3) 根级文件 / 目录（源路径含子目录时按 basename 平铺到 dist 根）
     for f in ROOT_FILES:
         src = REPO / f
@@ -332,9 +409,27 @@ def validate() -> list:
     need("apps/gpt-sovits/GPT_SoVITS", "configs")
     need("apps/rvc")
     need("apps/aicovergen")
-    need("realface/realtime_serve", "*.py")
-    need("realface/networks", "*.py")
-    need("realface/fastrag")
+    if SKIP_COMPILE_PROTECT:
+        need("realface/realtime_serve", "*.py")
+        need("realface/networks", "*.py")
+        need("realface/fastrag")
+    else:
+        # 代码保护编译面（2026-12-25 C 项）：.pyd 在位 + 源码零残留反向断言
+        # （保护面完整性=发行正确性的一部分；fine_tune 数据文件/weights/noice.wav
+        # 不受影响；训练驱动脚本残留见 COMPILE_PROTECT 注记）
+        for rel in ("realtime_serve", "networks", "pytorch_gaze_redirection",
+                    "audio", "hparams", "demo_EDTalk_A"):
+            need(f"realface/{rel}.cp312-win_amd64.pyd")
+        for rel in ("fine_tune/dataset", "fine_tune/trainer_fine_tune",
+                    "fine_tune/vgg19"):
+            need(f"realface/{rel}.cp312-win_amd64.pyd")
+        need("realface/fastrag")
+        need("realface/fastrag/fastrag-python/server.cp312-win_amd64.pyd")
+        for top in ("realtime_serve", "networks", "pytorch_gaze_redirection",
+                    "fine_tune", "fastrag/fastrag-python"):
+            leaked = [str(p) for p in (d / "realface" / top).rglob("*.py")]
+            if leaked:
+                problems.append(f"编译保护面源码残留: {', '.join(leaked[:8])}")
     # models 统一根（A2 布局；tuber 允许空——M2 裁剪分支合法，manifest 标注 trimmed）
     for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "realface", "tuber"):
         need(f"models/{sub}")
