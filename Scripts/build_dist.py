@@ -62,14 +62,37 @@ VOL_SIZE = 8 * 1024**3  # 分卷 8GB（网盘限制可调）
 CLEAN_FORBIDDEN = ("config.json", "log", "logs", "data", "cookie", ".nicegui")  # 用户态目录/文件
 CLEAN_SUFFIXES = (".bak",)
 
+# 不随包分发的大载荷数据（用户裁决 2026-12-25：不需要分发的数据——
+# 每条注明功能后果，装机文档同步；排除只影响交付物副本，不动开发环境）：
+# - realface/ckpt_models/WY：WY 角色微调训练产物（权威 ckpt 副本，187MB）
+#   ——运行时推理读角色包（models/tuber/<角色>/checkpoint），不读此处；
+#   后果=新装机无法"从权威副本恢复 WY 角色包"（tuber/wy 同批排除，用户
+#   自训角色后自然有自己的 ckpt_models）
+# - realface/pytorch_gaze_redirection/{eyespatch_dataset,img,img1}：视线
+#   校正训练数据集（48MB）——运行时 gaze 推理读 realtime_serve/weights/
+#   current_model.ckpt（独立随包），训练数据不参与运行
+# - models/tuber/wy：默认角色数据包（8.6GB）——后果=新装机无默认数字人角色：
+#   realtime_serve 拉起会失败（角色目录不存在），启动链 D-14 降级继续
+#   （仅告警不中断），数字人功能待用户自训/部署角色后可用（装机指南已写明）
+EXCLUDE_PAYLOAD_DIRS = {
+    "realface": ["ckpt_models/WY",
+                 "pytorch_gaze_redirection/eyespatch_dataset",
+                 "pytorch_gaze_redirection/img",
+                 "pytorch_gaze_redirection/img1"],
+    "models": ["tuber/wy"],
+}
+
 # robocopy 复制清单：(源, 目标, 排除目录, 排除文件)
 COPY_ITEMS = [
     ("runtime312", "runtime312", ["__pycache__"], ["*.bak"]),
     ("apps", "apps", ["__pycache__"], ["*.bak"]),
     # realface 运行时子集：test_data 1TB / 训练残留 / junction(ckpts, /XJ) 排除
+    #   + 大载荷数据（EXCLUDE_PAYLOAD_DIRS，单点名单）
     ("realface", "realface",
-     ["test_data", "__pycache__", "logs", "train_progress", "ckpts"], ["*.bak"]),
-    ("models", "models", ["__pycache__"], ["*.bak"]),
+     ["test_data", "__pycache__", "logs", "train_progress", "ckpts",
+      *EXCLUDE_PAYLOAD_DIRS["realface"]], ["*.bak"]),
+    # models 大载荷数据（tuber/wy 默认角色包——见 EXCLUDE_PAYLOAD_DIRS）
+    ("models", "models", ["__pycache__", *EXCLUDE_PAYLOAD_DIRS["models"]], ["*.bak"]),
     ("frontend", "frontend", ["__pycache__"], ["*.bak"]),
     ("utils", "utils", ["__pycache__"], ["*.bak"]),
     ("danmaku_listener", "danmaku_listener", ["__pycache__"], ["*.bak"]),
