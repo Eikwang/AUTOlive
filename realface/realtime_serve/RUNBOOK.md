@@ -349,6 +349,19 @@ underrun 风暴（`+106~118/50s`，画面定格）→ **进程内全部检测（
   死亡重拉（T2，~30s 就绪）
 - kill switch：`REALFACE_RENDER_WATCHDOG=0` 禁用
 
+**exit=52 指纹扩记（2026-12-25 实拍）**：看门狗杀进程 ≠ 必然 C 扩展挂死——
+渲染线程 `_run` 的 5s FPS 节拍段若抛出未捕获异常会**直接杀死渲染线程**
+（帧熔断只护 `_process_frame`，不护节拍段），产帧停滞同样触发 os._exit(52)。
+实拍案例：`realface_realtime.gaze_correction=off` 启动 → `gaze_corrector=None`
+→ `'gpre'` 计时键永不写入 → `_timing_summary` 读端 KeyError('gpre') → 渲染
+线程死 → ~35s 后看门狗自杀（前端表象=「外围程序退出（exit=52）」，时间
+≈启动后 35s）。根修：`_timing_summary` 读端 `.get` 容错 + `__init__` 预登记
+`'gpre'`；同批修复 `_watchdog_kill` 的 `faulthandler.dump_traceback(limit=)`
+非法 kwarg（TypeError 被吞致 C 帧栈诊断面丢失——本案例全线程栈系
+`sys._current_frames()` 路径所救）。排查口径：exit=52 先看 self 杀日志前的
+`Exception in thread Thread-7 (_run)`——有 Python 异常栈=节拍段回归缺陷，
+无栈=C 扩展挂死原判据。
+
 **T2 前端补盲熔断**（webui，frontend/main.py R4 tick 扩展）：
 - **死亡重拉**：`_realface_probe_service` 曾活→死翻转 + 句柄在场（本 webui
   拉起）→ 重拉；`_realface_idle_restart` 改造——进程已死（poll 退出）跳过

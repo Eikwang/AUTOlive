@@ -11,7 +11,9 @@
   端口与解释器为系统内部量（runtime.py 自动解析+记忆，端口被占自动切换）；
   段播放调度已并入『动作编排』页（启动固定 --segments auto）
 - 推理配置：修复/视线(+收敛角)/口型统一卡片——应用=热推当前服务（立即生效）
-  + 写回 config（下次启动初值）；口型为纯运行中开关（画外音）；手动切段入口
+  + 写回 config（下次启动初值）；口型为纯运行中开关（画外音）
+- 手动切换画面：独立版块（2026-12-25 用户需求批）——选择框选项=动作编排
+  素材库「主线」片段（显示名/目录名分层），提交链 /segment/switch 不变
 
 动作编排规则管理与素材管理在「动作编排」二级页（choreography.py）；
 本页仅保留编排互锁状态源（F7 手动切段确认弹窗）。
@@ -369,13 +371,75 @@ def create_visual_body_tab(
             with ui.row():
                 ui.button("应用（热推+保存初值）", on_click=lambda: _apply_inference())
                 ui.button("刷新状态", on_click=lambda: _poll_status_once()).props("flat")
-            with ui.row():
-                segment_switch_input = FormField.create_input(
-                    label='手动切换画面段（段名，与编排互斥）', value="", style="width:40%;")
-                ui.button(
-                    "立即切换",
-                    on_click=lambda: _switch_segment(segment_switch_input.value),
-                ).props("outline")
+
+    # ================= 卡片 4：手动切换画面（2026-12-25 用户需求批） =================
+    # 自推理配置卡拆出为独立版块；片段名称文本输入框退役，改为选择框——
+    # 选项=动作编排素材库「主线」片段（webui /realface_materials 清单，type
+    # 严格过滤）。显示名/目录名分层（#3 约定）：下拉显示显示名（中文），
+    # 提交仍为目录名（/segment/switch 系统调用面不变）。与编排互斥（F7）：
+    # 编排启用中手动切段弹窗确认（单槽 last-write-wins 逃生口）。
+    with ui.card().style(card_css):
+        ui.label("手动切换画面").style("font-size: var(--font-size-title)")
+        ui.label("选择动作编排素材库「主线」片段立即切换（段边界无缝）。"
+                 "清单自动刷新；素材增删在『动作编排』页").style(
+            "color: var(--text-hint); font-size: var(--font-size-body)")
+        segment_switch_select = FormField.create_select(
+            label='目标画面段（主线素材）',
+            options={},
+            value="",
+            style="width:60%;",
+            use_input=True,  # 素材多时键入过滤（搜索下拉统一）
+        ).tooltip("选项=素材库类型为「主线」的素材；界面显示显示名（中文），"
+                  "提交目录名（与编排页下拉同一约定）；编排启用中切换会弹确认")
+        ui.button(
+            "立即切换",
+            on_click=lambda: _switch_segment(segment_switch_select.value),
+        ).props("outline")
+
+    _manual_seg_opts_sig = {"sig": None}
+
+    def _manual_segment_options(items: list) -> dict:
+        """主线素材 → 切换下拉选项（value=目录名，label=显示名；画外音标注）。"""
+        opts = {}
+        for it in items:
+            if (it.get("type") or "main") != "main":
+                continue
+            seg = str(it.get("segment") or "")
+            if not seg:
+                continue
+            label = str(it.get("display") or "") or seg
+            if it.get("voiceover_only"):
+                label = f"{label}（画外音）"
+            opts[seg] = label
+        if not opts:
+            opts = {"": "（素材库暂无主线素材——先在『动作编排』页添加）"}
+        return opts
+
+    async def _refresh_manual_segment_options():
+        """主线素材清单 → 切换下拉选项（8s 心跳；签名比对——清单未变不重写
+        options，防心跳折叠用户已展开/正在筛选的下拉，同编排页先例）。"""
+        try:
+            import requests
+            webui_port = get_nested_value(config, "webui", "port", default=8086)
+            resp = await asyncio.to_thread(
+                requests.get, f"http://127.0.0.1:{webui_port}/realface_materials",
+                timeout=6)
+            items = ((resp.json() or {}).get("items") or []) \
+                if resp.status_code == 200 else []
+        except Exception:
+            return  # webui 未就绪/网络异常：保留现有选项（非错误态）
+        opts = _manual_segment_options(items)
+        sig = tuple(sorted(opts.items()))
+        if sig == _manual_seg_opts_sig.get("sig"):
+            return
+        _manual_seg_opts_sig["sig"] = sig
+        cur = segment_switch_select.value
+        segment_switch_select.options = opts
+        if cur in opts:
+            segment_switch_select.value = cur
+        segment_switch_select.update()
+
+    ui.timer(8.0, _refresh_manual_segment_options)
 
     # ================= 编排互锁状态源（规则管理已迁「动作编排」二级页） =================
     # F7：手动切段确认弹窗需要编排 active 标志；只拉 /choreography/status 填缓存，无 UI。
@@ -472,7 +536,7 @@ def create_visual_body_tab(
 
     async def _switch_segment(segment: str):
         if not segment:
-            ui.notify(position="top", type="warning", message="请输入段名")
+            ui.notify(position="top", type="warning", message="请先选择画面段")
             return
         # F7 机械互锁（/autoplan 20261021 批次 P2）：编排启用中手动切段会覆盖/
         # 清除编排 pending（单槽 last-write-wins）导致序列丢步——确认弹窗保留逃生口

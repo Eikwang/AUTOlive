@@ -1375,6 +1375,10 @@ class RenderLoop:
             'd2h': [],
             'blend': [],
             'ccomp': [],
+            # 2026-12-25 exit=52 根修（gaze=off 启动崩溃）：gpre 仅在 ori 眼源
+            # 分支写入（gaze_corrector=None 时恒不写）——与上方同约定预登记，
+            # 读取端 _timing_summary 同步改 .get 容错（双保险）
+            'gpre': [],
         }
         self._timing_lock = threading.Lock()
 
@@ -1802,12 +1806,14 @@ class RenderLoop:
                 sys.stdout.flush()
             except Exception:
                 pass
-        # faulthandler 双路（异常不吞——打印进日志）
+        # faulthandler 双路（异常不吞——打印进日志）。dump_traceback 签名只有
+        # file/all_threads——曾带 limit=40 kwarg 恒 TypeError 被吞，C 扩展挂死
+        # 点的 C 帧栈诊断面整体丢失（2026-12-25 exit=52 现场实证）。
         try:
             import faulthandler
-            faulthandler.dump_traceback(limit=40, file=sys.stdout)
+            faulthandler.dump_traceback(file=sys.stdout)
             sys.stdout.flush()
-            faulthandler.dump_traceback(limit=40)
+            faulthandler.dump_traceback()
         except Exception as e:
             print(f"[RenderLoop] WATCHDOG: faulthandler 栈失败: {e}")
             try:
@@ -3459,15 +3465,20 @@ class RenderLoop:
             print(f"[DegradationDetector] status tick 异常（E1 隔离）: {e}")
 
     def _timing_summary(self) -> str:
-        """Return p50/p95/p99 summary string for the last frames."""
+        """Return p50/p95/p99 summary string for the last frames.
+
+        2026-12-25 exit=52 根修：读端容错——固定 key 列表中的键可能尚未
+        写入过（gaze=off 启动 → 'gpre' 永不写），直取下标曾 KeyError
+        杀死渲染线程（Thread-7）→ 产帧停滞 → T1 看门狗 os._exit(52)。
+        未写入键静默跳过；任何 key 都不允异常逃出 _run 的 5s 节拍段。"""
         import numpy as np
         with self._timing_lock:
-            if not self._timings['total']:
+            if not self._timings.get('total'):
                 return ""
             parts = []
             for key in ['gen', 'wait', 'gaze', 'gpre', 'comp', 'repair', 'd2h',
                         'blend', 'ccomp', 'put', 'total']:
-                vals = self._timings[key]
+                vals = self._timings.get(key)
                 if not vals:
                     continue
                 p50, p95, p99 = np.percentile(vals, [50, 95, 99])
