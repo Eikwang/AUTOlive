@@ -178,3 +178,49 @@ def test_timings_registry_has_new_segment_keys():
     init_src = inspect.getsource(RenderLoop.__init__)
     for key in ("'d2h'", "'blend'", "'ccomp'"):
         assert key in init_src
+
+
+def test_timings_registry_includes_gpre():
+    """__init__ 预登记 'gpre'（2026-12-25 实拍 exit=52 根修登记面之一）：
+    gpre 仅在 ori 眼源分支写入（gaze=off 启动 gaze_corrector=None 恒不写），
+    未登记键在读取端 KeyError——与 d2h/blend/ccomp 同一登记约定。"""
+    import inspect
+    init_src = inspect.getsource(RenderLoop.__init__)
+    assert "'gpre'" in init_src
+
+
+def test_timing_summary_tolerates_unwritten_keys_gaze_off():
+    """实拍 2026-12-25 复现守卫（视线修正 off → exit=52 根因）：
+    gaze=off 启动时 gaze_corrector=None → 'gpre' 永不写入（'gaze' 有
+    3172 行 0.0 兜底、'gpre' 没有）→ 首个 5s FPS 节拍 _timing_summary
+    直接 KeyError('gpre') → 渲染线程 Thread-7 整体死亡（帧熔断不覆盖
+    节拍段）→ 产帧停滞 → T1 看门狗 35s 后 os._exit(52)。
+    读端必须容错：未写入键跳过，绝不允许异常逃出 _run 的节拍段。"""
+    import threading as _th
+    rl = RenderLoop.__new__(RenderLoop)
+    # gaze=off 启动 ~35s 时的真实键面：gen/wait/gaze(0.0 兜底)/comp/repair/
+    # d2h/blend/ccomp/put/total 全在写，唯独 gpre 缺席
+    rl._timings = {
+        'gen': [11.4, 11.8], 'wait': [0.0, 0.1], 'gaze': [0.0, 0.0],
+        'comp': [0.5, 0.6], 'repair': [2.0, 2.1], 'd2h': [0.3, 0.2],
+        'blend': [0.1, 0.1], 'ccomp': [0.2, 0.2], 'put': [0.4, 0.4],
+        'total': [15.0, 15.5],
+    }
+    rl._timing_lock = _th.Lock()
+    summary = rl._timing_summary()
+    assert 'gen=' in summary and 'total=' in summary
+    assert 'gpre' not in summary  # 未写入键静默跳过，非崩溃
+
+
+def test_watchdog_faulthandler_dump_no_limit_kwarg():
+    """_watchdog_kill 的 faulthandler.dump_traceback 不得携带 limit kwarg
+    （faulthandler.dump_traceback 签名只有 file/all_threads——实拍 2026-12-25
+    exit=52 现场诊断面整体丢失：'limit' is an invalid keyword argument，
+    C 扩展挂死点的 C 帧栈无法落盘）。源码级守卫。"""
+    import inspect
+    src = inspect.getsource(RenderLoop._watchdog_kill)
+    for line in src.splitlines():
+        stripped = line.strip()
+        if 'dump_traceback(' in stripped:
+            assert 'limit=' not in stripped, (
+                f"faulthandler.dump_traceback 不支持 limit：{stripped}")

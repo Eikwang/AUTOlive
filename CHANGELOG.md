@@ -5,6 +5,38 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-25（手动切换画面独立版块 + 视线修正 off 启动崩溃根修批）
+
+- **视线修正 off → exit=52 根修（实测定案）**：`realface_realtime.gaze_correction=off`
+  启动 → `gaze_corrector=None` → `'gpre'` 计时键永不写入 → 渲染线程 5s FPS
+  节拍段 `_timing_summary` 直取下标 KeyError('gpre') → 渲染线程整体死亡
+  （帧熔断只护 `_process_frame`，不护节拍段）→ 产帧停滞 → T1 心跳看门狗
+  ~35s 后 `os._exit(52)`（用户表象：「外围程序退出（exit=52）」，2026-12-25
+  09:04:50 批实拍）。根修：`_timing_summary` 读端 `.get` 容错（未写入键
+  静默跳过）+ `__init__` 预登记 `'gpre'`（与 694009de d2h/blend/ccomp 同
+  约定双保险）；连带覆盖 `gaze_eye_source='rendered'` 同族缺键面。同批修复
+  `_watchdog_kill` 的 `faulthandler.dump_traceback(limit=)` 非法 kwarg
+  （TypeError 被吞 → C 扩展挂死点的 C 帧栈诊断面丢失——本次实拍全线程栈
+  系 `sys._current_frames()` 路径所救）。gaze on→off 热切无此问题（off 热切
+  409 拒绝，语义不变）。
+- **手动切换画面独立版块（用户需求）**：『数字人 → 画面设置』「手动切换
+  画面」自推理配置卡拆出为独立卡片；片段名称文本输入框改为选择框——选项=
+  动作编排素材库「主线」片段（webui `/realface_materials` 清单 type 严格
+  过滤，8s 心跳+签名比对防折叠），显示名/目录名分层沿用 #3 约定（下拉显示
+  中文显示名、提交目录名）；`/segment/switch` 提交链与 F7 编排互锁确认弹窗
+  不变；无持久化键（原输入框为临时态，存量无迁移面）。
+- **fastrag exit=3 定案（未修，挂账 TODOS）**：2026-12-25 09:05 实拍 fastrag
+  首启 uvicorn bind 11420 报 winerror 10013 → sys.exit(3)。与视线修正 off
+  无关（独立问题，非启动序列连锁）；同日后续重启均正常绑定自愈；疑因=
+  上一会话孤儿实例持端口或 Windows 动态端口保留漂移，候选修法挂 TODOS.md。
+- 守卫：tests/test_render_watchdog.py +3（gpre 登记/_timing_summary 容错/
+  faulthandler kwarg 源级守卫，runtime312 段先红后绿 15 绿；RealFace 守卫
+  子集 127 绿）；tests/test_visual_body_manual_segment_card.py 4 项 +
+  tests/features/test_visual_body_ui_smoke.py 构建冒烟（对 HEAD 先红后绿）；
+  全量回归对照（主环境基线 58 failed/3454 passed → 改后 58/3458，零新增，
+  1 例 time-sensitive 冷却抖动 4 连跑复核排除）；auto_review 组织额度不可用，
+  验证=守卫+回归对账。
+
 ### 2026-12-24（画面输出：显示画面预设——横屏/竖屏 × 1080P/2K 统一画布分辨率批次）
 
 - **显示画面预设（用户定案，AUTO-10 调查转实施）**：『数字人 → 画面设置 →
