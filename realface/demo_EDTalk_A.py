@@ -241,10 +241,13 @@ if __name__ == '__main__':
     parser.add_argument("--exp_driving_path", type=str, default='test_data/expression_source.mp4')
     parser.add_argument("--save_path", type=str, default='res/demo_EDTalk_A.mp4')
     parser.add_argument("--audio2lip_model_path", type=str, default='ckpts/Audio2Lip.pt')
-    parser.add_argument("--model_path", type=str, default='ckpts/EDTalk.pt')
+    parser.add_argument("--model_path", type=str, default='ckpts/realface.pt')
     parser.add_argument('--face_sr', action='store_true', help='Face super-resolution (Optional). Please install GFPGAN first')
 
     args = parser.parse_args()
+
+    import ckpt_paths
+    args.model_path = ckpt_paths.resolve_ckpt(args.model_path)
 
     demo = Demo(args)
     demo.run()

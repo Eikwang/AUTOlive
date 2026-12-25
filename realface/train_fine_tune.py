@@ -246,7 +246,8 @@ def main(argv=None):
                         help='冻结 Direction+fc, 训练 Encoder+Decoder (仅全量微调时生效)')
     parser.add_argument("--d_reg_every", type=int, default=16)
     parser.add_argument("--g_reg_every", type=int, default=4)
-    parser.add_argument("--resume_ckpt", type=str, default='ckpts/EDTalk_lip_pose.pt')
+    parser.add_argument("--resume_ckpt", type=str, default='ckpts/lippose.pt',
+                        help='唇姿底模 ckpt（改名前旧名文件自动回退，见 ckpt_paths.resolve_ckpt）')
     parser.add_argument("--datapath", type=str, required=True,
                         help='Dataset directory (must contain count/ subdirectory with frame images)')
     parser.add_argument("--lr", type=float, default=0.001,
@@ -304,6 +305,8 @@ def main(argv=None):
     parser.add_argument("--beta1", type=float, default=0.0,
                         help='Adam beta1 (动量), 原始训练=0, 建议微调用 0 或 0.1 (默认 0.0)')
     opts = parser.parse_args(argv)
+    import ckpt_paths
+    opts.resume_ckpt = ckpt_paths.resolve_ckpt(opts.resume_ckpt)
 
     n_gpus = torch.cuda.device_count()
 

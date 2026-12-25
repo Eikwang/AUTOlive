@@ -5,6 +5,30 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-25（底模 ckpt 改名批——realface.pt / lippose.pt）
+
+- **模型改名（用户裁决，脱离上游命名）**：`models/realface/EDTalk.pt →
+  realface.pt`、`EDTalk_lip_pose.pt → lippose.pt`（EDTalk-V.pt/Audio2Lip.pt
+  不在范围）。全链引用面清点后统一改走新名：`train_fine_tune.py
+  --resume_ckpt` 默认值、`extract_lip_pose_features.py` 底模查找与报错文案、
+  `demo_EDTalk_A.py --model_path` 默认值（入库文件）；`tools/eval_finetune.py
+  --base-ckpt` 默认值（承接 #31 的更名遗留修复，一并落到新名）、
+  `train/trainer_audio2mouth.py` SyncNet 回退默认、`train/train_audio2mouth.py
+  --syncnet_ckpt` help 示例、`train/diagnose_*.py --gen_ckpt` 默认（运行副本
+  gitignored 文件，修于开发树副本）。
+- **升级兼容（新名优先、旧名回退）**：新增 `realface/ckpt_paths.py`
+  （`RENAMED_CKPTS` 映射单点 + `resolve_ckpt` 解析：请求新名而磁盘仅旧名→
+  回退旧名并告警；显式旧名请求且新名在位→改用新名；双缺原样返回让下游报
+  明确缺失）——已部署副本磁盘旧名文件不丢模型，发行包下次全量打包自然带
+  新名；ckpt_paths.py 入 `COMPILE_PROTECT` 编译面（validate 自动推导断言）。
+- **磁盘改名**：开发/部署副本 `D:\AI\AUTOlive\models\realface\` 两文件已
+  改名（未跟踪载荷，普通 mv）；工作树经 ckpts junction 同源生效。
+- **守卫**：tests/test_ckpt_rename.py 新增 3 项（解析四态+映射表锁定 /
+  真机磁盘新名探针 / 全链零旧名断言——活引用白名单仅 ckpt_paths.py，历史
+  记录类文档豁免，运行副本 gitignored 文件 best-effort 扫描）；冒烟=训练链
+  ckpt 存在性+底模加载探针。文档同步：发版流程三层纪律（上游层模型文件名
+  例外裁决）、装机指南新增第十四节（旧版升级兼容口径）、CHANGELOG。
+
 ### 2026-12-25（训练驱动脚本编译保护批——入口重构+双模式启动器）
 
 - **训练驱动面纳入编译保护（#30 遗留面收口，用户批准口径）**：训练页/素材
