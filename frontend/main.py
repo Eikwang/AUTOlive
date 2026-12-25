@@ -1014,7 +1014,16 @@ class AutoliveApp:
             ui.notify(position="top", type="warning",
                       message=f"帧参数越界已自动修正：缓冲={buffer_frames}（1-300），"
                               f"预填充={preroll_frames}（须≤缓冲）；可在『画面设置』页调整")
-        cmd = [interpreter, "-m", "realtime_serve.main"]
+        from utils.realface_realtime.runtime import (compiled_launch_cmd,
+                                                     REALTIME_SERVE_ENTRY)
+        # 编译保护面双入口（2026-12-25 C 项：目标=代码保护）：暂存副本内
+        # realtime_serve 编译为 .pyd（Nuitka loader 无 get_code，`-m` 必败）→
+        # -c 直调入口（真机试验等效：argparse 吃后续 argv）；无 .pyd=源码 -m 回退。
+        cmd = compiled_launch_cmd(
+            interpreter, realface_dir,
+            marker_pyd="realtime_serve.cp312-win_amd64.pyd",
+            c_entry=REALTIME_SERVE_ENTRY,
+            fallback_cmd=[str(interpreter), "-m", "realtime_serve.main"])
         # character_dir 语义升级（2026-11-10 tuber 角色库改造）：键值=当前启用
         # 角色名，服务加载绝对路径 tuber/{角色}（每角色一个数据包，画面设置
         # 切换=写此键+服务重启加载对应包）。
@@ -1097,8 +1106,15 @@ class AutoliveApp:
         if cam_daemon_enabled and 'realface_cam_daemon' not in self.my_subprocesses:
             try:
                 interpreter_rt = interpreter  # :724 resolve_interpreter 已赋值
-                daemon_cmd = [interpreter_rt, "-m", "realtime_serve.camera_daemon",
-                              "--ring-name", "autolive_cam_ring"]
+                from utils.realface_realtime.runtime import (compiled_launch_cmd,
+                                                             CAMERA_DAEMON_ENTRY)
+                daemon_cmd = compiled_launch_cmd(
+                    interpreter_rt, realface_dir,
+                    marker_pyd="realtime_serve.cp312-win_amd64.pyd",
+                    c_entry=CAMERA_DAEMON_ENTRY,
+                    fallback_cmd=[str(interpreter_rt), "-m",
+                                  "realtime_serve.camera_daemon"])
+                daemon_cmd += ["--ring-name", "autolive_cam_ring"]
                 daemon_log = os.path.join(log_dir if 'log_dir' in dir() else str(get_log_dir()),
                                           "realface_cam_daemon.log")
                 daemon_f = open(daemon_log, "ab", buffering=0)
@@ -1896,8 +1912,19 @@ class AutoliveApp:
             log_f = open(log_path, "ab", buffering=0)
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
             log_f.write(f"\n===== 启动 {stamp} 端口 {port} 路线 python =====\n".encode("utf-8"))
+            from utils.realface_realtime.runtime import (compiled_launch_cmd,
+                                                         FASTRAG_SERVER_ENTRY)
+            # 编译保护面双入口：fastrag-python 编译为 .pyd → -c 直调 uvicorn.run
+            # （server.py 的 uvicorn.run 在 __main__ 守卫内，编译导入不触发；
+            # -c 参数与守卫逐字一致，2026-12-25 真机试验 /docs=200）；
+            # 无 .pyd=源码脚本路径回退。
+            fastrag_cmd = compiled_launch_cmd(
+                interpreter, py_dir,
+                marker_pyd="server.cp312-win_amd64.pyd",
+                c_entry=FASTRAG_SERVER_ENTRY,
+                fallback_cmd=[str(interpreter), str(server_py)])
             process = subprocess.Popen(
-                [interpreter, server_py], cwd=py_dir, shell=False, env=env,
+                fastrag_cmd, cwd=py_dir, shell=False, env=env,
                 stdout=log_f, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             self.my_subprocesses["fastrag"] = process
