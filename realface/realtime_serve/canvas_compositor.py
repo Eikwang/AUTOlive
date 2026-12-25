@@ -52,6 +52,7 @@ class CanvasCompositor:
         self.consecutive_errors = 0
         self.applied_count = 0
         self.passthrough_count = 0
+        self.fallback_count = 0
         # 专用预分配画布缓冲（R-eng11②：禁碰预加载 orifra——本缓冲为合成层私有）
         self._canvas_bgr = np.zeros((self.canvas_h, self.canvas_w, 3), dtype=np.uint8)
         # 段背景缓存：{segment: (bg_bgr 或 None, head_position, head_scale, composite)}
@@ -120,6 +121,46 @@ class CanvasCompositor:
     # 逐帧合成（RenderLoop 两出帧口统一改道——R-eng11①）
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def contain_frame(canvas_w: int, canvas_h: int, frame: np.ndarray):
+        """contain 等比适配（apply 与 fit_fallback 共用）：整帧可见居中。
+
+        Returns:
+            (fitted, x1, y1)——适配帧与画布落点。
+        """
+        fh, fw = frame.shape[:2]
+        scale = min(canvas_w / fw, canvas_h / fh)
+        nw, nh = max(1, int(fw * scale)), max(1, int(fh * scale))
+        fitted = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
+        return fitted, (canvas_w - nw) // 2, (canvas_h - nh) // 2
+
+    def fit_fallback(self, frame: np.ndarray) -> np.ndarray:
+        """旁路保底适配（显示画面承诺，2026-12-24 批次）：合成层 disabled
+        （构造失败占位/自动旁路）时，出帧仍适配到画布尺寸——虚拟摄像头设备
+        分辨率不随素材原生尺寸漂移（AUTO-10 调查：原生直出漂移=横竖屏忽变
+        与清晰度劣化的病灶路径）。
+
+        最小 contain 适配（深色底，无段背景/几何配置）；输入帧只读
+        （pristine 纪律）。异常自守返回原帧（末级直出——适配失败不再叠加
+        异常路径，观测走 fallback 计数与渲染层告警）。
+        """
+        self.fallback_count += 1
+        try:
+            if frame is not None and frame.shape[0] == self.canvas_h \
+                    and frame.shape[1] == self.canvas_w:
+                return frame  # 已是画布尺寸——直通（同 apply 豁免语义）
+            self._canvas_bgr[:] = (32, 24, 24)  # 深色默认背景
+            if frame is not None:
+                fitted, x1, y1 = self.contain_frame(
+                    self.canvas_w, self.canvas_h, frame)
+                self._canvas_bgr[y1:y1 + fitted.shape[0],
+                                 x1:x1 + fitted.shape[1]] = fitted
+            return self._canvas_bgr.copy()
+        except Exception as e:
+            if self.fallback_count == 1:
+                print(f"[Canvas] fit_fallback 适配失败（末级直出）: {e}")
+            return frame
+
     def apply(self, frame: np.ndarray, segment: str = None) -> np.ndarray:
         """出帧统一合成入口。返回画布尺寸 BGR 帧（或原帧——直通路径）。"""
         if not self.enabled:
@@ -148,13 +189,10 @@ class CanvasCompositor:
                 self._canvas_bgr[y1:y1 + side, x1:x1 + side] = roi
             elif frame is not None:
                 # contain 适配（F-M3：全帧素材缺省——整帧可见，背景填充）
-                fh, fw = frame.shape[:2]
-                scale = min(self.canvas_w / fw, self.canvas_h / fh)
-                nw, nh = max(1, int(fw * scale)), max(1, int(fh * scale))
-                fitted = cv2.resize(frame, (nw, nh), interpolation=cv2.INTER_AREA)
-                x1 = (self.canvas_w - nw) // 2
-                y1 = (self.canvas_h - nh) // 2
-                self._canvas_bgr[y1:y1 + nh, x1:x1 + nw] = fitted
+                fitted, x1, y1 = self.contain_frame(
+                    self.canvas_w, self.canvas_h, frame)
+                self._canvas_bgr[y1:y1 + fitted.shape[0],
+                                 x1:x1 + fitted.shape[1]] = fitted
             self.applied_count += 1
             self.consecutive_errors = 0
             # 出帧=预分配缓冲的拷贝（FrameBuffer 存引用——同一缓冲逐帧重写会撕裂
@@ -179,5 +217,6 @@ class CanvasCompositor:
         """/status composite 计数（R-eng11④ 可观测面）。"""
         return {"enabled": self.enabled, "canvas": [self.canvas_w, self.canvas_h],
                 "applied": self.applied_count, "passthrough": self.passthrough_count,
+                "fallback": self.fallback_count,
                 "errors": self.error_count,
                 "auto_bypassed": not self.enabled and self.error_count > 0}

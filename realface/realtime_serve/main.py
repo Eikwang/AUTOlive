@@ -488,8 +488,20 @@ def setup_service(config: Config, no_unitycapture: bool = False,
             print(f"Canvas compositor: {config.canvas_w}x{config.canvas_h} enabled "
                   f"(character_dir={config.character_dir})")
         except Exception as e:
-            print(f"Warning: Canvas compositor init failed ({e}) — 直出降级")
-            canvas_compositor = None
+            # 构造失败不再落 None（None=原生直出=设备分辨率随素材漂移，
+            # AUTO-10 病灶路径）——降级为无背景占位（enabled=False），渲染层
+            # 走 fit_fallback 保底适配，设备分辨率仍保持设定值。
+            try:
+                from realtime_serve.canvas_compositor import CanvasCompositor
+                canvas_compositor = CanvasCompositor(
+                    canvas_w=config.canvas_w, canvas_h=config.canvas_h,
+                    enabled=False)
+                print(f"Warning: Canvas compositor init failed ({e}) — "
+                      f"降级无背景画布适配（设备分辨率保持 {config.canvas_w}x{config.canvas_h}）")
+            except Exception as e2:
+                print(f"Warning: Canvas compositor init failed ({e}) — 降级画布"
+                      f"占位亦失败 ({e2})，直出降级（设备分辨率随素材漂移）")
+                canvas_compositor = None
 
     # Inject components into render loop
     render_loop.model_manager = model_manager
