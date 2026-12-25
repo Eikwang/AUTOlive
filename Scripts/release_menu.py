@@ -1,15 +1,15 @@
 # -*- coding: UTF-8 -*-
 """AUTOlive 发版菜单（发行线收官批：管线编排入口）。
 
-交互式编排层：选项 1=完整发行版 / 2=增量更新包 / 3=完整+增量 / Q=退出。
-所有实际逻辑复用现有脚本（build_dist.py / build_update_pack.py /
+交互式编排层：选项 1=完整发行版 / 2=代码层更新包 / 3=完整+代码层 / Q=退出。
+所有实际逻辑复用现有脚本（build_dist.py / build_code_update.py /
 build_updater.py / installer.py），本文件只做编排、日志落盘与失败指引——
 不重写任何业务逻辑。
 
 用法（或经 Scripts\\build_release_menu.bat 双击入口）：
     runtime312\\python.exe Scripts\\release_menu.py
     runtime312\\python.exe Scripts\\release_menu.py --menu 1 --skip-build
-    runtime312\\python.exe Scripts\\release_menu.py --menu 2 --baseline <上一版 dist 树>
+    runtime312\\python.exe Scripts\\release_menu.py --menu 2
 
 日志：build_release_logs/<时间戳>/<步号>-<步骤名>.log——任一步失败按指引
 看对应日志文件；失败即暂停（开发者看完再回车退出）。
@@ -18,10 +18,11 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
 形态；产物不存在不问，--menu 无人值守不问，CLI 给旗标则直接生效）。
 
 注意（发版流程口径）：
-- 选项 3 的基线树提示**输入空=跳过增量包**，继续打包完整分卷；选项 2 单独
-  跑时输入空=取消退出（两种口径不同，提示文案会如实标明）。
-- `build_dist.py --package` 完成后会**删除组装树**——选项 3 的增量包步骤
-  安排在打包**之前**（增量 diff 需要新版组装树在场）。
+- 代码层更新包（选项 2/3 后半）= 固定代码层文件集 + 新 AUTOlive.exe——
+  不做版本间 diff、**不需要组装树**（用户裁决 2026-12-25：已装机用户下载
+  ≈450MB 级小包即可更新；模型/运行时等大载荷变更走全量发行）。
+- `build_dist.py --package` 完成后会**删除组装树**——代码层更新不依赖
+  组装树，选项 3 先完整后代码层无时序耦合。
 - 冒烟一轮需要把组装树复制到非仓库路径（模拟机构装机环境，~80G）——菜单
   内可跳过（跳过须自行承担发版流程阶段 2 的缺口，操作员裁量）。
 """
@@ -339,72 +340,33 @@ def do_full_release(args, run_dir: Path) -> bool:
 
 # --------------------------------------------- 选项 2：增量更新包 --
 
-class BaselineInvalid(Exception):
-    """基线路径给了但无效（缺 BUILD_MANIFEST.json）——与空输入严格区分：
-    无效路径必须失败，绝不当跳过（R1 审查实证：静默跳过会让 --package
-    删掉组装树，重试须全量重组装）。"""
+def do_code_pack(args, run_dir: Path) -> bool:
+    """选项 2 主体：代码层固定集（免组装树）→ 更新器构建 → verify-only。
 
-
-def resolve_baseline(args, allow_empty: bool = False) -> Path | None:
-    """解析基线树：空输入 → None（取消/跳过意图）；路径无效 → BaselineInvalid。"""
-    hint = "空=跳过增量包，继续打包完整分卷" if allow_empty else "空=取消"
-    if args.baseline:
-        p = Path(args.baseline)
-    else:
-        raw = input(f"上一版 dist 树路径（如 D:\\smoke_update\\install_120；{hint}）：").strip().strip('"')
-        if not raw:
-            return None
-        p = Path(raw)
-    if not (p / "BUILD_MANIFEST.json").is_file():
-        print(f"[FAIL] 基线树无效（缺 BUILD_MANIFEST.json）：{p}")
-        raise BaselineInvalid(str(p))
-    return p
-
-
-def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
-                   empty_baseline_ok: bool = False):
-    """选项 2 主体：基线解析→pack-builder→更新器构建→verify-only。
-
-    返回 True=成功 / False=失败 / "skip"=用户输入空基线且 empty_baseline_ok
-    （仅选项 3 传该语义：跳过增量继续打包）。基线路径给了但无效一律 False。
+    包内容=代码层文件集（build_dist 复制清单同源推导，剔大载荷）+ 新
+    AUTOlive.exe + BUILD_MANIFEST 版本锚刷新——应用器/备份/回滚零改动兼容。
+    嵌入代码变更会要求 webui.dist 编译产物在场（缺则先跑 build_frontend.py）。
     """
-    to_tree = to_tree or portable_tree()
-    if not (to_tree / "BUILD_MANIFEST.json").is_file():
-        print(f"[FAIL] 新版组装树缺失：{to_tree}")
-        print("       增量 diff 需要新版组装树在场——先跑选项 1（或 3），")
-        print("       或把目标树指向解包后的新版树。注意：--package 完成后组装树会被删除。")
-        return False
-    try:
-        baseline = resolve_baseline(args, allow_empty=empty_baseline_ok)
-    except BaselineInvalid:
-        return False   # 基线路径无效：在打包前失败拦截（组装树还在，可重试）
-    if baseline is None:
-        # 契约保证 resolve_baseline 返回 None ⇔ 交互输入为空——明确的
-        # 跳过/取消意图，不存在「无效路径伪装成 None」的通道。
-        if empty_baseline_ok:
-            print("[跳过] 未提供基线树——跳过增量包，继续打包完整分卷。")
-            return "skip"
-        print("[取消] 未提供基线树。")
-        return False
-    bv = json.loads((baseline / "BUILD_MANIFEST.json").read_text(encoding="utf-8-sig")).get("version")
-    tv = json.loads((to_tree / "BUILD_MANIFEST.json").read_text(encoding="utf-8-sig")).get("version")
-    print(f"\n=== [incr] 增量包：{bv} → {tv}")
-    if str(bv) == str(tv):
-        print("[FAIL] 基线与目标版本相同——升号是增量更新的版本锚（先在 VERSION 升号并重新组装）。")
-        return False
+    cmd = [str(PYTHON), str(SCRIPTS / "build_code_update.py")]
     out_dir = Path(args.out) if args.out else (REPO / "dist")
-    ok = run_step(run_dir, "05-update-pack", "更新包构建（两树全量 SHA-256 diff→update.zip+清单）",
-                  [str(PYTHON), str(SCRIPTS / "build_update_pack.py"),
-                   "--from", str(baseline), "--to", str(to_tree),
-                   "--out", str(out_dir)])
-    if not ok:
+    if args.out:
+        cmd += ["--out", str(out_dir)]
+    if not run_step(run_dir, "05-code-pack", "代码层更新包（固定代码层文件集，免组装树）",
+                    cmd):
         return False
-    # build_updater.py 固定读仓库 dist\UPDATE_MANIFEST.json 取 toV 并把 exe 写
-    # 到仓库 dist——自定义 --out 时须先同步清单，再把 exe 暂存进 out_dir
-    #（否则更新器版本取错/分发目录缺件，R1 审查实证）。
+    ok = _update_exe_and_verify(run_dir, out_dir, pack_log="05-code-pack.log")
+    if ok:
+        print("[code-pack] 提示：发行完成后跑 "
+              "Scripts\\build_code_update.py --record-anchor 落锚（或打 release/<V> tag）。")
+    return ok
+
+
+def _update_exe_and_verify(run_dir: Path, out_dir: Path,
+                           pack_log: str = "05-code-pack.log") -> bool:
+    """更新包收尾三步（构建路径共用）：清单同步→更新器 exe→verify-only。"""
     manifest = out_dir / "UPDATE_MANIFEST.json"
     if not manifest.is_file():
-        tail(log_path(run_dir, "05-update-pack.log"), 5)
+        tail(log_path(run_dir, pack_log), 5)
         print(f"[FAIL] 未在 {out_dir} 找到 UPDATE_MANIFEST.json")
         return False
     repo_dist_manifest = REPO / "dist" / "UPDATE_MANIFEST.json"
@@ -426,8 +388,8 @@ def do_incremental(args, run_dir: Path, to_tree: Path | None = None,
                     [str(PYTHON), str(SCRIPTS / "updater" / "updater.py"),
                      "--cli", "--src", str(out_dir), "--verify-only"]):
         return False
-    print(f"\n[OK] 增量包就绪：{manifest}")
-    print(f"     分发三件：update.zip + UPDATE_MANIFEST.json + AUTOlive-{tv}-Update.exe")
+    print(f"\n[OK] 更新包就绪：{manifest}")
+    print(f"     分发三件：update.zip + UPDATE_MANIFEST.json + AUTOlive-{to_v}-Update.exe")
     return True
 
 
@@ -477,8 +439,8 @@ def ask_skip_build(args) -> bool:
 MENU_TEXT = """
 ==================== AUTOlive 发版菜单 ====================
   1) 完整发行版（组装→冒烟一轮→打包分卷+安装器→冒烟二轮）
-  2) 增量更新包（基线树 diff→update.zip+Update.exe→校验）
-  3) 完整+增量（先 1 后 2——增量在打包前做；基线留空=跳过增量只打包）
+  2) 代码层更新包（固定代码层文件集+新 exe→Update.exe——分钟级，免组装）
+  3) 完整发行版+代码层更新包（先 1 后 2——完整给新装机，更新包给已装机）
   Q) 退出
 当前 VERSION：{version}
 上次发行版：{last}
@@ -512,17 +474,13 @@ def menu_loop(args) -> int:
             ok = (do_build_and_smoke1(run_args, run_dir)
                   and do_package_and_smoke2(run_dir))
         elif choice == "2":
-            ok = do_incremental(args, run_dir)
+            ok = do_code_pack(run_args, run_dir)
         elif choice == "3":
-            # 时序：组装+冒烟一轮（组装树在场）→ 增量包 → 打包+冒烟二轮
-            #（--package 会删除组装树——增量必须在它之前；R1 审查实证）
-            # 空基线=跳过增量继续打包（用户实测缺陷修复：旧码在此整菜单退出）；
-            # 增量真失败仍终止。do_incremental 三态：True/False/"skip"。
-            if not do_build_and_smoke1(run_args, run_dir):
+            # 完整发行 + 代码层更新包：代码层不依赖组装树（无时序耦合）——
+            # 完整发行给未装机用户，代码层更新包给已装机用户（一次发行两态齐备）。
+            if not do_full_release(run_args, run_dir):
                 return 1
-            if do_incremental(run_args, run_dir, empty_baseline_ok=True) is False:
-                return 1
-            ok = do_package_and_smoke2(run_dir)
+            ok = do_code_pack(run_args, run_dir)
         else:
             print("无效选项。")
             continue
@@ -541,8 +499,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                         help="选项 1 复用已有 webui.dist（跳过 20-40min 编译）")
     parser.add_argument("--skip-smoke", action="store_true",
                         help="跳过冒烟一轮的组装树复制（缺口自负，默认不跳）")
-    parser.add_argument("--baseline", help="增量包基线 dist 树（选项 2/3）")
-    parser.add_argument("--out", help="增量包输出目录（默认仓库 dist）")
+    parser.add_argument("--out", help="更新包输出目录（默认仓库 dist）")
     return parser.parse_args(argv)
 
 
