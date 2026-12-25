@@ -1,0 +1,9 @@
+{
+ "releases": {
+  "1.2.1": {
+   "commit": "91c958d6",
+   "date": "2026-12-24",
+   "note": "1.2.1 BUILD_MANIFEST source_commit（构建日志 20261224_134828 实证，手工补录）"
+  }
+ }
+}
