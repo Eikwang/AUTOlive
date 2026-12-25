@@ -594,3 +594,61 @@ def test_ensure_serve_data_root_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(pl, "get_realface_dir", lambda: str(tmp_path / "realface"))
     with pytest.raises(FileNotFoundError, match="数据根"):
         TrainPipeline._ensure_serve_data(str(char_root), "WY")
+
+
+# ---------- 编译保护双态预检（2026-12-25 训练驱动编译批） ----------
+
+
+def _make_realface_copy(tmp_path, compiled_only: bool):
+    """构造 realface 运行副本最小结构：compiled_only=True 时源码已删仅 .pyd 在位。"""
+    rf = tmp_path / "rf"
+    d = rf / "data_preprocess" / "data_preprocess_for_train"
+    d.mkdir(parents=True)
+    if compiled_only:
+        (d / "run_preprocess.cp312-win_amd64.pyd").write_bytes(b"stub")
+    else:
+        (d / "run_preprocess.py").write_text("# src", encoding="utf-8")
+    return rf
+
+
+def _pipeline_for_realface(tmp_path, rf):
+    p = TrainPipeline(
+        config_data={"realface_realtime": {}}, video_dir=str(tmp_path / "videos"),
+        role_name="x",
+    )
+    (tmp_path / "videos" / "original_videos").mkdir(parents=True, exist_ok=True)
+    p.realface_dir = str(rf)
+    p.interpreter = str(tmp_path / "python.exe")
+    (tmp_path / "python.exe").write_bytes(b"stub")
+    return p
+
+
+def test_preflight_realface_compiled_state_ok(tmp_path, monkeypatch):
+    """编译态（源码零残留仅 .pyd）预检不得误报"RealFace 运行副本缺失"。"""
+    import shutil as _sh
+    from collections import namedtuple
+    p = _pipeline_for_realface(tmp_path, _make_realface_copy(tmp_path, True))
+    monkeypatch.setattr("utils.train_streamer.pipeline.TrainPipeline._check_gpu_conflict",
+                        lambda self: None)
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(_sh, "disk_usage", lambda path: usage(1, 0, 100 << 30))
+    assert p.preflight() is None
+
+
+def test_preflight_realface_source_state_ok(tmp_path, monkeypatch):
+    """开发态（源码 .py 在位）预检维持原语义——双态等价。"""
+    import shutil as _sh
+    from collections import namedtuple
+    p = _pipeline_for_realface(tmp_path, _make_realface_copy(tmp_path, False))
+    monkeypatch.setattr("utils.train_streamer.pipeline.TrainPipeline._check_gpu_conflict",
+                        lambda self: None)
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(_sh, "disk_usage", lambda path: usage(1, 0, 100 << 30))
+    assert p.preflight() is None
+
+
+def test_preflight_realface_copy_missing_still_fails(tmp_path, monkeypatch):
+    """源码与 .pyd 全缺 → 维持"运行副本缺失"拦截（防判据放宽成永久放行）。"""
+    p = _pipeline_for_realface(tmp_path, tmp_path / "empty_rf")
+    msg = p.preflight()
+    assert msg is not None and "运行副本缺失" in msg

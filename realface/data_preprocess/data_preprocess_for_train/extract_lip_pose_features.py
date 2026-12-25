@@ -224,7 +224,7 @@ def find_ckpt_path():
     )
 
 
-def main(base_dir, gpu_id=0, force=False, batch_size=1):
+def extract_lip_pose_from_lmdb(base_dir, gpu_id=0, force=False, batch_size=1):
     """
     从 LMDB 提取每帧的 lip 和 pose 特征
 
@@ -297,13 +297,19 @@ def main(base_dir, gpu_id=0, force=False, batch_size=1):
     print(f'\n==> Done! {success} processed, {fail} failed')
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(description='从 LMDB 提取 lip 和 pose 特征')
     parser.add_argument('--base_dir', type=str, required=True, help='数据集主目录（如 HDTF）')
     parser.add_argument('--gpu_id', type=int, default=0, help='GPU ID')
     parser.add_argument('--force', action='store_true', help='强制重新处理已有文件')
     parser.add_argument('--batch_size', type=int, default=32,
                         help='每批处理的帧数 (默认 32, 显存不足可降到 8/16)')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    main(args.base_dir, args.gpu_id, args.force, batch_size=args.batch_size)
+    extract_lip_pose_from_lmdb(args.base_dir, args.gpu_id, args.force,
+                               batch_size=args.batch_size)
+
+
+if __name__ == '__main__':
+    main()

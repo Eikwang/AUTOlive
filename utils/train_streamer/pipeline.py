@@ -30,6 +30,10 @@ from typing import Optional
 
 from utils.my_log import logger
 from utils import alarm_notifier
+from utils.realface_realtime.runtime import (  # noqa: F401  (编译保护双入口)
+    training_launch_cmd,
+    training_script_present,
+)
 
 # 模块级训练状态（frontend/main.py start_programs 检测训练中标志用）
 training_running = False
@@ -377,7 +381,11 @@ class TrainPipeline:
                 f"fix=确认仓库根 runtime312\\python.exe 在位（python Scripts/migrate_runtime_check.py --dry-run 校验迁移）；"
                 f"或在 realface_runtime.json 记忆一个可用解释器路径"
             )
-        if not os.path.isfile(os.path.join(self.realface_dir, "data_preprocess", "data_preprocess_for_train", "run_preprocess.py")):
+        # 运行副本存在性：源码 .py 或编译态 .pyd 任一在位（2026-12-25 训练驱动
+        # 编译批：发行包内预处理/训练驱动脚本为零源码 .pyd 形态）
+        if not training_script_present(
+                self.realface_dir,
+                "data_preprocess/data_preprocess_for_train/run_preprocess.py"):
             return (
                 f"problem=RealFace 运行副本缺失：{self.realface_dir}。"
                 f"cause=尚未执行复制；fix=运行 Scripts/copy_realface.py 一键复制脚本"
@@ -675,9 +683,12 @@ class TrainPipeline:
             if 1 in self.stages:
                 self.current_stage = 1
                 self._write_progress(1, "running")
-                # -u：非 tty stdout 默认块缓冲，无 -u 时逐行回显会延迟到缓冲满
-                cmd = [self.interpreter, "-u", "data_preprocess/data_preprocess_for_train/run_preprocess.py",
-                       "--base_dir", self.video_dir]
+                # 双入口拉起（2026-12-25 训练驱动编译批）：编译态 -c 直调 main()，
+                # 开发态按文件路径源码执行（-u 保留，回显语义不变）
+                cmd = training_launch_cmd(
+                    self.interpreter, self.realface_dir,
+                    "data_preprocess/data_preprocess_for_train/run_preprocess.py",
+                    ["--base_dir", self.video_dir])
                 ok = self._run_step(cmd, 1)
                 self._cleanup_after_step(self._last_proc, 1)
                 if not ok or self._cleanup_timed_out:
@@ -693,11 +704,13 @@ class TrainPipeline:
                 # --datapath 语义=预处理产物根（train_fine_tune 在其下找 count/
                 # 子目录；facemark 取其同级目录）——原传 role_name 相对名在
                 # realface cwd 下不存在必 FileNotFoundError（2026-10-15 实测）
-                cmd = [self.interpreter, "-u", "train_fine_tune.py",
-                       "--datapath", self.video_dir,
-                       "--exp_name", self.role_name,
-                       "--only_fine_tune_dec",
-                       "--iter", str(self.iter_count)]
+                cmd = training_launch_cmd(
+                    self.interpreter, self.realface_dir,
+                    "train_fine_tune.py",
+                    ["--datapath", self.video_dir,
+                     "--exp_name", self.role_name,
+                     "--only_fine_tune_dec",
+                     "--iter", str(self.iter_count)])
                 ok = self._run_step(cmd, 2)
                 self._cleanup_after_step(self._last_proc, 2)
                 if not ok or self._cleanup_timed_out:
@@ -724,10 +737,12 @@ class TrainPipeline:
                 self._write_progress(3, "running")
                 eval_out = "tools/eval_results"
                 # --datapath 同阶段 2 语义=产物根（eval_finetune 同样在其下找 count/）
-                cmd = [self.interpreter, "-u", "tools/eval_finetune.py",
-                       "--cand-ckpt", self._ckpt_rel,
-                       "--datapath", self.video_dir,
-                       "--out-dir", eval_out]
+                cmd = training_launch_cmd(
+                    self.interpreter, self.realface_dir,
+                    "tools/eval_finetune.py",
+                    ["--cand-ckpt", self._ckpt_rel,
+                     "--datapath", self.video_dir,
+                     "--out-dir", eval_out])
                 if not self._run_step(cmd, 3):
                     message = "评估执行失败，详见日志"
                     self._write_progress(3, "failed")
@@ -778,11 +793,13 @@ class TrainPipeline:
                     return
                 # --data_path 同语义=产物根（Audio2LipDataset 在其下找
                 # lmdb_features/ 与 lmdb/，均为阶段 1 产物）
-                cmd = [self.interpreter, "-u", "train/train_audio2mouth.py",
-                       "--data_path", self.video_dir,
-                       "--resume_ckpt", self._ckpt_rel,
-                       "--audio2lip_ckpt", "ckpts/Audio2Lip.pt",
-                       "--exp_name", self.role_name] + a2m_args
+                cmd = training_launch_cmd(
+                    self.interpreter, self.realface_dir,
+                    "train/train_audio2mouth.py",
+                    ["--data_path", self.video_dir,
+                     "--resume_ckpt", self._ckpt_rel,
+                     "--audio2lip_ckpt", "ckpts/Audio2Lip.pt",
+                     "--exp_name", self.role_name] + a2m_args)
                 ok = self._run_step(cmd, 4)
                 self._cleanup_after_step(self._last_proc, 4)
                 if not ok or self._cleanup_timed_out:

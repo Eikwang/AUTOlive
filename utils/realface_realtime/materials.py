@@ -617,16 +617,20 @@ def _publish_sync(config: dict, video_path: str, segment: str,
 
     if lip_flag:
         _set_task(stage="预处理（拆帧+人脸检测，耗时与视频长度成正比）")
-        script = os.path.join(ed_root, "data_preprocess", "data_preprocess_for_train",
-                              "crop_head_video.py")
-        if not os.path.isfile(script):
+        # 双入口拉起（2026-12-25 训练驱动编译批）：编译态 -c 直调 main()，
+        # 开发态按文件路径源码执行；存在性判据含 .pyd 标记（编译包零源码）
+        from utils.realface_realtime.runtime import (training_launch_cmd,
+                                                     training_script_present)
+        _crop_rel = "data_preprocess/data_preprocess_for_train/crop_head_video.py"
+        if not training_script_present(ed_root, _crop_rel):
             raise MaterialError(
-                "problem=预处理脚本缺失；cause=" + script +
+                "problem=预处理脚本缺失；cause=" + os.path.join(ed_root, _crop_rel) +
                 "；fix=运行 scripts/copy_realface.py 补齐 RealFace 运行副本")
-        cmd = [interpreter, "-u", script, stage,
-               "--device", device, "--num_workers", "4",
-               "--output_size", "256", "--output_format", "jpg",
-               "--longest_edge", "1920", "--detect_interval", "3"]
+        cmd = training_launch_cmd(interpreter, ed_root, _crop_rel,
+                                  [stage,
+                                   "--device", device, "--num_workers", "4",
+                                   "--output_size", "256", "--output_format", "jpg",
+                                   "--longest_edge", "1920", "--detect_interval", "3"])
         proc = subprocess.run(cmd, cwd=ed_root, env=env,
                               capture_output=True, text=True, encoding="utf-8",
                               errors="replace")
@@ -675,12 +679,11 @@ def _publish_sync(config: dict, video_path: str, segment: str,
     #      由服务端加载期掩码兜底（AUTO-5 方案 B）；gaze 失败推理端回落实时
     #      landmark 数学（沿训练链 _SERVE_DATA_OPTIONAL 语义）。
     if lip_flag:
-        occl_script = os.path.join(ed_root, "data_preprocess",
-                                   "data_preprocess_for_train", "mark_occlusion.py")
-        if os.path.isfile(occl_script):
+        occl_rel = "data_preprocess/data_preprocess_for_train/mark_occlusion.py"
+        if training_script_present(ed_root, occl_rel):
             _set_task(stage="预处理（遮挡整形）")
             proc = subprocess.run(
-                [interpreter, "-u", occl_script, stage],
+                training_launch_cmd(interpreter, ed_root, occl_rel, [stage]),
                 cwd=ed_root, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace")
             if proc.returncode != 0:
@@ -694,12 +697,12 @@ def _publish_sync(config: dict, video_path: str, segment: str,
             _publish_log(f"seg={segment} mark_occlusion.py 缺失（跳过遮挡整形，"
                          "服务端加载期掩码兜底）", error=True)
 
-        gaze_script = os.path.join(ed_root, "data_preprocess",
-                                   "data_preprocess_for_train", "prepare_gaze_data.py")
-        if os.path.isfile(gaze_script):
+        gaze_rel = "data_preprocess/data_preprocess_for_train/prepare_gaze_data.py"
+        if training_script_present(ed_root, gaze_rel):
             _set_task(stage="预处理（视线/眨眼数据）")
             proc = subprocess.run(
-                [interpreter, "-u", gaze_script, "--asset_dir", stage],
+                training_launch_cmd(interpreter, ed_root, gaze_rel,
+                                    ["--asset_dir", stage]),
                 cwd=ed_root, env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace")
             if proc.returncode != 0:

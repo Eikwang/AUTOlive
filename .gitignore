@@ -334,6 +334,9 @@ realface/runtime312/
 realface/test_data/
 realface/tools/
 realface/ckpt_models/
+# 代码保护编译产物（Nuitka --module；开发树本地调试用，不入库）
+realface/**/*.cp312-win_amd64.pyd
+realface/**/*.pyi
 realface/ckpt_models/
 realface/realtime_serve/weights/
 realface/realtime_serve/*.log

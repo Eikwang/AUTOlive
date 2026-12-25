@@ -168,7 +168,7 @@ def find_lmdb_path(base_dir):
     return lmdb_path
 
 
-def main(base_dir, num_workers=8):
+def extract_bbox_from_lmdb(base_dir, num_workers=8):
     """
     从 LMDB 提取每帧的人脸 bbox（S3FD）
 
@@ -215,10 +215,15 @@ def main(base_dir, num_workers=8):
     print(f"Done: {success} processed, {fail} failed")
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(description="从 LMDB 提取人脸 bbox（S3FD）")
     parser.add_argument("--base_dir", type=str, required=True, help="数据集主目录（如 HDTF）")
     parser.add_argument("--num_workers", type=int, default=8, help="工作进程数")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    main(args.base_dir, args.num_workers)
+    extract_bbox_from_lmdb(args.base_dir, args.num_workers)
+
+
+if __name__ == '__main__':
+    main()
