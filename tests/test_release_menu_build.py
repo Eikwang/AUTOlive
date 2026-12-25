@@ -187,6 +187,13 @@ def test_code_pack_menu_wiring():
     assert "do_incremental" not in text, "树对树增量已随菜单退役"
 
 
+def test_update_exe_single_file_wiring():
+    """单文件自包含形态接线：更新器构建带 --embed-payload（载荷嵌入）。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    assert '--embed-payload' in text, "菜单构建更新器必须嵌载荷（用户裁决：单文件）"
+    assert "载荷嵌入" in text
+
+
 # --------------------------------------------------- 上次发行版探测 --
 
 def test_last_release_info_scans_dist(rm, monkeypatch, tmp_path):

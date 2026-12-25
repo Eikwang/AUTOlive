@@ -372,8 +372,11 @@ def _update_exe_and_verify(run_dir: Path, out_dir: Path,
     repo_dist_manifest = REPO / "dist" / "UPDATE_MANIFEST.json"
     if manifest.resolve() != repo_dist_manifest.resolve():
         shutil.copyfile(manifest, repo_dist_manifest)   # 默认 out=dist 时为同一文件，跳过
-    if not run_step(run_dir, "06-update-exe", "更新器 exe 构建（AUTOlive-<toV>-Update.exe，requireAdministrator）",
-                    [str(PYTHON), str(SCRIPTS / "build_updater.py")]):
+    # 单文件自包含形态（用户裁决）：载荷（清单+zip）嵌入 Update.exe——
+    # 用户下载一个 exe 即可更新；同目录 zip 三件保留为 CLI 可选形态。
+    if not run_step(run_dir, "06-update-exe", "更新器单文件构建（载荷嵌入 AUTOlive-<toV>-Update.exe，requireAdministrator）",
+                    [str(PYTHON), str(SCRIPTS / "build_updater.py"),
+                     "--embed-payload", str(out_dir)]):
         return False
     to_v = json.loads(manifest.read_text(encoding="utf-8-sig")).get("to_version")
     exe_src = REPO / "dist" / f"AUTOlive-{to_v}-Update.exe"

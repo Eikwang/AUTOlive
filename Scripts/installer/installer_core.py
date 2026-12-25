@@ -57,6 +57,8 @@ def find_manifest(src_dir: Path) -> Path | None:
 def missing_volumes(src_dir: Path, manifest: dict) -> list:
     """分卷齐全性检查（只查存在性，不读内容）——缺卷返回文件名清单
     （装机端据此精确提示重下哪卷，而不是把用户推回手动选择页）。"""
+    if not manifest.get("volumes"):
+        return []   # 单 zip 形态无分卷概念（zip 完整性由 zip_sha256 承载）
     return [p.name for p in volume_paths(src_dir, manifest) if not p.is_file()]
 
 

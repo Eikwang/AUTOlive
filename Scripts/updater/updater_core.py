@@ -38,11 +38,17 @@ if str(_SCRIPTS) not in sys.path:
 try:
     from installer import installer_core as ic  # noqa: E402
 except ImportError:
-    import importlib.util as _ilu
-    _spec = _ilu.spec_from_file_location(
-        "installer_core", _SCRIPTS / "installer" / "installer_core.py")
-    ic = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(ic)
+    # 冻结形态（Nuitka onefile）：'installer' 包经动态 sys.path 解析、静态
+    # 不可见 → 未编译进 exe（R1 取证实证 ModuleNotFoundError→静默 exit=1）。
+    # 构建侧经 --include-module=installer_core + PYTHONPATH 编入顶层模块名。
+    try:
+        import installer_core as ic  # noqa: E402
+    except ImportError:
+        import importlib.util as _ilu
+        _spec = _ilu.spec_from_file_location(
+            "installer_core", _SCRIPTS / "installer" / "installer_core.py")
+        ic = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(ic)
 
 CHUNK = ic.CHUNK
 BS = chr(92)  # backslash（路径归一用）
@@ -50,6 +56,7 @@ UpdateError = ic.InstallError
 VolumeSpanReader = ic.VolumeSpanReader
 _safe_target = ic._safe_target
 _sha256_file = ic._sha256_file
+missing_volumes = ic.missing_volumes   # 分卷齐全性（#23 同源单点）
 
 DEFAULT_INSTALL_DIR = r"C:\AUTOlive"
 MANIFEST_NAME = "UPDATE_MANIFEST.json"

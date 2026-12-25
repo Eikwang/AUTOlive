@@ -86,6 +86,7 @@ def nuitka_args(no_uac: bool = False, tk_dlls: list | None = None) -> list:
         # requireAdministrator：C 盘根建目录 + 全局快捷方式（安装器常规 UAC 行为）
         *([] if no_uac else ["--windows-uac-admin"]),
         "--assume-yes-for-downloads",
+        "--include-module=installer_core",
         *[f"--include-data-files={p}={p.name}" for p in dlls],
         f"--output-dir={BUILD_DIR.name}",
         f"--output-filename={EXE_NAME}",
@@ -108,9 +109,12 @@ def build(no_uac: bool = False) -> int:
         print("       conda 布局应位于 runtime312\\Library\\bin——缺了它们"
               "编译产物双击必无响应（1.2.1 实证）。请检查 runtime 完整性。")
         return 1
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO / "Scripts" / "installer") + os.pathsep + \
+        env.get("PYTHONPATH", "")
     cmd = [sys.executable, "-m", "nuitka"] + nuitka_args(no_uac, dlls)
     print("[build] $ " + " ".join(cmd))
-    rc = subprocess.run(cmd, cwd=str(REPO)).returncode
+    rc = subprocess.run(cmd, cwd=str(REPO), env=env).returncode
     if rc != 0:
         print(f"[build][FAIL] nuitka 退出码 {rc}")
         return rc
