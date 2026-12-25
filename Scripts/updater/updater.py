@@ -65,7 +65,12 @@ except Exception as _tk_exc:  # noqa: BLE001 —— 1.2.1 根因正是这一步
     sys.exit(3)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import updater_core as core  # noqa: E402
+try:
+    import updater_core as core  # noqa: E402
+except Exception as _core_exc:  # noqa: BLE001 —— import 期失败必须可诊断（R1 实证）
+    _lp = _startup_diag_log(_core_exc)
+    print(f"[update][FAIL] 核心组件加载失败：{_core_exc}（诊断：{_lp}）")
+    sys.exit(3)
 
 APP_TITLE = "AUTOlive 更新器"
 
@@ -126,22 +131,30 @@ class UpdaterApp:
         self.cancel = threading.Event()
         self.worker: threading.Thread | None = None
         self.ui_queue: queue.Queue = queue.Queue()
-        self.src_dir = self._autodetect_src()
+        self.src_dir, self.src_missing = self._autodetect_src()
         self._welcome_active = True
         self._build_welcome()
         self.root.after(100, self._poll_queue)
 
-    def _autodetect_src(self) -> Path | None:
-        here = _exe_base_dir()   # onefile 下 __file__/executable 都是临时解包目录
-        for cand in (here, Path.home() / "Downloads", Path.home() / "Desktop"):
+    def _autodetect_src(self) -> tuple:
+        """分卷自动发现（单文件形态解包目录首位）：命中=清单在场+逐卷齐全；
+        缺卷如实报缺哪卷，不静默降级手动页（与安装器同口径，#23）。"""
+        # 首位候选=onefile 解包目录（__file__ 所在处）——单文件自包含形态的
+        # 内嵌载荷（UPDATE_MANIFEST.json + update.zip 随解包落此，随进程清理）。
+        for cand in (Path(__file__).resolve().parent,
+                     _exe_base_dir(),
+                     Path.home() / "Downloads", Path.home() / "Desktop"):
             try:
-                if core.find_pack(cand):
-                    return cand
+                mp = core.find_pack(cand)
+                if not mp:
+                    continue
+                m = core.load_manifest(mp)
+                return cand, core.missing_volumes(cand, m)
             except core.UpdateError:
                 continue
             except OSError:
                 continue
-        return None
+        return None, []
 
     def _build_welcome(self):
         self.page = tk.Frame(self.root, padx=16, pady=12)
@@ -162,12 +175,41 @@ class UpdaterApp:
             "如更新中断或失败，会自动回滚到更新前状态，可放心重试。"
         )).pack(anchor="w", pady=(6, 10))
 
-        row = tk.Frame(self.page)
-        row.pack(fill="x", pady=2)
-        tk.Label(row, text="更新包目录：").pack(side="left")
         self.src_var = tk.StringVar(value=str(self.src_dir or ""))
-        tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
-        tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
+        self.src_lbl = None
+        if self.src_dir is not None and not self.src_missing:
+            # 更新数据已定位：免选页——用户只选安装目录；保留「更改」入口防呆。
+            if self.src_dir == Path(__file__).resolve().parent:
+                loc_txt = "更新数据已内置于本程序（单文件形态，无需另下数据包）"
+            else:
+                loc_txt = f"已自动定位更新包：{self.src_dir}"
+            self.src_lbl = tk.Label(self.page, justify="left", anchor="w",
+                                    foreground="#207020", text=loc_txt)
+            self.src_lbl.pack(anchor="w")
+            row = tk.Frame(self.page)
+            row.pack(fill="x", pady=2)
+            tk.Button(row, text="更改更新包位置…",
+                      command=self._pick_src).pack(anchor="w")
+        else:
+            if self.src_dir is not None and self.src_missing:
+                tk.Label(self.page, justify="left", anchor="w",
+                         foreground="#b02020",
+                         text="已定位到更新包目录，但缺少文件："
+                              + "、".join(self.src_missing)
+                              + "\n请补齐后重试，或手动定位完整目录。"
+                         ).pack(anchor="w")
+            else:
+                tk.Label(self.page, justify="left", anchor="w",
+                         foreground="#b02020",
+                         text="未在本程序旁找到更新数据（单文件形态应自带；"
+                              "同目录分发需含 UPDATE_MANIFEST.json + zip），"
+                              "请手动定位更新包目录。"
+                         ).pack(anchor="w")
+            row = tk.Frame(self.page)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text="更新包目录：").pack(side="left")
+            tk.Entry(row, textvariable=self.src_var, width=48).pack(side="left", padx=4)
+            tk.Button(row, text="浏览…", command=self._pick_src).pack(side="left")
 
         row2 = tk.Frame(self.page)
         row2.pack(fill="x", pady=(6, 2))
@@ -201,6 +243,11 @@ class UpdaterApp:
             self.dst_var.set(d)
 
     def _refresh_info(self):
+        if getattr(self, "src_lbl", None) is not None:
+            self.src_lbl.config(
+                text=(f"已自动定位更新包：{self.src_var.get() or '（未定位）'}"
+                      if self.src_var.get() != str(Path(__file__).resolve().parent)
+                      else "更新数据已内置于本程序（单文件形态）"))
         try:
             m = core.load_manifest(core.find_pack(self.src_var.get()))
             ok, need, free = core.check_space(self.dst_var.get(), m)
@@ -218,7 +265,11 @@ class UpdaterApp:
             return
         ok = True
         try:
-            core.load_manifest(core.find_pack(self.src_var.get()))
+            m = core.load_manifest(core.find_pack(self.src_var.get()))
+            if core.missing_volumes(self.src_var.get(), m):
+                ok = False   # 缺件不得开跑——精确提示重下/补齐
+            if m.get("volumes") is None and                     not (Path(self.src_var.get()) / m["zip"]).is_file():
+                ok = False   # 单 zip 形态：zip 缺失同缺卷（缺件不开跑）
             if not self.dst_var.get().strip():
                 ok = False
         except core.UpdateError:
