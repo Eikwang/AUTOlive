@@ -1347,16 +1347,6 @@
             "enabled": true
           },
           {
-            "name": "本地路径访问",
-            "tab_key": "local_dir_endpoint",
-            "enabled": true
-          },
-          {
-            "name": "配置模板",
-            "tab_key": "config_template",
-            "enabled": true
-          },
-          {
             "name": "账号管理",
             "tab_key": "account_manage",
             "enabled": true

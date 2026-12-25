@@ -71,25 +71,29 @@ class TestConfigItemDataStructure:
         from frontend.ui.components.config_helper import get_config_items
         assert get_config_items is not None
 
-    def test_get_config_items_returns_dict(self):
+    def test_get_config_items_returns_dict(self, tmp_path):
         """测试 get_config_items 返回字典"""
-        # Given: 配置实例
-        # When: 调用 get_config_items
-        # Then: 返回字典
+        # Given: 配置实例（2026-12-25 批写者隔离：init_config 会 _ensure_defaults
+        # 落盘——以 example 模板副本替代 cwd 相对真实 config.json，参照
+        # 52955e11 choreo 写者隔离先例）
+        import shutil
         from frontend.config.settings import init_config
         from frontend.ui.components.config_helper import get_config_items
-        config = init_config("config.json")
+        cfg_file = tmp_path / "config.json"
+        shutil.copyfile("config.example.json", cfg_file)
+        config = init_config(str(cfg_file))
         items = get_config_items("common_config")
         assert isinstance(items, dict)
 
-    def test_get_config_items_returns_empty_for_unknown(self):
+    def test_get_config_items_returns_empty_for_unknown(self, tmp_path):
         """测试 get_config_items 对未知功能返回空字典"""
-        # Given: 配置实例
-        # When: 调用 get_config_items
-        # Then: 返回空字典
+        # Given: 配置实例（写者隔离同上：模板副本落 tmp）
+        import shutil
         from frontend.config.settings import init_config
         from frontend.ui.components.config_helper import get_config_items
-        config = init_config("config.json")
+        cfg_file = tmp_path / "config.json"
+        shutil.copyfile("config.example.json", cfg_file)
+        config = init_config(str(cfg_file))
         items = get_config_items("unknown_function")
         assert items == {}
 

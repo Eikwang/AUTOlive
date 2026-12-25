@@ -108,10 +108,21 @@ def _run_start_tray(monkeypatch, *, run=None, exit_fn=None, fire_idle_after=None
         wfmod.NotifyIcon.throw_in_ctor = True
     sd = _build_fake_sd()
     _register_fake_modules(wfmod, sd)
+    # T7b 污染纪律（2026-12-25 批补刀）：frontend* 模块键快照恢复 + sys.path
+    # 还原——此处裸 del sys.modules['frontend*']（fresh import 需求）会把
+    # frontend.main 换成新副本且不还原，后续测试对 "frontend.main.<attr>" 的
+    # monkeypatch 全部落在新副本上，而既有类对象（AutoliveApp 等）仍解析原
+    # 模块全局——test_status_bar 报警桩脱靶全量红即此（幽灵模块=幽灵类同构
+    # 教训，2026-10-29 gsv 崩穿先例）。REPO/frontend 的 sys.path 插入同理，
+    # 不移除会让裸名导入链分叉。
+    _saved_front = {k: v for k, v in sys.modules.items() if k.startswith("frontend")}
+    _path_entry = str(REPO / "frontend")
+    _had_path = _path_entry in sys.path
     try:
-        for m in [k for k in list(sys.modules) if k.startswith("frontend")]:
+        for m in _saved_front:
             del sys.modules[m]
-        sys.path.insert(0, str(REPO / "frontend"))
+        if not _had_path:
+            sys.path.insert(0, _path_entry)
         import frontend.tray as tray
         monkeypatch.setattr(tray, "_STATE",
                             {"context": None, "thread": None, "started": False})
@@ -134,6 +145,11 @@ def _run_start_tray(monkeypatch, *, run=None, exit_fn=None, fire_idle_after=None
         for m in ("System.Windows.Forms", "System.Windows", "System.Drawing",
                   "System", "clr", "pythonnet"):
             sys.modules.pop(m, None)
+        if not _had_path and _path_entry in sys.path:
+            sys.path.remove(_path_entry)
+        # 原模块对象身份还原（fresh import 期间产生的新副本键一并覆盖回快照）
+        for k, v in _saved_front.items():
+            sys.modules[k] = v
 
 
 def test_run_failure_after_context_returns_false(monkeypatch):

@@ -384,7 +384,7 @@ class TestCooldownInScoreSegment:
         first = {"platform": "dy", "username": "小明"}
         th.process_data(first, "entrance")
         wait_ctx(first)
-        _wait_dispatch(fake)
+        _wait_dispatch(fake, expect_announce=True)  # 首条播报结果也落定（异步挂载点晚到会污染下方 clear 后的断言，2026-12-25 全量竞态实证）
         assert db.fetch_one("SELECT integral, view_num FROM integral") == (1, 1)
 
         fake.config.mapping["integral"]["entrance"].update(

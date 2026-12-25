@@ -504,7 +504,14 @@ class TestT10VoiceTalkChain:
         src = _src("utils/asr_engine.py")
         assert "HF_ENDPOINT" in src and "hf-mirror.com" in src  # 镜像（上游脚本同款）
         # 本地模型探测：faster-whisper-large-v3-turbo-ct2（项目资产，非配置的 small）
+        # （2026-12-25 批环境缺项定性：fw/funasr 模型为装机资产不入库
+        # （.gitignore models/faster-whisper-*、models/iic 等）——fresh
+        # worktree 无模型目录，本地探测断言仅装机环境有效）
         fw = _local_fw_model_dir()
+        if not (fw and "large-v3-turbo" in os.path.basename(fw)):
+            pytest.skip(
+                "环境缺项：faster-whisper-large-v3-turbo-ct2 本地模型未随库"
+                "（装机资产不入库）——本地模型探测守卫需装机环境；源级镜像断言已在上文验证")
         assert fw and "large-v3-turbo" in os.path.basename(fw)
         # FunASR zh 路径：paraformer/vad/punc 全部解析到本地目录
         zh = _funasr_model_paths("zh")

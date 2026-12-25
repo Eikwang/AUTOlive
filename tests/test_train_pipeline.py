@@ -90,6 +90,14 @@ def test_get_interpreter_delegates_candidate_chain(tmp_path, monkeypatch):
     assert get_interpreter({"realface_realtime": {}}) == "SENTINEL"
     monkeypatch.undo()
     # ② 真实链：legacy 指向不存在文件→忽略→记忆→仓库根（真机在位）兜底
+    # （2026-12-25 批环境前置收口：仓库根 runtime312 与外部 D:\AI\RealFace
+    # 均为装机产物，fresh worktree 两处皆缺——候选链尾桩定为临时文件，
+    # 回退逻辑本身照常全链走真，不再依赖装机解释器在场）
+    fallback = tmp_path / "stub_runtime312" / "python.exe"
+    fallback.parent.mkdir(parents=True, exist_ok=True)
+    fallback.write_bytes(b"")
+    import utils.resource_paths as _rp
+    monkeypatch.setattr(_rp, "_EXTERNAL_REALFACE_RUNTIME", str(fallback))
     r = get_interpreter({"realface_realtime": {"interpreter_path": str(tmp_path / "nope.exe")}})
     assert r and os.path.isfile(r), f"legacy 失效应回退仓库根: {r}"
 

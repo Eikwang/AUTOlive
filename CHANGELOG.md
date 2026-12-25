@@ -69,7 +69,49 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 - 文档同步：发版流程阶段 1.5（名单/入口适配/残留口径/代价）、装机指南
   附录 A1（训练驱动脚本明文→全编译，残留=train/ 支撑包与 datasets）。
 
-### 2026-12-25（手动切换画面独立版块 + 视线修正 off 启动崩溃根修批）
+### 2026-12-25（预存测试失败清理批：worktree 全量 60 failed + 4 errors → 0 failed / 0 errors 三连跑全绿）
+
+- **收口结果**：fresh worktree 环境（runtime312 解释器）全量回归从
+  60 failed + 4 errors（2026-12-25 run1 实测，全部预存失败）收口为
+  **0 failed / 0 errors**，3 次连跑同集（3714 passed / 112 skipped，每条
+  skip 带 reason）。新基线口径与装机环境缺项清单入 docs/开发环境搭建.md §6，
+  对账基线 tests/_baseline_known_failures.json 置空集。
+- **测试环境三纪律收口（conftest，52955e11/T7b 延续）**：①首启零配置镜像
+  ——会话起 root 无 config.json 时以 config.example.json 复制落位（webui.py
+  bootstrap #5 同语义；原先全量 run 中途由 init_config 写者意外生成缺省
+  config 造成「先红后绿」假象，实测 config.json 在 84% 进度处才落盘）；
+  ②config.json 写者隔离——task_02/task_08 的 init_config 写者改落 tmp 模板
+  副本，cwd 相对真实 config.json 零写面；③torch/cv2 快照恢复不再回删真模块
+  ——lazy import 的真 torch 被删键后二次 import 会 TORCH_LIBRARY 双重注册崩
+  （gsv module fixture 4 errors 实证，单文件可复现）。
+- **幽灵模块污染根治（test_r2_tray_17）**：_run_start_tray 裸
+  `del sys.modules['frontend*']` + sys.path 插入不还原，frontend.main 被
+  换成新副本——后续测试 monkeypatch（如 test_status_bar 报警桩）全脱靶，
+  全量序 test_monitor_peripheral_death_module_alarm 稳定红（单文件绿）。
+  改快照恢复后身份稳定，脱靶消失（幽灵类同构教训，2026-10-29 gsv 先例）。
+- **db 连接池线程泄漏根治（utils/db.py）**：每 SQLiteDB 实例派生一个
+  while True 永不退出的清理线程，全量套件累计 2600+ 残留守护线程，
+  teardown 期与 pytest 输出捕获竞态偶发挂死（pytest-timeout 180s 全进程
+  杀，run2/run5 两证，同坠 test_integral_window_semantics teardown）。
+  根修：`_stop_cleaner` 事件 + close_all 置位自然退出；收尾日志移出
+  `_lock` 临界区消解锁序交叉。附带全量耗时 9:15 → 5:01。
+- **环境缺项 skip 收口（每条带 reason，装机产物不入库）**：fastrag-python
+  vendored 源（test_fastrag_stream 4 类 + FastragSystemRole）、apps/gpt-sovits
+  GSV fork 源（gsv 守卫 5 项）、apps/rvc fork i18n、faster-whisper 本地模型、
+  realface/ckpts 装机 junction、config.json 部署现值快照（alloc 现值守卫）
+  ——fresh worktree skip，装机环境实跑。
+- **真缺陷修复两例**：①config.example.json 系统设置组残留两个死入口
+  （local_dir_endpoint/config_template，tab_mapping 已无对应页）——漂移
+  守卫（test_task_07_new TestDriftGuard）改指部署模板后实锤，删除对齐；
+  ②test_train_pipeline 解释器回退链测试补候选链尾桩（外部 D:\AI\RealFace
+  装机路径桩定为临时文件，回退逻辑照常全链走真）；test_rename_completeness
+  allowlist 补 build_dist.py 的 demo_EDTalk_A 上游文件名引用行（上游血统
+  语义，与 copy_realface.py 豁免同性质）；test_integral_pre_dedup 首条播报
+  竞态收口（晚到的异步挂载点结果污染 clear 后断言）。
+- 验证：全量 3 连跑 0 failed / 0 errors（run6/7/8）；批前红基线 run1 全量
+  留档对照（60 failed + 4 errors 清单逐条定性归组）；auto_review 额度不可用，
+  验证=守卫+回归对账。
+线修正 off 启动崩溃根修批）
 
 - **视线修正 off → exit=52 根修（实测定案）**：`realface_realtime.gaze_correction=off`
   启动 → `gaze_corrector=None` → `'gpre'` 计时键永不写入 → 渲染线程 5s FPS

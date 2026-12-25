@@ -27,7 +27,7 @@ class ConnectionPool:
         self.max_connections = max_connections
         self.connection_timeout = connection_timeout
         self.idle_timeout = idle_timeout
-        
+
         # 连接池队列
         self._pool = Queue(max_connections)
         # 活跃连接集合（用于跟踪和清理）
@@ -36,10 +36,15 @@ class ConnectionPool:
         self._lock = threading.RLock()
         # 连接创建时间跟踪
         self._connection_times = {}
-        
+        # 清理线程停机旗标（2026-12-25 批挂死根治：此前每实例派生一个
+        # while True 永不退出的清理线程——全量套件 3800+ 测试累计 2600+
+        # 残留线程，teardown 期与 pytest 输出捕获竞态偶发挂死 180s 超时
+        # 全进程被杀（run2/run5 两证）。close_all 置位让线程自然退出。）
+        self._stop_cleaner = threading.Event()
+
         # 初始化连接池
         self._initialize_pool()
-        
+
         # 启动连接清理线程
         self._cleanup_thread = threading.Thread(target=self._cleanup_idle_connections, daemon=True)
         self._cleanup_thread.start()
@@ -154,8 +159,10 @@ class ConnectionPool:
     def _cleanup_idle_connections(self):
         """清理空闲连接（后台线程）"""
         while True:
-            time.sleep(60)  # 每分钟检查一次
-            
+            # stop_cleaner 置位（close_all）后自然退出——线程不残留
+            if self._stop_cleaner.wait(60):
+                return
+
             with self._lock:
                 current_time = time.time()
                 connections_to_close = []
@@ -211,15 +218,20 @@ class ConnectionPool:
                     self._close_connection(conn)
                 except Empty:
                     break
-            
+
             # 关闭活跃连接
             for conn in list(self._active_connections):
                 self._close_connection(conn)
-            
+
             self._active_connections.clear()
             self._connection_times.clear()
-            
-            logger.info("所有连接已关闭")
+        # 收尾日志持锁外移（2026-12-25 批挂死实证）：logger.info 在 _lock 内
+        # 执行时，若 pytest log 捕获链路同刻被其他线程占用，锁序锁死（主线程
+        # _lock→logging、清理线程 logging→_lock 互等）——teardown 180s 超时
+        # 全进程被杀。日志不承载互斥语义，移出临界区消解锁序交叉。
+        # 停机旗标：清理线程自然退出（否则每实例残留一个永不退出的守护线程）。
+        self._stop_cleaner.set()
+        logger.info("所有连接已关闭")
 
 
 class SQLiteDB:

@@ -240,22 +240,26 @@ class TestConfigSettingsModule:
         from frontend.config.settings import get_function_groups
         assert get_function_groups is not None
 
-    def test_get_function_groups_returns_list(self):
+    def test_get_function_groups_returns_list(self, tmp_path):
         """测试 get_function_groups 返回列表"""
-        # Given: 配置实例
-        # When: 调用 get_function_groups
-        # Then: 返回列表
+        # Given: 配置实例（2026-12-25 批写者隔离：init_config 会 _ensure_defaults
+        # 落盘——以 example 模板副本替代 cwd 相对真实 config.json，参照
+        # 52955e11 choreo 写者隔离先例）
+        import shutil
         from frontend.config.settings import init_config, get_function_groups
-        config = init_config("config.json")
+        cfg_file = tmp_path / "config.json"
+        shutil.copyfile("config.example.json", cfg_file)
+        config = init_config(str(cfg_file))
         groups = get_function_groups()
         assert isinstance(groups, list)
 
-    def test_get_function_groups_returns_seven_groups(self):
+    def test_get_function_groups_returns_seven_groups(self, tmp_path):
         """测试 get_function_groups 返回 7 个分组（现行结构）"""
-        # Given: 配置实例
-        # When: 调用 get_function_groups
-        # Then: 返回 7 个分组
+        # Given: 配置实例（写者隔离同上：模板副本落 tmp）
+        import shutil
         from frontend.config.settings import init_config, get_function_groups
-        config = init_config("config.json")
+        cfg_file = tmp_path / "config.json"
+        shutil.copyfile("config.example.json", cfg_file)
+        config = init_config(str(cfg_file))
         groups = get_function_groups()
         assert len(groups) == 7

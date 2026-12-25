@@ -27,6 +27,14 @@ CONFIG_PATH = FASTRAG_PY_DIR / "config.py"
 NATIVE_PATH = FASTRAG_PY_DIR / "fastrag_native.py"
 SERVER_PATH = FASTRAG_PY_DIR / "server.py"
 
+# 源级守卫环境前置（2026-12-25 批，环境缺项定性）：realface/fastrag 为部署侧
+# vendored 树（.gitignore realface/fastrag/，不入库）——fresh worktree 无
+# fastrag-python 源文件，读源断言无处落锚；mock/SSE 契约类测试不受影响。
+_FASTRAG_SRC_ABSENT = not CONFIG_PATH.is_file()
+_FASTRAG_SRC_SKIP_REASON = (
+    "环境缺项：realface/fastrag/fastrag-python 为部署侧 vendored 源"
+    "（不入库）——fresh worktree 无此树，源级守卫需 fastrag 源在位")
+
 
 class _FakeConfig:
     """模拟 Config.get(*keys) 变长键逐层读取（口径同 test_arch_opt_20261027）。"""
@@ -59,6 +67,7 @@ def _load_fastrag_config(env_val):
     return mod
 
 
+@pytest.mark.skipif(_FASTRAG_SRC_ABSENT, reason=_FASTRAG_SRC_SKIP_REASON)
 class TestFastragConfigPort:
     def test_env_set_overrides(self):
         mod = _load_fastrag_config("12345")
@@ -84,6 +93,7 @@ class TestFastragConfigPort:
 # ==================== P7：config.py 量化 env 注入域校验 ====================
 
 
+@pytest.mark.skipif(_FASTRAG_SRC_ABSENT, reason=_FASTRAG_SRC_SKIP_REASON)
 class TestFastragConfigQuant:
     def test_quant_env_overrides(self):
         os.environ["FASTRAG__LLM_QUANT_BITS"] = "4"
@@ -129,6 +139,7 @@ class TestFastragConfigQuant:
 # ==================== P8：config.py 对话模型 env 注入域校验（2026-11-25 模型选择） ====================
 
 
+@pytest.mark.skipif(_FASTRAG_SRC_ABSENT, reason=_FASTRAG_SRC_SKIP_REASON)
 class TestFastragConfigModel:
     def test_model_env_switches_path(self):
         """1.5B 选择 → LLM_MODEL_PATH 由 MODEL_DIR 相对派生（无硬编码绝对路径，
@@ -522,6 +533,7 @@ class TestLlmStreamReplyFastragPartial:
 # ==================== 锁跨度/断连收尾/终帧协议源级守卫（Eng E1/A2） ====================
 
 
+@pytest.mark.skipif(_FASTRAG_SRC_ABSENT, reason=_FASTRAG_SRC_SKIP_REASON)
 class TestStreamSafetySourceGuards:
     """行为级并发/断连守卫需真实 GPU（手工全栈 bench 背书，F3 tripwire）；
     此处源级锚定关键不变量，防实施者"顺手"破坏。"""
