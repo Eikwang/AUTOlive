@@ -119,10 +119,13 @@ ROOT_DIRS = ["config_templates", "config", "licenses"]
 # gaze CUDA graph、camera_daemon 持环、fastrag server /docs=200、全 realface
 # 零 .py 下九包导入全通；-c 双入口见 utils/realface_realtime/runtime.py）。
 # 元组形态：(相对 realface 目标, --include-package 参数或 None=单文件)。
-# 残留源码（如实口径，装机指南同步）：train_fine_tune.py + data_preprocess/**
-# + tools|train 训练脚本——pipeline 以文件路径拉起训练驱动脚本，编译它们需
-# 逐脚本入口重构（训练侧后续批次评估）；model/训练逻辑本体（fine_tune 包+
-# networks 包）已编译。
+# 训练驱动面（2026-12-25 训练侧批次，用户批准口径"逐脚本入口重构=main(argv)+
+# 保留 __main__ 直跑"）：训练页/素材发布链按文件路径拉起的全部脚本已逐脚本
+# 入口重构（入口统一 main(argv=None)），随本名单编译——拉起双入口见
+# utils/realface_realtime/runtime.py（training_launch_cmd，编译态 -c 直调
+# main() / 开发态按文件路径源码执行）。残留源码（如实口径，装机指南同步）：
+# train/ 支撑包（trainer_audio2mouth 等被 import 的模块，非按路径拉起）与
+# datasets 包仍为源码——训练逻辑本体（fine_tune 包+networks 包）已编译。
 COMPILE_PROTECT = [
     ("realtime_serve", "realtime_serve"),
     ("networks", "networks"),
@@ -144,6 +147,25 @@ COMPILE_PROTECT = [
     ("fastrag/fastrag-python/query.py", None),
     ("fastrag/fastrag-python/build_index_native.py", None),
     ("fastrag/fastrag-python/api_client.py", None),
+    # ---- 训练驱动面（训练页 4 阶段 + run_preprocess 11 子步 + 素材发布链 3 拉起）----
+    ("train_fine_tune.py", None),  # 阶段 2 底模微调（入口 main=argparse+GPU 分发）
+    ("tools/eval_finetune.py", None),  # 阶段 3 评估
+    ("train/train_audio2mouth.py", None),  # 阶段 4 口型微调（内部训练循环=train_worker）
+    # 一键预处理编排 + 11 子步脚本（run_preprocess 以子进程按路径拉起子脚本，
+    # 编译态经其内部 launch_step_cmd 双入口 -c 直调）
+    ("data_preprocess/data_preprocess_for_train/run_preprocess.py", None),
+    ("data_preprocess/data_preprocess_for_train/crop_video_HDTF.py", None),
+    ("data_preprocess/data_preprocess_for_train/split_HDTF_video.py", None),
+    ("data_preprocess/data_preprocess_for_train/split_HDTF_audio.py", None),
+    ("data_preprocess/data_preprocess_for_train/prepare_lmdb.py", None),
+    ("data_preprocess/data_preprocess_for_train/get_mel.py", None),
+    ("data_preprocess/data_preprocess_for_train/extract_lmdk.py", None),
+    ("data_preprocess/data_preprocess_for_train/extract_bbox.py", None),
+    ("data_preprocess/data_preprocess_for_train/extract_lip_pose_features.py", None),
+    ("data_preprocess/data_preprocess_for_train/prepare_feature_lmdb.py", None),
+    ("data_preprocess/data_preprocess_for_train/crop_head_video.py", None),
+    ("data_preprocess/data_preprocess_for_train/mark_occlusion.py", None),
+    ("data_preprocess/data_preprocess_for_train/prepare_gaze_data.py", None),
 ]
 
 
@@ -413,20 +435,30 @@ def validate() -> list:
         need("realface/realtime_serve", "*.py")
         need("realface/networks", "*.py")
         need("realface/fastrag")
+        # 训练驱动面源码在位（--skip-compile-protect 开发/调试口径）
+        need("realface/train_fine_tune.py")
+        need("realface/data_preprocess/data_preprocess_for_train/run_preprocess.py")
+        need("realface/tools/eval_finetune.py")
+        need("realface/train/train_audio2mouth.py")
     else:
-        # 代码保护编译面（2026-12-25 C 项）：.pyd 在位 + 源码零残留反向断言
-        # （保护面完整性=发行正确性的一部分；fine_tune 数据文件/weights/noice.wav
-        # 不受影响；训练驱动脚本残留见 COMPILE_PROTECT 注记）
-        for rel in ("realtime_serve", "networks", "pytorch_gaze_redirection",
-                    "audio", "hparams", "demo_EDTalk_A"):
-            need(f"realface/{rel}.cp312-win_amd64.pyd")
-        for rel in ("fine_tune/dataset", "fine_tune/trainer_fine_tune",
-                    "fine_tune/vgg19"):
-            need(f"realface/{rel}.cp312-win_amd64.pyd")
+        # 代码保护编译面（2026-12-25 C 项 + 训练侧批次）：.pyd 在位 + 源码零残留
+        # 反向断言（保护面完整性=发行正确性的一部分；名单单点=COMPILE_PROTECT，
+        # 断言直接从名单推导防漂移）。fine_tune 数据文件/weights/noice.wav 等非
+        # .py 资产不受影响；train/ 支撑包与 datasets 包为登记残留（见名单注记）。
+        for rel, _pkg in COMPILE_PROTECT:
+            target = d / "realface" / rel
+            if target.is_dir() or target.is_symlink():
+                continue  # 目录目标由下方整包零 .py 残留断言覆盖
+            need(f"realface/{rel[:-3]}.cp312-win_amd64.pyd")
+            if target.exists():
+                problems.append(f"编译保护面源码残留: realface/{rel}")
         need("realface/fastrag")
-        need("realface/fastrag/fastrag-python/server.cp312-win_amd64.pyd")
+        stubs = [str(p) for p in (d / "realface").rglob("*.pyi")]
+        if stubs:
+            problems.append(f".pyi 签名存根残留（泄露函数签名面）: {', '.join(stubs[:8])}")
         for top in ("realtime_serve", "networks", "pytorch_gaze_redirection",
-                    "fine_tune", "fastrag/fastrag-python"):
+                    "fine_tune", "fastrag/fastrag-python",
+                    "data_preprocess/data_preprocess_for_train"):
             leaked = [str(p) for p in (d / "realface" / top).rglob("*.py")]
             if leaked:
                 problems.append(f"编译保护面源码残留: {', '.join(leaked[:8])}")

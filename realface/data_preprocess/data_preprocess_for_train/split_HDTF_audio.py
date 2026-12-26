@@ -74,12 +74,13 @@ def split(name, wav_dir, save_dir, duration=5):
         clip.export(filename, format="wav")
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser()
     parser.add_argument("--base_dir", required=True, help="Base directory path (contains original_videos folder)")
     parser.add_argument("--duration", type=int, default=5, help="Split duration in seconds")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Step 1: 从 original_videos 提取音频到 audios
     video_dir = os.path.join(args.base_dir, 'original_videos')
@@ -97,3 +98,7 @@ if __name__ == "__main__":
         name = name.split('.')[0]
         print(name)
         split(name, wav_dir, save_dir, args.duration)
+
+
+if __name__ == "__main__":
+    main()

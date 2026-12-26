@@ -389,7 +389,8 @@ def process_single_video(name, args):
         return None
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser()
     parser.add_argument("--base_dir", required=True, help="Base directory path")
     parser.add_argument("--image_shape", default=(256, 256), type=lambda x: tuple(map(int, x.split(','))),
@@ -407,7 +408,7 @@ if __name__ == "__main__":
     parser.add_argument("--detect_timeout_s", type=float, default=0.0,
                         help="单帧人脸检测超时阈值(秒)，0=禁用；超时后冷却期内跳过检测 (Windows WDDM 死锁防护)")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     HDTF_dir = os.path.join(args.base_dir, 'original_videos')
     save_HDTF_dir = os.path.join(args.base_dir, 'video')
@@ -433,3 +434,7 @@ if __name__ == "__main__":
             pool.map(func, all_data)
 
     print("Done.")
+
+
+if __name__ == "__main__":
+    main()

@@ -42,11 +42,12 @@ def process_one(audio_path, save_path):
         return False
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser()
     parser.add_argument("--base_dir", required=True, help="数据集主目录（如 HDTF）")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # 自动查找输入目录：HDTF/split_5s_audio
     audio_dir = find_audio_dir(args.base_dir)
@@ -76,3 +77,7 @@ if __name__ == "__main__":
             success_count += 1
 
     print(f"Done: {success_count} processed, {skip_count} skipped")
+
+
+if __name__ == "__main__":
+    main()

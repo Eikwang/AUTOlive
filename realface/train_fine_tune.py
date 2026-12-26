@@ -67,7 +67,7 @@ def ddp_setup(args, rank, world_size):
     dist.init_process_group("nccl", rank=rank, world_size=world_size)
 
 
-def main(rank, world_size, args):
+def train_worker(rank, world_size, args):
     if args.distributed:
         ddp_setup(args, rank, world_size)
         torch.cuda.set_device(rank)
@@ -232,7 +232,8 @@ def main(rank, world_size, args):
     return
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `import train_fine_tune; train_fine_tune.main()` 直调——注意与训练循环 train_worker 区分，本函数=argparse+GPU 分发）。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--iter", type=int, default=800000)
     parser.add_argument("--size", type=int, default=256)
@@ -302,7 +303,7 @@ if __name__ == "__main__":
                         help='GAN 损失权重 (默认 1.0; 单人小数据集 D 过拟合劣化纹理时置 0 消融验证)')
     parser.add_argument("--beta1", type=float, default=0.0,
                         help='Adam beta1 (动量), 原始训练=0, 建议微调用 0 或 0.1 (默认 0.0)')
-    opts = parser.parse_args()
+    opts = parser.parse_args(argv)
 
     n_gpus = torch.cuda.device_count()
 
@@ -310,10 +311,14 @@ if __name__ == "__main__":
         opts.distributed = True
         world_size = n_gpus
         print('==> training on %d gpus (distributed)' % n_gpus)
-        mp.spawn(main, args=(world_size, opts,), nprocs=world_size, join=True)
+        mp.spawn(train_worker, args=(world_size, opts,), nprocs=world_size, join=True)
     elif n_gpus == 1:
         opts.distributed = False
         print('==> training on 1 gpu (single)')
-        main(0, 1, opts)
+        train_worker(0, 1, opts)
     else:
         raise RuntimeError("No GPU available")
+
+
+if __name__ == "__main__":
+    main()

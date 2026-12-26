@@ -49,14 +49,15 @@ def split_video(input_file, duration=5, name=None, save_dir=None):
     video.close()
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser()
     parser.add_argument("--base_dir", required=True, help="Base directory path (contains video folder)")
     parser.add_argument("--duration", type=int, default=5, help="Split duration in seconds")
     parser.add_argument("--image_shape", default=(256, 256), type=lambda x: tuple(map(int, x.split(','))),
                         help="Image shape")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     root_dir = os.path.join(args.base_dir, 'video')
     save_dir = os.path.join(args.base_dir, f'split_{args.duration}s_video')
@@ -68,3 +69,7 @@ if __name__ == "__main__":
     for v in videos:
         video_path = os.path.join(root_dir, v)
         split_video(video_path, args.duration, v.split('.')[0], save_dir)
+
+
+if __name__ == "__main__":
+    main()

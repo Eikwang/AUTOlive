@@ -212,7 +212,7 @@ def find_assets(base: str):
     return assets
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="步骤 11: 视线纠正数据预处理")
     parser.add_argument("--base_dir", default=None,
                         help="数据集根目录（扫描含 facemark/ 的子目录）")
@@ -223,7 +223,7 @@ def main():
                              "0.6=往下看仍纠正、深眨眼跳过；调高（如 0.75）会更早跳过微眯")
     parser.add_argument("--smooth_alpha", type=float, default=0.15,
                         help="眼中心零相位 EMA 系数（越小越平滑）")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     target = args.asset_dir or args.base_dir
     if not target:

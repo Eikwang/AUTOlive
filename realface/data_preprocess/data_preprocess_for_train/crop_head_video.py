@@ -793,7 +793,8 @@ def _append_meta(metadata, crop_info, face_result, frame_idx):
 # CLI
 # ============================================================
 
-if __name__ == '__main__':
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(
         description='Face detection + crop to sequence frames'
     )
@@ -839,7 +840,7 @@ if __name__ == '__main__':
     parser.add_argument('--extract_quality', type=int, default=95,
                         help='JPEG quality for extracted frames 1-100 (default: 95, visually lossless)')
 
-    opt = parser.parse_args()
+    opt = parser.parse_args(argv)
 
     # 验证输入目录存在
     dataset_dir = os.path.abspath(opt.input)
@@ -918,3 +919,7 @@ if __name__ == '__main__':
     print(f'All done. {len(video_files)} videos processed.')
     print(f'Output directory: {opt.output_dir}')
     print(f'{"="*60}')
+
+
+if __name__ == "__main__":
+    main()

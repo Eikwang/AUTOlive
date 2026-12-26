@@ -5,6 +5,46 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-25（训练驱动脚本编译保护批——入口重构+双模式启动器）
+
+- **训练驱动面纳入编译保护（#30 遗留面收口，用户批准口径）**：训练页/素材
+  发布链按文件路径拉起的全部脚本——`train_fine_tune.py`、一键预处理编排
+  `run_preprocess.py` + 预处理 11 子步脚本 12 个、`tools/eval_finetune.py`、
+  `train/train_audio2mouth.py`（后者与 eval_finetune 为运行副本未入库文件，
+  已同步改于开发树 D:\AI\AUTOlive\realface）——逐脚本入口重构：脚本逻辑包进
+  `main(argv=None)`（argparse 构造与退出码语义零变化），保留 `__main__` 直跑
+  入口（开发版 `python xxx.py` 用法不变）；`tools/eval_finetune.py` 同步
+  `main(argv)` 化；`train_audio2mouth.py` 内部训练循环更名 `train_worker`
+  （与 CLI main 区分，行为零变化）并补脚本目录 sys.path（编译态 -c 直调下
+  `util` 包解析）。`COMPILE_PROTECT` 名单扩 16 项（单点不变），
+  `build_dist.validate` 断言改为从名单推导（单文件 .pyd 在位+源码零残留+
+  .pyi 存根清零；`--skip-compile-protect` 时回源码断言）。
+- **训练页/素材发布链启动器双模式**：`runtime.training_launch_cmd`（与 #30
+  serve 面 `compiled_launch_cmd` 同判据）：编译态（同名 .pyd 标记在位）→
+  `python -u -c "from <模块> import main; main()"` 直调；开发态 → 按文件路径
+  源码执行（-u 与 stdout 逐行/进度条回显语义不变）。接入点=`train_streamer
+  pipeline` 四阶段拉起 + `realface_realtime/materials` 三拉起
+  （crop_head_video/mark_occlusion/prepare_gaze_data）；`run_preprocess` 的
+  11 个子步骤在编译态经其内部 `launch_step_cmd` 同款 -c 直调子脚本 main()；
+  pipeline preflight 的运行副本存在性判据放宽到「源码 .py 或 .pyd 任一在位」。
+- **守卫**：tests/test_compile_protect.py 扩 4 项（训练驱动面名单覆盖/
+  启动器入口名单⊆编译名单/双模式决策/存在性双态）；tests/
+  test_train_entry_equivalence.py 新增（16 脚本逐一「源码直跑==模块调用
+  同参数同退出码」+run_preprocess --dry_run 功能探针）；tests/
+  test_train_pipeline.py 扩预检双态 3 项（编译态不误报副本缺失/源码态等价/
+  双缺仍拦截）。基线对照：聚焦子集 9 项既有失败（环境性）零新增。
+- **真机验收**：编译态（.pyd 在位）训练页一键训练链四阶段走通（短训练冒烟，
+  TrainPipeline 原生编排：预处理 11 步→底模微调 4 iter→评估→口型微调 2 epoch
+  →自动部署 tuber/smokerole+数据联接成功）；另做零源码试验（编译名单单文件
+  源码全删复刻发行包态）：run_preprocess 11 子步全部经 `-c` 直调跑通 +
+  train_fine_tune 4 iter 跑通。
+- **顺手根修（冒烟发现，既有缺陷）**：`tools/eval_finetune.py --base-ckpt`
+  默认值指向不存在的 `ckpts/RealFace_lip_pose.pt`（EDTalk→RealFace 更名时
+  底模文件未更名）——训练页阶段 3 评估自更名以来必败；默认值对齐真实底模
+  `ckpts/EDTalk_lip_pose.pt`（该文件为运行副本未入库文件，修于开发树副本）。
+- 文档同步：发版流程阶段 1.5（名单/入口适配/残留口径/代价）、装机指南
+  附录 A1（训练驱动脚本明文→全编译，残留=train/ 支撑包与 datasets）。
+
 ### 2026-12-25（手动切换画面独立版块 + 视线修正 off 启动崩溃根修批）
 
 - **视线修正 off → exit=52 根修（实测定案）**：`realface_realtime.gaze_correction=off`

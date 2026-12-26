@@ -76,16 +76,34 @@ def resolve_script(filename):
     return p  # 返回默认路径，让后续报错更直观
 
 
+# 子步骤模块包名（import 根=PROJECT_ROOT；run_preprocess 以 cwd=PROJECT_ROOT
+# 拉起子步骤，编译态 -c 直调即从该包路径 import main）
+_STEP_PACKAGE = "data_preprocess.data_preprocess_for_train"
+
+
+def launch_step_cmd(script_path, script_file):
+    """子步骤双入口（2026-12-25 训练驱动编译批）：编译发行包内子脚本源码已删
+    （同名 .pyd 在位），按路径拉起必败——编译态改 `-c "from <包>.<模块> import
+    main; main()"` 直调（各子脚本逻辑已收进 main(argv)，退出码经 sys.exit
+    原样传递）；开发态源码在位，维持文件路径执行（行为不变）。
+    返回 None=源码与 .pyd 均不在位（调用方报脚本不存在）。"""
+    if os.path.exists(script_path):
+        return [sys.executable, "-u", script_path]
+    stem = os.path.splitext(script_file)[0]
+    pyd = os.path.join(os.path.dirname(script_path), stem + ".cp312-win_amd64.pyd")
+    if os.path.exists(pyd):
+        return [sys.executable, "-u", "-c",
+                f"from {_STEP_PACKAGE}.{stem} import main; main()"]
+    return None
+
+
 def run_step(step_idx, name, script_file, base_dir, step_specific_args, dry_run=False):
     """执行单个步骤：以子进程方式调用对应脚本"""
     script_path = resolve_script(script_file)
-    if not os.path.exists(script_path):
+    cmd = launch_step_cmd(script_path, script_file)
+    if cmd is None:
         print(f"[ERROR] 步骤 {step_idx} 脚本不存在: {script_path}")
         return False
-
-    # -u: 强制子进程无缓冲输出，避免 tqdm/print 在非 TTY 环境下块缓冲
-    # 导致“看不到进度”的假死现象（Windows 上从 IDE/重定向运行时尤其常见）
-    cmd = [sys.executable, "-u", script_path]
 
     # crop_head_video.py 使用 positional input 而非 --base_dir
     if step_idx == 10:
@@ -132,7 +150,7 @@ def run_step(step_idx, name, script_file, base_dir, step_specific_args, dry_run=
         return False
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="EDTalk 数据集一键预处理脚本",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
@@ -175,7 +193,7 @@ def main():
                         help="单帧人脸检测超时阈值 (秒): Windows WDDM 下 S3FD 偶发死锁时跳帧")
     parser.add_argument("--max_retries", type=int, default=5,
                         help="单步失败自动重试次数。配合步骤1的断点续跑，C级崩溃后可从断点继续")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Windows spawn 致命缺陷：子进程 re-import main 模块时 re-import torch，
     # 在 Py3.12 下触发 _lock_unlock_module SystemError，worker 崩溃后 Pool 永久等待。

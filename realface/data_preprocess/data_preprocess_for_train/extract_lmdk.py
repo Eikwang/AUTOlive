@@ -196,7 +196,7 @@ def find_predictor_path():
     )
 
 
-def main(base_dir, num_processes=10):
+def extract_lmdk_from_lmdb(base_dir, num_processes=10):
     """
     从 LMDB 提取面部关键点
 
@@ -249,10 +249,15 @@ def main(base_dir, num_processes=10):
     print(f"Done: {success} processed, {fail} failed")
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser(description="从 LMDB 提取 68 点面部关键点")
     parser.add_argument("--base_dir", type=str, required=True, help="数据集主目录（如 HDTF）")
     parser.add_argument("--num_processes", type=int, default=10, help="工作进程数")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    main(args.base_dir, args.num_processes)
+    extract_lmdk_from_lmdb(args.base_dir, args.num_processes)
+
+
+if __name__ == "__main__":
+    main()

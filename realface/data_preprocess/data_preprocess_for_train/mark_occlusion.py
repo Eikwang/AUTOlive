@@ -227,7 +227,7 @@ def find_assets(base: str):
     return assets
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description="AUTO-5: 遮挡整形（facemark 几何+嘴区外观可疑帧 → NaN）")
     parser.add_argument("input", nargs="?", default=None,
@@ -238,7 +238,7 @@ def main():
                         help="数据集根目录（扫描含 facemark/ 的子目录）")
     parser.add_argument("--dry_run", action="store_true", default=False,
                         help="只打印修前后统计，不写盘（校准报告用）")
-    opt = parser.parse_args()
+    opt = parser.parse_args(argv)
 
     target = opt.asset_dir or opt.base_dir or opt.input
     if not target or not os.path.isdir(target):

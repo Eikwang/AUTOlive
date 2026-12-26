@@ -161,3 +161,47 @@ CAMERA_DAEMON_ENTRY = "from realtime_serve.camera_daemon import main; main()"
 FASTRAG_SERVER_ENTRY = ("import uvicorn, server; uvicorn.run(server.app, "
                         "host='127.0.0.1', port=server.SERVER_PORT, "
                         "log_level='info', workers=1, limit_concurrency=50)")
+
+# 训练驱动双入口名单（2026-12-25 训练侧批次）：rel_script（相对 realface，
+# 正斜杠）→ -c 直调的 import 模块路径。覆盖面=训练页/素材发布链按文件路径
+# 拉起的入口脚本（run_preprocess 子步骤的按路径拉起由其内部同名双入口处理，
+# 不经本名单）。名单与 build_dist.COMPILE_PROTECT 一一对应（守卫锁定）。
+TRAIN_ENTRY_SCRIPTS = {
+    "train_fine_tune.py": "train_fine_tune",
+    "data_preprocess/data_preprocess_for_train/run_preprocess.py":
+        "data_preprocess.data_preprocess_for_train.run_preprocess",
+    "tools/eval_finetune.py": "tools.eval_finetune",
+    "train/train_audio2mouth.py": "train.train_audio2mouth",
+    "data_preprocess/data_preprocess_for_train/crop_head_video.py":
+        "data_preprocess.data_preprocess_for_train.crop_head_video",
+    "data_preprocess/data_preprocess_for_train/mark_occlusion.py":
+        "data_preprocess.data_preprocess_for_train.mark_occlusion",
+    "data_preprocess/data_preprocess_for_train/prepare_gaze_data.py":
+        "data_preprocess.data_preprocess_for_train.prepare_gaze_data",
+}
+
+
+def training_launch_cmd(interpreter: str, realface_dir: str, rel_script: str,
+                        argv: list) -> list:
+    """训练驱动脚本双入口拉起（compiled_launch_cmd 同判据，训练侧扩展）。
+
+    编译态（脚本同名 .pyd 标记在位——Nuitka loader 无 get_code，按路径拉起
+    源码已删的 .py 必败）→ `python -u -c "from <模块> import main; main()"`，
+    argv 由 argparse main(argv=None) 经 sys.argv[1:] 吃进（与 serve 面同约定）；
+    开发态 → `python -u <realface>/<rel_script>` 源码执行（与历史按路径拉起
+    行为一致）。-u 两态都保留：训练子进程 stdout 逐行/进度条实时回显语义不变。
+    """
+    argv = [str(a) for a in argv]
+    p = Path(str(realface_dir)) / rel_script
+    if p.with_suffix(".cp312-win_amd64.pyd").is_file():
+        module = TRAIN_ENTRY_SCRIPTS[rel_script]
+        return [str(interpreter), "-u", "-c",
+                f"from {module} import main; main()"] + argv
+    return [str(interpreter), "-u", str(p)] + argv
+
+
+def training_script_present(realface_dir: str, rel_script: str) -> bool:
+    """训练驱动脚本存在性判据（预检/发布链前置校验用）：源码 .py 或编译态
+    .pyd 任一在位即真——编译发行包源码零残留，判据放宽到 .pyd 标记。"""
+    p = Path(str(realface_dir)) / rel_script
+    return p.is_file() or p.with_suffix(".cp312-win_amd64.pyd").is_file()

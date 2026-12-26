@@ -153,7 +153,8 @@ def prepare_feature_lmdb(base_dir, out=None, feature_names=None, force=False):
     print(f"LMDB 总大小: {total_size / 1024 / 1024:.1f} MB")
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         description="将 mel/lip_feature/pose_feature/bbox .npy 打包到 LMDB, "
@@ -167,10 +168,14 @@ if __name__ == '__main__':
                         help='要打包的特征 (逗号分隔, 默认 mel,lip_feature,pose_feature,bbox)')
     parser.add_argument('--force', action='store_true',
                         help='强制覆盖已存在的 LMDB 输出目录')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     feature_names = None
     if args.features:
         feature_names = args.features.split(',')
 
     prepare_feature_lmdb(args.base_dir, args.out, feature_names, force=args.force)
+
+
+if __name__ == "__main__":
+    main()

@@ -112,14 +112,19 @@ def prepare_data(base_dir, out, n_worker=8, chunksize=10):
                         txn.put(format_for_lmdb(filename, frame_idx), frame)
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--base_dir', type=str, required=True, help='数据集主目录（如 HDTF）')
     parser.add_argument('--out', type=str, default=None, help='LMDB 输出目录（默认 {base_dir}/lmdb）')
     parser.add_argument('--n_worker', type=int, default=8, help='工作进程数')
     parser.add_argument('--chunksize', type=int, default=10, help='每个工作进程的分块大小')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.out is None:
         args.out = os.path.join(args.base_dir, 'lmdb')
 
     prepare_data(**vars(args))
+
+
+if __name__ == "__main__":
+    main()
