@@ -1,5 +1,6 @@
 ```mermaid
 flowchart TD
+    %% 图头 v2.13.6（2026-12-26 队列协同批次）：拓扑小改——编排队列×待处理消息队列协同绑定（bind 锚）：覆盖型触发（gift/entrance/follow）命中规则时向触发载荷盖章 choreo_link（模式同 C3 令牌），随答谢条目入待处理消息队列（答谢本经 data_priority_insert 入该队列，AUTO-14「绕过」表述已纠正）全链透传至播放条目与完成回执；新增两条 AudioList→Compile 反馈边——bind 开始事件（消息出队进入处理流程=「开始处理」定义，合成 worker pop 点：DEFAULT 出队即启动/SEQUENCE 队首提升，画面次序跟随消息处理次序）与 bind 取消事件（恒定同类型替换清除未处理旧消息：pending 同步移除+活动序列判死+清延迟抢占登记，幽灵序列根治）；结束回执仅作消费对账台账（不挂循环锚——用户裁决画面时长保持规则配置；出队重放点命中台账=跳过重放防静默画面）；同批 kw_loop 死链短路（重放点链已死跳过重放防 60s 空转）与 Gap A 抢占执行路径补武装 song_deadline_floor；kw_loop/copy_tether/点歌既有锚与插队不变量零改动
     %% 图头 v2.13.5（2026-12-24 关键词主线循环批次）：拓扑不变——keyword 触发（弹幕源 reply_link 链锚/闲时未格式化源文案内容锚）序列挂 kw_loop，「回复链消费完→主线终结→离场回默认」自动循环（用户批准默认开启）：主线循环复用 Gap B 分支（pingpong 无缝往返+loop_deadline 保险丝+链活跃 provider 双防线防早退/永循环），链终结判定=on_audio_complete 链回执（comment/read_comment）命中锚+链无残留（reply_link_alive provider）；更高/同权重 standard 触发（如礼物）对齐 resident 让位语义切走挂起（anchor_kind=keyword 链锚），对方播完重播 enter 切回循环主线，挂起期链消费完跳过切回直回默认（⑦-B 同构）；同规则连发弹幕锚刷新至最新链（问题③根修同构）；音频队列插队不变量零改动（段边界让位仍仅动态文案切分段+编排插队音轨/助播豁免）；无 reply_link 触发（模拟触发/旧调用）行为与现状一致；copy_tether/resident 既有语义零变化
     %% 图头 v2.13.4（2026-12-22 闲时文案实测根修批次）：拓扑不变——文案源触发（dynamic_text 直投）序列挂 copy_tether，「文案播完→主线终结→离场回默认」copy_done 终结与规则类型解耦（keyword 型规则被文案触发不再按素材全时长阻塞一切触发，log 实测 main=491.64s 案例）；回执识别按单源表 COPY_SOURCE_QTYPES（trends_copywriting + idle_time_task）收编 on_audio_complete/copy_pipeline_alive/copy_groups_pending/挂起续期各判定点，闲时文案回执同样驱动文案终结；resident 让位/抢占语义零变化（copy_tether 为独立锚）；编排直投回退收紧为仅 no_match（in_progress/preempt_pending 不回退——整段文案含其它关键词会误触发他规则，动态文案 T3 同语义同步）
     %% 图头 v2.13.3（2026-12-22 闲时文案「关键词|文案」批次）：新增 Idle→Compile 带标签直投边——闲时任务-文案模式格式化条目（「关键词|文案」，单源 split_kw_copy 拆分）关键词直投编排（跳过 Keyword 中枢子串识别，文案内其它关键词不识别防误触发；未命中回退整段文案），文案部分直通播放链；无竖线条目走既有 Idle→Keyword 中枢识别链不变（brackets 随机段 [a|b] 在拆分前已解析，不误拆）
@@ -160,6 +161,13 @@ flowchart TD
         %% T4：入场/关注事件订阅（感谢链同源 event_handler.entrance/follow_handle；
         %% 权重=系统优先级/打断模式=规则配置——2026-11-06 三强制拆除批次）
         Sort --> |权重&队列信息|Compile
+        %% v2.13.6（2026-12-26 队列协同批次）：bind 锚反馈边——待处理消息队列
+        %% 消费/替换面→编排：开始事件（消息出队=合成 worker pop 点，画面规则
+        %% 开始执行：DEFAULT 出队即启动/SEQUENCE 队首提升）与取消事件（恒定
+        %% 同类型替换清除未处理旧消息→pending 同步移除+活动序列判死+清延迟
+        %% 抢占登记）；结束回执带 choreo_link（消费对账台账，不挂循环锚）
+        AudioList --> |bind 开始事件·消息出队|Compile
+        AudioList --> |bind 取消事件·恒定替换|Compile
         Frame(输出<br>画面&音频&字幕):::logicNode      
         Compile --> |需要口型|AvatarAI
         Compile --> |不需口型|Frame

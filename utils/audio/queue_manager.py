@@ -1452,17 +1452,19 @@ class QueueMixin:
           队列中同 type 既有条目全部清除（单条目，pop 即开始，天然满足
           「未开始」判定）。
         - 豁免：song（点歌，设计明确）/动态文案/编排音轨。
-        返回被清除的链/条目摘要（日志用）。"""
+        返回 (被清链列表, 被清条目 bind 键列表)（日志用/编排取消上报用）。
+        2026-12-26 bind 锚批次：返回形状由单列表统一为二元组（既有单列表
+        返回点一并归一，调用方解包）。"""
         if self._replace_exempt_entry(data_json):
-            return ""
+            return [], []
         new_link = data_json.get("reply_link")
         new_link_s = str(new_link) if new_link else None
         new_type = data_json.get("type")
         if new_link_s is not None and not self._is_read_comment_entry(data_json):
             # 链成员（回复全文/流式分句）入队不触发链替换——链替换只由链首
             # （念白）入队时刻执行：防「旧链的迟到回复顶掉更新的未开始链」
-            # （弹幕2回复入队误清弹幕3链的时序倒挂），返回 ""
-            return ""
+            # （弹幕2回复入队误清弹幕3链的时序倒挂），返回空元组
+            return [], []
         # 按替换键聚类既有条目（锁内快照，O(n)）
         doomed_links = set()   # 待整链清除的 reply_link
         doomed_idx = []        # 待清除条目下标（保持队列序，倒序删除）
@@ -1506,15 +1508,19 @@ class QueueMixin:
                 if _l and str(_l) in _clearable_links:
                     doomed_idx.append(i)
         if not doomed_idx:
-            return []
+            return [], []
         # 执行清除（倒序删除保序）+ 链 abandon（配对门/在途登记解除）
         _abandoned = []
+        _bind_links = []  # bind 锚（2026-12-26 队列协同批次）：被清条目的绑定键
         for i in sorted(set(doomed_idx), reverse=True):
             if 0 <= i < len(self.message_queue):
                 e = self.message_queue.pop(i)
                 _l = e.get("reply_link") if isinstance(e, dict) else None
                 if _l:
                     _abandoned.append(str(_l))
+                _bl = e.get("choreo_link") if isinstance(e, dict) else None
+                if _bl:
+                    _bind_links.append(str(_bl))
         for _l in sorted(set(_abandoned)):
             self.abandon_reply_link(_l)  # 内部自取 _reply_gate_lock（单向嵌套安全）
         try:
@@ -1528,8 +1534,10 @@ class QueueMixin:
             "设计口径：同类型未处理消息同时只保留一条（豁免：点歌/文案/编排）")
         # 2026-12-01 二轮实测反馈（全局消费侧口径）：返回被清链给调用方——
         # 出锁后 _purge_links_from_voice 同步出队 voice 滞留段（已废弃回复
-        # 不照播；F-4 TODOS 方向提前）
-        return sorted(set(_abandoned))
+        # 不照播；F-4 TODOS 方向提前）；2026-12-26 bind 锚批次：同时返回被清
+        # 条目的绑定键——出锁后上报编排取消事件（同步移除编排 pending 条目/
+        # 活动序列判死，幽灵序列根治）。
+        return sorted(set(_abandoned)), sorted(set(_bind_links))
 
     def _mq_replace_same_priority(self) -> bool:
         """F1 开关读侧（filter.message_queue_replace_same_priority，缺省 True=
@@ -1668,8 +1676,9 @@ class QueueMixin:
                 # 文案/编排）。F1 队满同权重顶替保留为满载兜底。
                 # 2026-12-01 二轮实测反馈：捕获被清链——出锁后 purge voice
                 # 滞留段（全局消费侧口径配套，防已废弃回复照播）
-                _replace_cleared_links = self._replace_older_same_type_locked(
-                    data_json)
+                _replace_cleared_links, _replace_cleared_bind_links = \
+                    self._replace_older_same_type_locked(
+                        data_json)
 
                 # 如果新数据没有 'type' 键或其类型不在 priority_mapping 中，直接插入到末尾
                 # R5b（2026-11-11 用户模型）：song 切片段不插队——追加队尾
@@ -1918,6 +1927,21 @@ class QueueMixin:
             # 已合成回复不再照播——弹幕1 播完进最新链的用户语义）
             if _replace_cleared_links:
                 self._purge_links_from_voice(_replace_cleared_links)
+
+            # bind 锚取消事件（2026-12-26 队列协同批次）：被清条目携带绑定键时
+            # 出锁后上报编排——同步移除编排 pending 条目/活动序列判死/清延迟
+            # 抢占登记（画面与音频始终一致，幽灵序列根治）。异常吞掉——上报
+            # 不得影响入队链。
+            if _replace_cleared_bind_links:
+                try:
+                    from utils.orchestration import get_choreographer
+                    _choreo = get_choreographer()
+                    if _choreo is not None:
+                        for _bl in _replace_cleared_bind_links:
+                            _choreo.on_message_cancelled(_bl)
+                except Exception:
+                    logger.debug(
+                        f"bind 取消事件上报异常（忽略）：{_replace_cleared_bind_links}")
 
             if evicted is not None:
                 try:
