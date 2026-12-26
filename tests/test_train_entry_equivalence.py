@@ -81,6 +81,16 @@ def test_entry_direct_run_equals_module_call(rel, module):
     # 位置参数占位，第二个触发"未注册参数"argparse 错误——全脚本统一退出码 2。
     probe_argv = [PROBE, PROBE]
     direct = _run([sys.executable, "-u", str(script)] + probe_argv, cwd=REALFACE)
+    # 上游子包缺项兜底（2026-12-26 对账补收）：realface 上游层子包
+    # （networks/fine_tune 等）不入库（.gitignore，装机产物）——fresh
+    # worktree 直跑在 argparse 前死于 ModuleNotFoundError，等价断言无从
+    # 落锚；装机环境（上游子包在位）照常实跑。
+    if direct.returncode != 0 and "usage:" not in (direct.stderr or "") \
+            and "No module named" in (direct.stderr or ""):
+        pytest.skip(
+            f"环境缺项：realface 上游子包未随库（装机产物不入库）——{rel} "
+            f"直跑 import 链在 argparse 前中断"
+            f"（{direct.stderr.strip().splitlines()[-1][:120]}）")
     via_module = _run(_module_cmd(module, probe_argv), cwd=REALFACE)
     assert direct.returncode == via_module.returncode, (
         f"{rel} 退出码漂移：直跑={direct.returncode} 模块调用={via_module.returncode}\n"

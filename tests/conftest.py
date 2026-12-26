@@ -282,9 +282,33 @@ def _restore_stub_risk_modules():
     for m in _STUB_RISK_MODULES:
         cur = saved[m]
         if cur is _MISSING:
-            sys.modules.pop(m, None)
+            mod = sys.modules.get(m)
+            # 只删动态 stub（无 __file__）。真模块（有 __file__，如 runtime312
+            # 的 torch）测试内合法 lazy import 必须保留——删键会迫使下一次
+            # import 重执行 torch/__init__，C 扩展层 TORCH_LIBRARY 双重注册
+            # 直接 RuntimeError（2026-12-25 实证：gsv_empty_segment_guard
+            # module fixture 4 ERROR 全源于此，standalone 单文件可复现）。
+            if mod is not None and getattr(mod, "__file__", None) is None:
+                sys.modules.pop(m, None)
         else:
             sys.modules[m] = cur
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _provision_test_config(project_root):
+    """首启零配置镜像（webui.py bootstrap #5 同语义，2026-12-25 批）。
+
+    config.json 为用户在产配置（.gitignore /config.json，不入库）——fresh
+    worktree/CI 树缺该文件时，装机守卫类测试（webui 功能分组/ASR talk 键/
+    enable 路径/ums_api 随附配置）原本只能靠测试中途写者意外生成一份缺省
+    config 才"绿"（实测：全量 run 中途 init_config 落盘，先红后绿假象）。
+    会话开始时缺文件则以 config.example.json 复制落位（生产首启行为），
+    使上述测试运行在真实的新装机状态上；文件在场（部署机）一律不动。"""
+    cfg = project_root / "config.json"
+    example = project_root / "config.example.json"
+    if not cfg.exists() and example.exists():
+        shutil.copyfile(example, cfg)
+    yield
 
 
 def pytest_collection_finish(session):

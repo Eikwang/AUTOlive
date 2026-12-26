@@ -76,6 +76,15 @@ class TestCustomLlmPersonaOverride:
 # 2. fastrag 请求级 system_role 通道（客户端载荷 + 服务端贯穿）
 # ---------------------------------------------------------------------------
 
+# 源级守卫环境前置（2026-12-25 批）：realface/fastrag 为部署侧 vendored 树
+# （不入库）——fresh worktree 无 fastrag-python 源文件，读源断言无处落锚。
+_FASTRAG_SRC_ABSENT = not (REPO / "realface" / "fastrag" / "fastrag-python" / "server.py").is_file()
+_FASTRAG_SRC_SKIP_REASON = (
+    "环境缺项：realface/fastrag/fastrag-python 为部署侧 vendored 源"
+    "（不入库）——fresh worktree 无此树，源级守卫需 fastrag 源在位")
+
+
+@pytest.mark.skipif(_FASTRAG_SRC_ABSENT, reason=_FASTRAG_SRC_SKIP_REASON)
 class TestFastragSystemRole:
     def _client(self):
         from utils.gpt_model.fastrag_llm import Fastrag_LLM

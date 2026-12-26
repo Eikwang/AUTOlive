@@ -31,6 +31,21 @@ _GSV_INNER = os.path.join(_REPO, "apps", "gpt-sovits", "GPT_SoVITS")
 _GSV_REPO_ROOT = os.path.join(_REPO, "apps", "gpt-sovits")
 
 
+def _require_gsv_fork_source():
+    r"""fork 源在位守卫（2026-12-25 批，环境缺项定性）。
+
+    apps/gpt-sovits GSV fork 为装机产物不入库（.gitignore /apps/）——fresh
+    worktree 无 _GSV_INNER。此时 import 链会经本机 PYTHONPATH 落到 D:\AI
+    GPT-SoVITS 上游副本（无 _autolive_empty_seg_guard 旗标、且 transformers
+    Wav2Vec2 依赖 soxr 链不全）——既不能守卫也不可替代 fork，一律 skip。
+    """
+    if not os.path.isdir(_GSV_INNER):
+        pytest.skip(
+            "环境缺项：apps/gpt-sovits GSV fork 源未随库（安装器产物不入库）"
+            "——fork 守卫旗标/行为需 fork 源在位，上游副本不可替代",
+            allow_module_level=False)
+
+
 @pytest.fixture(scope="module")
 def gsv_tp():
     """fork 文本前端 TextPreprocessor（运行时导入路径 = TTS.py:40 同款）。
@@ -41,6 +56,7 @@ def gsv_tp():
     （torch 为 GSV fork 运行时硬依赖——主环境缺失时整体跳过，T7 续批定性
     环境面；runtime312 为本文件运行环境。）
     """
+    _require_gsv_fork_source()
     torch = pytest.importorskip("torch", reason="GSV fork 需要 torch（主环境缺省，runtime312 运行）")
     bert_abs = os.path.join(_GSV_INNER, "pretrained_models",
                             "chinese-roberta-wwm-ext-large")
@@ -83,6 +99,7 @@ def test_empty_seg_guard_flag_on_both_import_paths():
     （GPT_SoVITS.TTS_infer_pack.*）互不相同，补丁脱靶后守卫形同虚设——
     本断言锚定守卫在源码层（fork 文件）而非任何单一模块实例。
     """
+    _require_gsv_fork_source()
     for _p in (_GSV_REPO_ROOT, _GSV_INNER,
                os.path.join(_GSV_INNER, "BigVGAN"),
                os.path.join(_GSV_INNER, "eres2net"),
