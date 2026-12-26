@@ -148,6 +148,7 @@ COMPILE_PROTECT = [
     ("fastrag/fastrag-python/build_index_native.py", None),
     ("fastrag/fastrag-python/api_client.py", None),
     # ---- 训练驱动面（训练页 4 阶段 + run_preprocess 11 子步 + 素材发布链 3 拉起）----
+    ("ckpt_paths.py", None),  # 底模 ckpt 命名解析（模型改名批：新名优先/旧名回退）
     ("train_fine_tune.py", None),  # 阶段 2 底模微调（入口 main=argparse+GPU 分发）
     ("tools/eval_finetune.py", None),  # 阶段 3 评估
     ("train/train_audio2mouth.py", None),  # 阶段 4 口型微调（内部训练循环=train_worker）

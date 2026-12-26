@@ -22,7 +22,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 sys.path.insert(0, _PROJECT_ROOT)
 
 # 使用推理版 Generator（已添加 get_lip_pose_feature 方法）
-# 配合 EDTalk_lip_pose.pt 使用
+# 配合唇姿底模 lippose.pt 使用（改名前旧名文件自动回退）
 from networks.generator_lip_pose import Generator
 
 
@@ -204,24 +204,22 @@ def find_lmdb_path(base_dir):
 
 
 def find_ckpt_path():
-    """查找 EDTalk 预训练模型
-    
-    注意：必须使用 EDTalk_lip_pose.pt，不能使用 EDTalk.pt！
-    因为 EDTalk.pt 包含 expression 模块（direction_exp, exp_fc, fineadainresblock），
+    """查找唇姿底模（lippose.pt；改名前旧名文件经 ckpt_paths 自动回退）
+
+    注意：必须使用唇姿底模 lippose.pt，不能使用完整底模 realface.pt！
+    因为完整底模包含 expression 模块（direction_exp, exp_fc, fineadainresblock），
     与 generator_lip_pose.py 的结构不兼容。
     """
-    candidates = [
-        os.path.join(_PROJECT_ROOT, 'ckpts', 'EDTalk_lip_pose.pt'),
-        'EDTalk_lip_pose.pt',
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return p
-    raise FileNotFoundError(
-        "未找到 EDTalk_lip_pose.pt 模型。\n"
-        f"请确保模型文件存在于以下位置之一: {candidates}\n"
-        "注意：必须使用 EDTalk_lip_pose.pt，不能使用 EDTalk.pt"
-    )
+    import ckpt_paths
+    p = ckpt_paths.resolve_ckpt('ckpts/lippose.pt')
+    if not os.path.exists(p):
+        raise FileNotFoundError(
+            "未找到唇姿底模 lippose.pt 模型。\n"
+            "请确保模型文件位于 ckpts/lippose.pt"
+            "（升级兼容：改名前旧名文件亦自动回退，可将其改名为 lippose.pt 消除告警）。\n"
+            "注意：必须使用唇姿底模 lippose.pt，不能使用完整底模 realface.pt"
+        )
+    return p
 
 
 def extract_lip_pose_from_lmdb(base_dir, gpu_id=0, force=False, batch_size=1):
