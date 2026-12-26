@@ -579,10 +579,13 @@ def test_prelude_borrow_ducks(monkeypatch, tmp_path):
              "backing_path": str(tmp_path / "inst.wav"),
              "backing_volume": 0.8,
              "song_segment": {"seq": 0, "total": 2, "seg_dir": "",
-                              # start_s=2.5（2026-11-27 B 校准预算门：在飞剩余
-                              # 0+preroll 0.5+估时 0.15 ≤ remain 2.0−余量 0.5
-                              # 才放行借位——原 0.6s 窗口在预算式下必拒绝留队）
-                              "start_s": 2.5}}
+                              # start_s=4.5（2026-12-26 D1 窗口边界预锁批：
+                              # 人声起唱前 song_prelock_s=3s 停止起新借位——
+                              # 原 2.5s 场景落预锁窗内借位被拦，改 4.5s
+                              # （remain=4.0>3.0 预锁）保 AC-001/002 面不变；
+                              # B 校准预算门 0+preroll 0.5+估时 0.15 ≤
+                              # remain 4.0−余量 0.5 照常放行）
+                              "start_s": 4.5}}
     asyncio.run(host._consume_realface_entry(entry, "seg.wav"))
     assert backing_calls, "伴奏编排未被调用（前奏场景前提丢失）"
     assert duck_at_push and duck_at_push[0][1] == 1.0, \

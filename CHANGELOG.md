@@ -5,6 +5,28 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-26（唱歌模式 D1-D3 补齐批——窗口预锁/起唱强切记账/合成人声门）
+
+- **D1 窗口边界预锁**：人声起唱前/间奏结束前 `song_prelock_s`（缺省 3s，
+  新增配置面 play_audio.song_prelock_s）硬锁——前奏借位循环与间奏窗口预检
+  在剩余 < 预锁值时停止起新借位插播+收在飞等待（在飞音频播完后不再起新
+  条目，不打断在播）。硬锁不随积压放宽、高优豁免（≥80）不适用。
+- **D2 起唱强切+视为消费完成记账**：到期 song 段推送时对其前未消费借位/
+  插播条目条目级丢弃并记账（report_consumed+choreo_link 取消回执判死+
+  reply_link abandon），不再滞留队列照播（2026-11-30 §14.5 旧语义退役）。
+  帧锁定播放无打断原语——强切只作用于未出队条目，在飞音频由 push flush
+  替换承担。丢弃面保护集镜像队满遗弃（歌段/文案分段/S1 回复组）。
+- **D3 合成侧人声门**：_synth_worker 出队判定第二门——人声段不出队合成、
+  待处理消息队列只更新，前奏/间奏/尾奏静音段恢复出队；豁免复用
+  synth_gate_exempt 单源（song 切片段/权重≥500/配对 pending）；积压超
+  song_synth_gate_backlog_max（缺省 12）开闸防饿死。插队不变量零改动。
+- **守卫**：tests/test_song_d1d3_guards_20261226.py 16 项（先红后绿）+
+  test_song_interlude_sync 到期语义随 D2 裁决更新；图头 v2.13.7 +
+  RUNBOOK §6.7 同步。
+- **改动面**：playback_manager.py（预锁常量与三处窗口判定/强切丢弃与记账
+  单点/人声门判定）、synthesis_manager.py（worker 出队门与第二门合取）、
+  config.example.json（两个新键）。
+
 ### 2026-12-26（队列协同批——编排队列×待处理消息队列协同绑定 bind 锚）
 
 - **bind 锚（用户三项裁决落地）**：gift/entrance/follow 触发命中规则时向载荷
