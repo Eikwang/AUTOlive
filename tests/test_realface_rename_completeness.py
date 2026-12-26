@@ -46,6 +46,12 @@ EXCLUDE_EXACT = {
     # 自指豁免（Eng F13）：脚本名/测试输入即旧名语义
     'Scripts/migrate_edtalk_to_realface.py',
     'tests/test_realface_rename_completeness.py',
+    # 2026-12-26 对账补收（#32 ckpt 改名批交互）：ckpt_paths.py=升级兼容
+    # 解析单点——旧名令牌即其映射数据本体（#31/#32 零旧名守卫的「活引用
+    # 白名单仅 ckpt_paths.py」同语义）；test_ckpt_rename.py=旧名测试输入
+    # 数据（与迁移脚本/迁移测试豁免同构）。
+    'realface/ckpt_paths.py',
+    'tests/test_ckpt_rename.py',
 }
 EXCLUDE_PREFIX = (
     'realface/networks/', 'realface/datasets/', 'realface/train/', 'realface/fine_tune/',
