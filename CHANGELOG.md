@@ -5,6 +5,25 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-26（动作编排机制调查文档批——审查前机制总览地图）
+
+- **新增 docs/动作编排机制调查-20261226.md**（纯文档，零代码改动）：动作编排
+  「审查前的机制总览地图」——把分散在 RUNBOOK/队列机制调查报告/flowchartTD/
+  模块运行逻辑调查/ 的编排机制收敛为审查者视角的单一入口文档，每节引用既有
+  文档与代码锚点（`文件:行号`，基准 HEAD ecb486dc）。八节：功能全景（编排层
+  介于消息消费与 realface 画面输出之间）；六种触发机制（gift/keyword/song/
+  entrance/follow/dynamic_text 入口·判定·载荷·配置键 + COPY_SOURCE_QTYPES
+  单源）；序列与画面生命周期（resident/copy_tether/kw_loop 三锚、让位挂起
+  切回、插队不变量、保险丝体系、mute_window/lip 联动）；素材与命名（段名/
+  显示名/目录名分层、发布链 AUTO-5 契约、主线片段选择框）；协作模块清单
+  （danmaku_listener/LLM/GSV/音频队列消费链/realface render_loop/cam_daemon/
+  积分·本地问答/闲时任务/答谢链——接口·数据流·依赖方向）；配置键地图
+  （choreography 节全键 + 退役键 + 协作面键）；已知边界与历史病灶（四病史、
+  PR #1-#3/#6/#7/#24/#26 缺陷类别、当前非缺陷清单）；审查建议入口（七类
+  高风险面供制定审查计划）。
+- **.gitignore 白名单补一行**：`docs/*` 显式豁免新文档（沿既有 docs 允许清单
+  惯例）。
+
 ### 2026-12-25（底模 ckpt 改名批——realface.pt / lippose.pt）
 
 - **模型改名（用户裁决，脱离上游命名）**：`models/realface/EDTalk.pt →
