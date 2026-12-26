@@ -2537,7 +2537,8 @@ class PlaybackMixin:
                     data_json.get("choreo_step_id") or None,
                     group_pending=_group_pending,
                     copy_groups_pending=len(_other_group_ids),
-                    reply_link=str(data_json.get("reply_link") or ""))
+                    reply_link=str(data_json.get("reply_link") or ""),
+                    choreo_link=str(data_json.get("choreo_link") or ""))
         except Exception as e:
             logger.debug(f"动作编排完成回调异常（依赖 F1 超时兜底）：{e}")
 

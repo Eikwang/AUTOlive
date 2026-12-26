@@ -401,10 +401,20 @@ class ChoreoEngine:
             "suspend_expired_default": 0,  # 挂起 deadline 过点回默认次数
             "preempt_overwritten": 0,   # Gap A preempt 单槽被高优覆盖次数（P1-7 观测）
             "boundary_wait_expired": 0,  # segment_end 边界等待超时降级推进次数
+            "bind_replay_skipped": 0,   # bind 锚出队对账短路次数（消息先于画面消费完）
+            "kw_dead_link_skipped": 0,  # kw_loop 死链短路次数（AUTO-14 候选④）
+            "bind_started_replayed": 0,  # 开始事件出队即启动次数
+            "bind_started_promoted": 0,  # 开始事件队首提升次数
+            "bind_cancel_removed": 0,   # 取消事件移除排队条目数（幽灵序列根治观测）
         }
         self._seq_counter = 0
         self._restore_attempts = 0
         self._preempt_token_seq = 0  # C3：preempt 令牌单调计数（唯一性）
+        # bind 锚（2026-12-26 队列协同批次）：覆盖型触发绑定键单调计数 + 消息
+        # 消费完成台账（对账/重放短路用；固定深度防增长）。
+        self._bind_link_seq = 0
+        self._bind_consumed: dict = {}  # choreo_link -> 消费完成时刻（monotonic）
+
         # 活动序列状态（state == "sequence" 时非 None）
         self.seq: Optional[dict] = None
         # A 收尾防线数据源（2026-11-26 画面来回跳根修）：音频侧歌曲活跃查询
@@ -888,6 +898,7 @@ class ChoreoEngine:
         # 连发弹幕「最后一条消费完才终结」。
         if trigger_type == "keyword":
             self._patch_kw_link(data)
+
         if not self.cfg.enable or not self.enabled_rules:
             return {"accepted": False, "takeover": False, "rule": None, "commands": commands,
                     "reason": "disabled", "retry_after_s": None}
@@ -895,6 +906,18 @@ class ChoreoEngine:
         if rule is None:
             return {"accepted": False, "takeover": False, "rule": None, "commands": commands,
                     "reason": match_reason or "no_match", "retry_after_s": None}
+        # bind 锚盖章（2026-12-26 队列协同批次）：覆盖型触发（gift/entrance/
+        # follow）命中规则后向触发载荷盖章 choreo_link——触发↔待处理消息队列
+        # 条目双向绑定键（消息出队=开始事件、恒定替换=取消事件的对账键）。模式
+        # 与 C3 preempt 令牌盖章同构（data 按引用透传，event_handler 读键传入
+        # 答谢 extra_fields；entrance/follow 副本路径由 facade 回写原载荷）；
+        # 重放（pending["data"] 已带键）不重盖。keyword/dynamic_text/song 不
+        # 盖章（kw_loop/copy_tether/点歌既有锚保留）。未命中规则不盖章（无
+        # 画面任务=无绑定面）。
+        if (trigger_type in ("gift", "entrance", "follow")
+                and isinstance(data, dict) and not data.get("choreo_link")):
+            self._bind_link_seq += 1
+            data["choreo_link"] = f"cl-{self._bind_link_seq}"
 
         # 节流窗口（R-ceo5，2026-10-27 批次）与计数时间衰减（reset_after_s，
         # 2026-10-31 动作编排审查批次任务书"计数窗口弃用直接移除"）均已退役：
@@ -1021,6 +1044,11 @@ class ChoreoEngine:
         entry = {"trigger_type": trigger_type, "match_value": match_value,
                  "data": dict(data or {}), "rule_id": rule.rule_id,
                  "priority": self._rule_priority(rule)}
+        # bind 锚（2026-12-26 队列协同批次）：排队条目随触发载荷留痕绑定键——
+        # 消息出队开始事件按键定位条目（出队即启动/队首提升），恒定替换取消
+        # 事件按键同步移除（幽灵序列根治）。
+        entry["choreo_link"] = str((data or {}).get("choreo_link") or "")
+
         if len(self.pending_queue) >= self.PENDING_QUEUE_MAX:
             min_p = min(e.get("priority", 0) for e in self.pending_queue)
             if entry["priority"] <= min_p:
@@ -1082,6 +1110,9 @@ class ChoreoEngine:
         entry = {"trigger_type": trigger_type, "match_value": match_value,
                  "data": dict(data or {}), "rule_id": rule.rule_id,
                  "priority": self._rule_priority(rule), "token": _token}
+        # bind 锚（2026-12-26 队列协同批次）：延迟抢占登记同样留痕绑定键——
+        # 恒定替换取消事件按键一并清除登记（被覆盖触发不再延迟抢占）。
+        entry["choreo_link"] = str((data or {}).get("choreo_link") or "")
         cur = self.seq.get("preempt_request")
         if cur is None or entry["priority"] >= cur.get("priority", 0):
             if cur is not None:
@@ -1140,8 +1171,17 @@ class ChoreoEngine:
             "step_accepted": False,
             "trigger_data": dict(req.get("data") or {}),
             "match_value": str(req.get("match_value") or ""),
+            # bind 锚（2026-12-26 队列协同批次）：抢占执行的序列同样留痕绑定键
+            # （开始事件幂等/取消事件判死对齐面）。
+            "choreo_link": str((req.get("data") or {}).get("choreo_link") or ""),
             "tier_mood": (select_tier(rule, _tc).mood
                           if select_tier(rule, _tc) else ""),
+            # B 预武装补齐（AUTO-14 候选③，2026-12-26 批次）：抢占执行路径的
+            # seq 此前未武装 song_deadline_floor（floor 仅 start/interrupt/yield
+            # 三启动点武装）——Gap A 抢占启动的 song hold 保险丝无歌曲时长下限，
+            # 歌音频仍排队时 on_song_started 迟到 → hold 提前离场再切回（画面
+            # 跳两次，AUTO-14 时间线步骤 16 实证）。补武装与三启动点同语义。
+            "song_deadline_floor": self._song_floor_deadline(req.get("data") or {}, now),
             "preempt_request": None,
         }
         commands.append(LogCmd(
@@ -1264,6 +1304,10 @@ class ChoreoEngine:
             # ⑦-B（2026-11-17 动作编排审查批次）：匹配值随 seq 留痕——resident
             # 挂起/恢复时作为文案完成对齐锚点（trends_copywriting 回执包含匹配）
             "match_value": str(match_value or ""),
+            # bind 锚（2026-12-26 队列协同批次）：触发↔消息绑定键随 seq 留痕——
+            # 开始事件幂等判定（同键序列已在跑=不重复启动）与取消事件判死匹配
+            # （消息被恒定替换=活动序列提前收场）。覆盖型触发盖章，其余类型空串。
+            "choreo_link": str((data or {}).get("choreo_link") or ""),
             "tier_mood": (select_tier(rule, _tc).mood
                           if select_tier(rule, _tc) else ""),
             # T8/d13/N2 + 2026-11-16 插播&切回批次（resident 判定放宽）：
@@ -1346,6 +1390,10 @@ class ChoreoEngine:
             # ⑦-B（2026-11-17 动作编排审查批次）：匹配值随 seq 留痕——resident
             # 挂起/恢复时作为文案完成对齐锚点（trends_copywriting 回执包含匹配）
             "match_value": str(match_value or ""),
+            # bind 锚（2026-12-26 队列协同批次）：触发↔消息绑定键随 seq 留痕——
+            # 开始事件幂等判定（同键序列已在跑=不重复启动）与取消事件判死匹配
+            # （消息被恒定替换=活动序列提前收场）。覆盖型触发盖章，其余类型空串。
+            "choreo_link": str((data or {}).get("choreo_link") or ""),
             "tier_mood": (select_tier(rule, _tc).mood
                           if select_tier(rule, _tc) else ""),
             # B 预武装（2026-11-26）：song 触发携带的歌曲总时长下限（None=缺席）
@@ -1467,6 +1515,10 @@ class ChoreoEngine:
             # ⑦-B（2026-11-17 动作编排审查批次）：匹配值随 seq 留痕——resident
             # 挂起/恢复时作为文案完成对齐锚点（trends_copywriting 回执包含匹配）
             "match_value": str(match_value or ""),
+            # bind 锚（2026-12-26 队列协同批次）：触发↔消息绑定键随 seq 留痕——
+            # 开始事件幂等判定（同键序列已在跑=不重复启动）与取消事件判死匹配
+            # （消息被恒定替换=活动序列提前收场）。覆盖型触发盖章，其余类型空串。
+            "choreo_link": str((data or {}).get("choreo_link") or ""),
             # B 预武装（2026-11-26）：song 触发让位接管时携带的歌曲总时长下限
             "song_deadline_floor": self._song_floor_deadline(data, now),
             "tier_mood": (select_tier(rule, self.counters[rule.rule_id]).mood
@@ -2056,13 +2108,18 @@ class ChoreoEngine:
                           step_id: Optional[str] = None,
                           group_pending: int = 0,
                           copy_groups_pending: int = 0,
-                          reply_link: str = "") -> List:
+                          reply_link: str = "",
+                          choreo_link: str = "") -> List:
         """播放完成回调关联（CL-2 + O6 实例序号，2026-10-28 消费批次）。
 
         reply_link（kw_loop 2026-12-24 关键词循环批次）：回执条目的弹幕回复
         链 id（RealFace data_json 原生携带 / builtin _fire_completion 载荷
         item_reply_link 透传）——kw_loop 序列链终结判定与挂起期链消费登记
         的匹配键；旧调用（缺省空串）不进链判定=零行为变化。
+
+        choreo_link（bind 锚 2026-12-26 队列协同批次）：回执条目的触发绑定键
+        ——结束回执仅作消费对账台账（组收口时登记），出队重放点命中台账=
+        跳过重放（用户裁决 a：不挂循环锚，画面时长不变）。
 
         group_pending（2026-11-25 画面同步修复）：回执条目自身 split_group 组
         在两队列的剩余段数（播放侧计算传入；无组条目=0）——文案完成判定须
@@ -2079,6 +2136,18 @@ class ChoreoEngine:
         (type,content)+晚于入队时间 匹配（既有 CL-2 语义）。换序列清空 inflight
         后，旧音频的完成回调两种匹配路径均不推进新序列——F1 竞态根修保持。
         """
+        # bind 消费对账台账（2026-12-26 队列协同批次，用户裁决 a：结束事件不挂
+        # 循环锚——唯一用途=对账/重放短路）：绑定消息消费完成（组收口=
+        # group_pending<=0，含内联在产段 +1 语义）登记 link 时刻；出队重放点
+        # 命中台账=画面晚于音频（静默画面窗口）→ 跳过重放。先于 seq 守卫——
+        # 台账登记与序列状态无关。深度有界（64）防增长。
+        _blink = str(choreo_link or "")
+        if _blink and int(group_pending or 0) <= 0:
+            self._bind_consumed[_blink] = now
+            if len(self._bind_consumed) > 64:
+                for _k in sorted(self._bind_consumed,
+                                 key=self._bind_consumed.get)[:-64]:
+                    self._bind_consumed.pop(_k, None)
         if self.seq is None or self.state != "sequence":
             return []
         # ⑦-B（2026-11-17 动作编排审查批次）resident 文案消费精确对齐——两处：
@@ -2213,6 +2282,99 @@ class ChoreoEngine:
                 return []
         self.seq["inflight"] = None
         return self._complete_step(now, timeout_degrade=False)
+
+    # ---------- bind 锚事件（2026-12-26 队列协同批次：开始/取消/消费对账） ----------
+
+    def on_message_started(self, choreo_link: str, now: float) -> List:
+        """开始事件（bind 锚）：绑定消息从待处理消息队列出队、进入处理流程
+        （合成 worker pop 点，消息开始处理定义=出队而非音频进播放队列——用户
+        2026-12-26 定义纠正）。编排侧语义（用户裁决）：
+        - DEFAULT 态：条目出队即启动（画面在消息处理开始时上屏——覆盖「文案
+          还在合成、画面已结束」类缺口）；
+        - SEQUENCE 态：条目提升至 pending 队首（画面次序跟随消息处理次序，
+          不打断当前序列——queue 模式「在队列中管理」语义；当前序列播完后
+          该条目先出队）；
+        - 条目不在 pending 且活动序列非同键：仅日志（含编排满额舍弃的触发——
+          用户裁决 b：不复活舍弃语义；序列已在跑同键=幂等无副作用）。
+        画面离场仍按规则固定 enter/main/exit 时长（用户裁决 a：结束事件不挂
+        循环锚，画面不随消息延长）。"""
+        link = str(choreo_link or "")
+        if not link:
+            return []
+        # 幂等：活动序列同键=已启动
+        if (self.seq is not None
+                and str(self.seq.get("choreo_link") or "") == link):
+            return []
+        idx = next((i for i, e in enumerate(self.pending_queue)
+                    if str(e.get("choreo_link") or "") == link), None)
+        if idx is None:
+            logger.info(
+                f"[编排] 开始事件无对应排队条目（link={link}）——触发已被编排"
+                "舍弃（满额挤低优）或序列已启动，画面按既有语义不处理")
+            return []
+        entry = self.pending_queue.pop(idx)
+        if self.state == "default" and self.seq is None:
+            self.metrics["bind_started_replayed"] += 1
+            commands: List = [LogCmd(
+                "info", f"[编排] 开始事件出队即启动：绑定消息开始处理（link={link}），"
+                        f"规则 {entry['rule_id']} 画面立即上屏（bind 锚，消息处理开始=画面开始）")]
+            _cmds, _skipped = self._replay_pending_entry(entry)
+            commands.extend(_cmds)
+            return commands
+        # SEQUENCE 态：提升至队首（当前序列播完先出队本条目）
+        self.pending_queue.insert(0, entry)
+        self.metrics["bind_started_promoted"] += 1
+        return [LogCmd(
+            "info", f"[编排] 开始事件队首提升：绑定消息开始处理（link={link}），"
+                    f"规则 {entry['rule_id']} 提升至出队首位（第 1/{len(self.pending_queue)} 位）"
+                    "——当前序列播完即上屏，画面次序跟随消息处理次序（bind 锚）")]
+
+    def on_message_cancelled(self, choreo_link: str, now: float) -> List:
+        """取消事件（bind 锚）：绑定消息被恒定同类型替换/清除（queue_manager
+        `_replace_older_same_type_locked` 出锁后上报）。编排侧同步（幽灵序列
+        根治 + kw_loop abandon_reply_link 同构镜像）：
+        - pending 条目按键移除（旧触发序列不再上屏——画面与音频始终一致）；
+        - 活动序列同键（触发即受理启动、消息仍在队未出队即被顶替的窗口）：
+          主线判死提前收场（main 步=立即推进离场；enter/exit 步=自然走完）；
+        - 延迟抢占登记同键：一并清除（被覆盖触发不再延迟抢占）。"""
+        link = str(choreo_link or "")
+        if not link:
+            return []
+        commands: List = []
+        _removed = 0
+        for i in range(len(self.pending_queue) - 1, -1, -1):
+            if str(self.pending_queue[i].get("choreo_link") or "") == link:
+                dropped = self.pending_queue.pop(i)
+                _removed += 1
+                self.metrics["bind_cancel_removed"] += 1
+                commands.append(LogCmd(
+                    "info", f"[编排] 取消事件同步移除：绑定消息被新消息覆盖"
+                            f"（link={link}），排队规则 {dropped['rule_id']} 条目移除"
+                            "——画面不再上屏无音频的幽灵序列（bind 锚）"))
+        seq = self.seq
+        if seq is not None and str(seq.get("choreo_link") or "") == link:
+            _step = seq["steps"][seq["idx"]]["name"] if seq.get("steps") else ""
+            if _step == "main":
+                self.metrics["bind_cancel_removed"] += 1
+                commands.append(LogCmd(
+                    "info", f"[编排] 取消事件序列判死：绑定消息被覆盖（link={link}），"
+                            f"活动序列 {seq['rule_id']} 主线提前收场转离场（bind 锚，"
+                            "abandon_reply_link 同构镜像）"))
+                commands.extend(self._complete_step(now, timeout_degrade=False))
+            else:
+                commands.append(LogCmd(
+                    "info", f"[编排] 取消事件序列判死登记：绑定消息被覆盖"
+                            f"（link={link}），活动序列 {seq['rule_id']} 当前 {_step} 步"
+                            "自然走完后不再进入主线循环（bind 锚）"))
+                seq["choreo_link"] = ""  # 判死：取消事件不再重复触发
+        req = (seq or {}).get("preempt_request") or {}
+        if str((req.get("data") or {}).get("choreo_link") or "") == link:
+            if seq is not None:
+                seq["preempt_request"] = None
+                commands.append(LogCmd(
+                    "info", f"[编排] 取消事件清延迟抢占：绑定消息被覆盖"
+                            f"（link={link}），其延迟抢占登记一并清除（bind 锚）"))
+        return commands
 
     def on_tick(self, now: float) -> List:
         """deadline 检查（F1 看门狗：回调丢失超时强制推进 + 降级计数）。"""
@@ -2498,18 +2660,71 @@ class ChoreoEngine:
         # 序列播完继续出队）。state 已回 default，走正常 _start_sequence；出队
         # 失败不回滚——日志留痕
         pending = self.pending_queue.pop(0) if self.pending_queue else None
-        if pending:
+        _drained = 0
+        while pending:
             remaining = len(self.pending_queue)
             commands.append(LogCmd("info",
                                    f"[编排] 出队执行排队的规则 {pending['rule_id']}"
                                    + (f"（余 {remaining} 条排队）" if remaining else "")))
-            try:
-                replay = self.decide_trigger(pending["trigger_type"],
-                                             pending["match_value"], pending["data"])
-                commands.extend(replay.get("commands") or [])
-            except Exception as e:
-                logger.error(f"[编排] 出队重放异常（丢弃）：{type(e).__name__}: {e}")
+            _cmds, _skipped = self._replay_pending_entry(pending)
+            if _cmds:
+                commands.extend(_cmds)
+                if _drained:
+                    commands.append(LogCmd("info",
+                                           f"[编排] 出队对账连续清仓：{_drained} 条死条目"
+                                           "（消息已消费完/链已死）一并出队丢弃——防死条目"
+                                           "卡住出队位（bind 锚/kw 死链短路配套）"))
+                break
+            if not _skipped:
+                break  # 重放未产出命令也非短路（决策拒绝）：余下保留（既有语义）
+            _drained += 1
+            pending = self.pending_queue.pop(0) if self.pending_queue else None
         return commands
+
+    def _replay_pending_entry(self, entry: dict) -> List:
+        """pending 条目重放（2026-12-26 队列协同批次从序列收尾出队点提取）：
+        decide_trigger 重放 + 出队前对账短路。两调用方=①序列收尾 pop(0) 出队、
+        ②开始事件出队即启动（on_message_started，消息出队开始处理时刻）。
+
+        对账短路（重放点接消费台账，AUTO-14 候选②按键精确化）：
+        - bind 条目（choreo_link 非空）：其消息已消费完成（结束回执台账命中）
+          或已被恒定替换取消（条目已不在 pending=自然跳过）→ 跳过重放——
+          画面不晚于其音频（静默画面窗口消除）。
+        - kw_loop 死链短路（AUTO-14 候选④，F7 根治）：keyword 条目携带
+          reply_link 且链已判死（provider 活跃快照=False——链条目消费完/
+          abandon/未入队）→ 跳过重放——不再挂死链锚进 60s 保险丝空转。
+        Returns: (commands, skipped)——skipped=True=对账短路丢弃（调用方连续
+        清仓继续出队，防死条目卡住出队位）；False=已重放（含未产出命令的
+        决策拒绝，余下条目保留等下一轮收尾出队）。"""
+        try:
+            _link = str((entry.get("data") or {}).get("choreo_link") or "")
+            if _link and _link in self._bind_consumed:
+                _ts = self._bind_consumed.pop(_link)
+                _ago = max(0.0, self.clock() - _ts)
+                logger.info(
+                    f"[编排] 出队对账短路：排队规则 {entry['rule_id']} 的绑定消息"
+                    f"已于画面受理前消费完成（link={_link}，早于画面受理 {_ago:.1f}s），"
+                    "跳过重放不空屏（bind 锚）")
+                self.metrics["bind_replay_skipped"] = self.metrics.get(
+                    "bind_replay_skipped", 0) + 1
+                return [], True
+            _kw_link = str((entry.get("data") or {}).get("reply_link") or "")
+            if (entry.get("trigger_type") == "keyword" and _kw_link
+                    and self.reply_pipeline_alive_provider is not None
+                    and not self._reply_pipeline_alive(_kw_link)):
+                logger.info(
+                    f"[编排] 出队对账短路：排队关键词规则 {entry['rule_id']} 的"
+                    f"回复链已消费完成/废弃（link={_kw_link}），跳过重放"
+                    "（kw_loop 死链短路，防 60s 保险丝空转）")
+                self.metrics["kw_dead_link_skipped"] = self.metrics.get(
+                    "kw_dead_link_skipped", 0) + 1
+                return [], True
+            replay = self.decide_trigger(entry["trigger_type"],
+                                         entry["match_value"], entry["data"])
+            return list(replay.get("commands") or []), False
+        except Exception as e:
+            logger.error(f"[编排] 出队重放异常（丢弃）：{type(e).__name__}: {e}")
+            return [], False
 
     def on_restore_result(self, ok: bool, now: float) -> List:
         """恢复默认结果回填：失败重试（恢复是回默认唯一路径，义务 S1-1）。
@@ -2924,16 +3139,48 @@ class ActionChoreographer:
             with self._lock:
                 decision = self.engine.decide_trigger(trigger_type, cleaned, raw)
                 self._dispatch(decision["commands"])
+            # bind 锚回写（2026-12-26 队列协同批次）：判定在清洗副本上进行，
+            # 引擎盖章的 choreo_link 写回原触发载荷——event_handler 随后读键
+            # 传入答谢 extra_fields（与 gift 按引用透传同语义，绑定键一致）。
+            _blink = str(raw.get("choreo_link") or "")
+            if _blink and isinstance(data, dict):
+                data["choreo_link"] = _blink
             return bool(decision["accepted"])
         except Exception as e:
             logger.error(f"[编排] on_{trigger_type} 异常（忽略）：problem=编排判定异常；cause={type(e).__name__}: {e}；fix=已降级忽略")
             return False
 
+    def on_message_started(self, choreo_link: str) -> None:
+        """开始事件门面（bind 锚 2026-12-26 队列协同批次）：synthesis_manager
+        合成 worker pop 点（消息出队进入处理流程=「开始处理」定义，asyncio
+        事件循环线程）。锁内判定 + 命令入工作线程队列（非阻塞）。异常吞掉——
+        上报不得影响合成链。"""
+        try:
+            with self._lock:
+                commands = self.engine.on_message_started(choreo_link, self._clock())
+            self._dispatch(commands)
+        except Exception as e:
+            logger.error(f"[编排] 开始事件上报异常（忽略）：problem=绑定开始事件异常；"
+                         f"cause={type(e).__name__}: {e}；fix=已降级忽略（画面按既有语义）")
+
+    def on_message_cancelled(self, choreo_link: str) -> None:
+        """取消事件门面（bind 锚 2026-12-26 队列协同批次）：queue_manager 恒定
+        同类型替换出锁后上报（消息被新消息覆盖=「未处理的旧消息」清除时刻）。
+        异常吞掉——上报不得影响入队链。"""
+        try:
+            with self._lock:
+                commands = self.engine.on_message_cancelled(choreo_link, self._clock())
+            self._dispatch(commands)
+        except Exception as e:
+            logger.error(f"[编排] 取消事件上报异常（忽略）：problem=绑定取消事件异常；"
+                         f"cause={type(e).__name__}: {e}；fix=已降级忽略（画面按既有语义）")
+
     def on_audio_complete(self, qtype: str, content: str,
                           step_id: Optional[str] = None,
                           group_pending: int = 0,
                           copy_groups_pending: int = 0,
-                          reply_link: str = "") -> None:
+                          reply_link: str = "",
+                          choreo_link: str = "") -> None:
         """播放完成回调（playback_manager RealFace push 路径每条目完成处，asyncio 线程）。
 
         O6（2026-10-28 消费批次）：回调携带 choreo_step_id（非空）时按实例序号
@@ -2948,7 +3195,8 @@ class ActionChoreographer:
                                                          self._clock(), step_id,
                                                          group_pending,
                                                          copy_groups_pending,
-                                                         str(reply_link or ""))
+                                                         str(reply_link or ""),
+                                                         str(choreo_link or ""))
             self._dispatch(commands)
         except Exception as e:
             logger.error(f"[编排] 完成回调异常：problem=完成关联异常；cause={type(e).__name__}: {e}；fix=依赖 F1 超时兜底推进")

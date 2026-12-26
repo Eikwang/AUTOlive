@@ -356,6 +356,9 @@ class AUDIO_PLAY_CENTER:
                     # kw_loop（2026-12-24 关键词循环批次）：弹幕回复链 id 透传
                     # （编排链终结判定/挂起期链消费登记匹配键；旧条目为空串）
                     "item_reply_link": (data_json or {}).get("reply_link", ""),
+                    # bind 锚（2026-12-26 队列协同批次）：触发绑定键透传——
+                    # 完成回执对账台账（出队重放短路数据源；旧条目为空串）
+                    "item_choreo_link": (data_json or {}).get("choreo_link", ""),
                 },
             }
             if not self._cb_loop.submit(self._completion_cb(data)):

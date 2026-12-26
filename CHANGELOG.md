@@ -5,6 +5,35 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-26（队列协同批——编排队列×待处理消息队列协同绑定 bind 锚）
+
+- **bind 锚（用户三项裁决落地）**：gift/entrance/follow 触发命中规则时向载荷
+  盖章 `choreo_link`（模式同 C3 preempt 令牌），随答谢条目入待处理消息队列
+  （答谢本经 `data_priority_insert` 入该队列——AUTO-14 报告「绕过消息队列」
+  表述经代码复核纠正）全链透传至播放条目与完成回执。**开始事件**（消息出队
+  进入处理流程=合成 worker pop 点，非音频进播放队列——用户定义纠正）：
+  DEFAULT 态条目出队即启动、SEQUENCE 态队首提升（画面次序跟随消息处理次序，
+  queue 模式「在队列中管理」）；**取消事件**（恒定同类型替换）：pending 同键
+  条目同步移除（幽灵序列根治）+活动序列判死（abandon_reply_link 同构镜像）
+  +清延迟抢占登记。**结束回执仅作消费对账台账**（裁决 a：不挂循环锚，画面
+  时长保持规则配置；出队重放点命中台账=跳过重放防静默画面）。裁决 b：编排
+  满额舍弃的触发不复活画面。
+- **kw_loop 死链短路（AUTO-14 候选④）**：重放点 provider 判死（链已消费完/
+  废弃）→跳过重放，不再进 60s 保险丝空转（F7 根治；provider 未注册=既有语义）。
+- **song_deadline_floor 抢占路径补武装（AUTO-14 候选③）**：Gap A 抢占执行的
+  seq 此前无 floor 键（仅 start/interrupt/yield 三启动点武装）——song 抢占
+  序列 hold 保险丝无歌曲时长下限、歌音频排队时提前离场再切回（画面跳两次）。
+- **改动面**：choreographer.py（盖章/pending 与 seq 留痕/三事件引擎方法+门面/
+  出队重放提取 `_replay_pending_entry`+对账短路/floor 补武装）、
+  synthesis_manager.py（pop 点开始上报+`_build_play_entry` 键透传）、
+  queue_manager.py（恒定替换返回形状统一二元组+bind 键收集+出锁取消上报）、
+  playback_manager.py/builtin_play_center.py/audio_core.py（完成回执带
+  choreo_link 三路透传）、event_handler.py（gift/entrance/follow 答谢
+  extra_fields 透传）。
+- **文档同步**：flowchartTD.md 图头 v2.13.6（AudioList→Compile 开始/取消两
+  反馈边）+ RUNBOOK §6.6；守卫 tests/test_choreo_bind_link_20261226.py
+  （23 项，先红后绿：改前 17 失败/改后全绿）；全量回归零新增失败。
+
 ### 2026-12-26（动作编排机制调查文档批——审查前机制总览地图）
 
 - **新增 docs/动作编排机制调查-20261226.md**（纯文档，零代码改动）：动作编排

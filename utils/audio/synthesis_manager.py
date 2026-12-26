@@ -178,6 +178,21 @@ class SynthesisMixin:
                 _sg_msg = message.get("split_group") if isinstance(message, dict) else None
                 if isinstance(_sg_msg, dict) and _sg_msg.get("id"):
                     self._mark_split_group_active(_sg_msg["id"])
+                # bind 锚开始事件（2026-12-26 队列协同批次）：绑定消息出队=
+                # 「开始处理」时刻（用户定义：开始处理≠音频进播放队列，而是从
+                # 待处理消息队列出队进入处理流程）——上报编排触发对应画面规则
+                # 开始执行（DEFAULT 出队即启动 / SEQUENCE 队首提升）。锁外上报
+                # （S1/S2 登记已出锁），异常吞掉——上报不得影响合成链。无
+                # choreo_link 的条目（keyword/dynamic_text/song 等）零开销跳过。
+                _blink = message.get("choreo_link") if isinstance(message, dict) else None
+                if _blink:
+                    try:
+                        from utils.orchestration import get_choreographer
+                        _choreo = get_choreographer()
+                        if _choreo is not None:
+                            _choreo.on_message_started(str(_blink))
+                    except Exception:
+                        logger.debug(f"bind 开始事件上报异常（忽略）：{traceback.format_exc()}")
 
                 # 此处的message数据，是等待合成音频的数据，此数据经过了优先级排队在此线程中被取出，即将进行音频合成。
                 # 由于有些对接的项目自带音频播放功能，所以为保留相关机制的情况下做对接，此类型的对接源码应写于此处
@@ -1182,6 +1197,11 @@ class SynthesisMixin:
             data_json["choreo_step_id"] = message["choreo_step_id"]
         if message.get("priority_override") is not None:
             data_json["priority_override"] = message["priority_override"]
+
+        # bind 锚透传（2026-12-26 队列协同批次）：触发绑定键随播放条目透传——
+        # 完成回执携带键（消费对账台账登记，出队重放短路数据源）。
+        if message.get("choreo_link"):
+            data_json["choreo_link"] = message["choreo_link"]
 
         if "insert_index" in message:
             data_json["insert_index"] = message["insert_index"]

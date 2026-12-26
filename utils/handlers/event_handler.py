@@ -240,13 +240,22 @@ class EventHandler:
                 # 登记延迟抢占时向载荷盖章 choreo_preempt_token——答谢条目携带
                 # 令牌入队，请求被覆盖/执行/失效后由播放侧出队门丢弃（P1-7
                 # 「有声音无画面」错配消除）。无令牌=零附加（既有语义零变化）。
+                # bind 锚透传（2026-12-26 队列协同批次）：编排触发盖章的
+                # choreo_link 随答谢条目入队（消息出队开始事件/恒定替换取消
+                # 事件的对账键）。无键=零附加（既有语义零变化）。
                 _tok = data.get("choreo_preempt_token")
+                _blink = data.get("choreo_link")
+                _extra = {}
+                if _tok:
+                    _extra["choreo_preempt_token"] = _tok
+                if _blink:
+                    _extra["choreo_link"] = _blink
                 self._thanks_generate("gift", data, {
                     "gift_name": gift_name,
                     "gift_num": gift_num,
                     "unit_price": data.get("unit_price", 0),
                     "total_price": total_price,
-                }, extra_fields=({"choreo_preempt_token": _tok} if _tok else None))
+                }, extra_fields=(_extra or None))
         except Exception as e:
             handle_error(e, {'module': 'handler', 'function': 'unknown'})
             logger.error(f"礼物处理失败：{e}")
@@ -295,7 +304,13 @@ class EventHandler:
             # 1、入场答谢（T6 恢复：即时/周期双通道 + E-2 限流；2026-11-19 积分播报
             # 门控批次：积分播报实际发生时抑制欢迎语——积分播报优先，未发生则答谢照旧）
             if not _integral_announced:
-                self._thanks_generate("entrance", data, {})
+                # bind 锚透传（2026-12-26 队列协同批次）：编排触发盖章的
+                # choreo_link 随答谢条目入队（消息出队开始事件/恒定替换取消
+                # 事件的对账键）。无键=零附加（既有语义零变化）。
+                _blink = data.get("choreo_link")
+                self._thanks_generate(
+                    "entrance", data, {},
+                    extra_fields=({"choreo_link": _blink} if _blink else None))
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"入场处理失败：{e}")
@@ -334,7 +349,11 @@ class EventHandler:
             # 1、关注答谢（T6 恢复：即时/周期双通道 + E-2 限流；2026-11-19 积分播报
             # 门控批次：积分播报实际发生时抑制关注答谢——积分播报优先，未发生则答谢照旧）
             if not _integral_announced:
-                self._thanks_generate("follow", data, {})
+                # bind 锚透传（2026-12-26 队列协同批次）：语义同入场（对账键）
+                _blink = data.get("choreo_link")
+                self._thanks_generate(
+                    "follow", data, {},
+                    extra_fields=({"choreo_link": _blink} if _blink else None))
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"关注处理失败：{e}")
