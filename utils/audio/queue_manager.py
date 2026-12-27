@@ -750,6 +750,44 @@ class QueueMixin:
             return False
         return True
 
+    def _bind_cancel_receipt(self, entry, reason: str = ""):
+        """voice 层驱逐/顶替的 bind 台账收口（AUTO-16 残余缺口①，2026-12-27
+        用户批准处置方案）：消息已从待处理消息队列 pop（开始事件已发起=画面
+        已在播）后，其音频条目在待播放队列被规则 2/3 驱逐或唱歌期顶替——
+        补挂取消事件（on_message_cancelled：pending 同步移除+活动序列判死+
+        清延迟抢占，模式同恒定替换取消事件/PR #35）+消费台账回执（视为消费
+        完成；被逐条目永不到达推送回执点=与 RealFace 主路径/D2 强切记账互斥
+        不双报）。仅 choreo_link 条目进对账面（无键条目无幽灵序列面）；
+        reply_link 的 abandon 由驱逐方既有逻辑承担（配对组整组驱逐/唱歌顶替
+        已在位），此处不重复。异常隔离——回执不得影响入队链。"""
+        if not isinstance(entry, dict):
+            return
+        link = entry.get("choreo_link")
+        if not link:
+            return
+        if link:
+            try:
+                from utils.orchestration.choreographer import get_choreographer
+                ch = get_choreographer()
+                if ch is not None:
+                    ch.on_message_cancelled(str(link), time.monotonic())
+            except Exception:
+                pass
+        try:
+            self.report_consumed(entry.get("type", ""),
+                                 entry.get("content", ""))
+        except Exception:
+            pass
+        try:
+            from utils.obs_stats import record_drop
+            record_drop("voice_evict_bind_cancel")
+        except Exception:
+            pass
+        logger.info(
+            f"[bind] voice 层驱逐/顶替台账收口（{reason or 'voice_evict'}）："
+            f"choreo_link={link}【{str(entry.get('content', '') or '')[:30]}】"
+            "——画面已在播而音频被删，取消回执+视为消费完成（残余缺口①）")
+
     def _evict_reply_pair_group_locked(self, queue, cand_idx):
         """未激活回复配对组整组驱逐（2026-11-25 用户裁决#6，须持队列锁）。
 
@@ -824,6 +862,7 @@ class QueueMixin:
             return
         new_link = str(data_json.get("reply_link"))
         dropped_links = []
+        dropped_entries = []
         with self.voice_tmp_path_queue_lock:
             kept = []
             for e in self.voice_tmp_path_queue:
@@ -837,6 +876,7 @@ class QueueMixin:
                         and not self._reply_consume_active(
                             str(e.get("reply_link")))):
                     dropped_links.append(str(e.get("reply_link")))
+                    dropped_entries.append(e)
                     continue
                 kept.append(e)
             if not dropped_links:
@@ -844,6 +884,11 @@ class QueueMixin:
             self.voice_tmp_path_queue[:] = kept
         for lk in dict.fromkeys(dropped_links):
             self.abandon_reply_link(lk)
+        # 缺口①（2026-12-27）：被顶替舍弃条目的 bind 台账收口（画面已在播而
+        # 音频被删=静默尾巴）——abandon（既有）承担 reply_link，此处只补
+        # choreo_link 取消回执+消费台账
+        for _e in dropped_entries:
+            self._bind_cancel_receipt(_e, reason="song_reply_replace")
         try:
             from utils.obs_stats import record_drop
             record_drop("song_reply_replace", len(dropped_links))
@@ -1983,6 +2028,10 @@ class QueueMixin:
             queue = self.voice_tmp_path_queue
             from utils.audio.audio_priority import voice_queue_max_len
             max_len = voice_queue_max_len(self.config)
+            # 缺口①（2026-12-27）：规则 2/3 驱逐的 bind 条目暂存，锁外收尾
+            # 统一补取消回执+台账（on_message_cancelled 触编排 facade 锁，
+            # 不持 voice 队列锁调用）
+            _bind_evicted = []
 
             def _insert_and_notify(pos, item):
                 """锁内插入并执行首次播放阈值/唤醒逻辑（原语义保真；调用方须持锁）"""
@@ -2162,6 +2211,9 @@ class QueueMixin:
                             # （念白+配对回复不拆散），驱逐后重算插入位
                             front_idx = same_idx_list[0]
                             _evicted_rule2 = self._evict_reply_pair_group_locked(queue, front_idx)
+                            _bind_evicted.extend(
+                                e for e in _evicted_rule2
+                                if isinstance(e, dict) and e.get("choreo_link"))
                             insert_position = 0
                             for i in range(len(queue) - 1, -1, -1):
                                 p = _priority_of(queue[i])
@@ -2207,6 +2259,9 @@ class QueueMixin:
                                                  and not (_in_gid and _split_group_id_of(it) == _in_gid)
                                                  and not self._candidate_sg_protected(it, exclude_song_active=True))
                                 _evicted_rule3 = self._evict_reply_pair_group_locked(queue, evict_idx)
+                                _bind_evicted.extend(
+                                    e for e in _evicted_rule3
+                                    if isinstance(e, dict) and e.get("choreo_link"))
                                 insert_position = 0
                                 for i in range(len(queue) - 1, -1, -1):
                                     p = _priority_of(queue[i])
@@ -2294,4 +2349,8 @@ class QueueMixin:
                 # P1（2026-11-21 用户实测批次）：点歌窗口期回复组「顶替-保留
                 # 最新」——成功插入回复段后舍弃更旧回复组段（锁外自取锁）
                 self._discard_stale_replies_for_song(data_json)
+                # 缺口①（2026-12-27）：规则 2/3 驱逐的 bind 条目锁外补挂取消
+                # 回执+消费台账（画面已在播而音频被删=静默尾巴收口）
+                for _be in _bind_evicted:
+                    self._bind_cancel_receipt(_be, reason="voice_rule_evict")
             return insert_msg

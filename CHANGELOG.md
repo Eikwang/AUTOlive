@@ -5,6 +5,26 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-27（bind 锚残余缺口处置批——voice 层取消挂点/助播答谢剥离盖章/SONG_HOLD 固化）
+
+- **缺口①**：取消事件再挂 voice 层驱逐/顶替落点——待播放队列规则 2/3 驱逐
+  与唱歌期 song_reply_replace 顶替时，被逐/被顶替的 choreo_link 条目补挂
+  on_message_cancelled（pending 移除+判死+清延迟抢占）+消费台账（视为消费
+  完成），静默尾巴（画面已在播而音频被删）收口；观测键
+  `voice_evict_bind_cancel`；reply_link abandon 由驱逐方既有逻辑承担不重复。
+- **缺口④(a)**：助播路由答谢条目剥离 choreo_link（本地外放不驱动画面/口型，
+  消除口型空转；编排触发回归引擎时序出队重放；C3 preempt 令牌保留）；
+  ④(b) 经用户裁决不做。
+- **缺口③**：SONG_HOLD 态开始事件语义固化守卫——song hold 画面保持
+  （hold_for_song 不变、不切画面），队首提升重排 pending=「画面次序跟随
+  消息处理次序」（§6.6）语义延伸；AUTO-14 预期「不被提升改写」经实测否决，
+  用户裁决 2026-12-27 固化现状；幽灵画面由 D2 取消回执兜底。缺口②维持现状。
+- **守卫**：tests/test_bind_residual_20261227.py 9 项（先红后绿：红基线
+  5 failed→落地后全绿）；图头 v2.13.8 + RUNBOOK §6.6 残余缺口处置节同步。
+- **改动面**：queue_manager.py（_bind_cancel_receipt+规则 2/3 锁外收尾挂点+
+  song_reply_replace 收口）、event_handler.py（_thanks_generate 助播分支
+  剥离 choreo_link）、docs、tests。
+
 ### 2026-12-26（唱歌模式 D1-D3 补齐批——窗口预锁/起唱强切记账/合成人声门）
 
 - **D1 窗口边界预锁**：人声起唱前/间奏结束前 `song_prelock_s`（缺省 3s，
