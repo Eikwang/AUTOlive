@@ -19,9 +19,20 @@ _FFMPEG_PATH = os.path.join(_PROJECT_ROOT, 'runtime312', 'ffmpeg', 'bin', 'ffmpe
 _FFPROBE_PATH = os.path.join(_PROJECT_ROOT, 'runtime312', 'ffmpeg', 'bin', 'ffprobe.exe')
 
 if not os.path.exists(_FFMPEG_PATH):
-    # 回退到系统 ffmpeg
-    _FFMPEG_PATH = 'ffmpeg'
-    _FFPROBE_PATH = 'ffprobe'
+    # 回退链: repo 根 runtime312 (AUTO-18 修复: 原实现只找 realface/runtime312,
+    # 部署布局 runtime312 在仓库根, 找不到即静默拆 0 帧) → imageio-ffmpeg → PATH
+    _ROOT_FFMPEG = os.path.join(os.path.dirname(_PROJECT_ROOT), 'runtime312', 'ffmpeg', 'bin', 'ffmpeg.exe')
+    _ROOT_FFPROBE = os.path.join(os.path.dirname(_PROJECT_ROOT), 'runtime312', 'ffmpeg', 'bin', 'ffprobe.exe')
+    if os.path.exists(_ROOT_FFMPEG):
+        _FFMPEG_PATH, _FFPROBE_PATH = _ROOT_FFMPEG, _ROOT_FFPROBE
+    else:
+        try:
+            import imageio_ffmpeg
+            _FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
+            _FFPROBE_PATH = os.path.join(os.path.dirname(_FFMPEG_PATH), 'ffprobe.exe')
+        except ImportError:
+            _FFMPEG_PATH = 'ffmpeg'
+            _FFPROBE_PATH = 'ffprobe'
 
 print(f"[INFO] Using FFMPEG: {_FFMPEG_PATH}")
 
@@ -46,7 +57,7 @@ def _sort_frame_files(files):
 # ============================================================
 
 def _get_face_detector(device='cuda', s3fd_conf_th=0.5):
-    """加载 S3FD 人脸检测器"""
+    """加载人脸检测器 (AUTO-18: 批量前向优先, 逐帧 S3FD 回退)"""
     try:
         import torch
         sys.path.insert(0, _PROJECT_ROOT)
@@ -59,7 +70,13 @@ def _get_face_detector(device='cuda', s3fd_conf_th=0.5):
     if device == 'cuda' and not torch.cuda.is_available():
         device = 'cpu'
 
-    detector = S3FD(device=device)
+    try:
+        from data_preprocess.data_preprocess_for_train.s3fd_batch import BatchedS3FD
+        detector = BatchedS3FD(device=device)
+        print(f'[INFO] S3FD 批量检测器就绪 (device={device})')
+    except Exception as e:
+        print(f'[WARN] 批量检测器初始化失败, 回退逐帧 S3FD: {e}')
+        detector = S3FD(device=device)
     return ('s3fd', detector, device, float(s3fd_conf_th))
 
 
@@ -358,19 +375,13 @@ def extract_frames(video_path, output_dir, longest_edge=1920, quality=95):
     if start_idx > 0:
         print(f'[INFO] 检测到已有帧，从序号 {start_idx} 开始拆帧')
     
-    # 获取视频总帧数（用于进度显示）
+    # 获取视频总帧数（用于进度显示; AUTO-18: 改用 cv2 元数据, 不再 ffprobe
+    # -count_frames 整片解码——原实现为进度条把每个视频完整解码一遍）
     try:
-        probe_cmd = [
-            _FFPROBE_PATH,
-            '-v', 'error',
-            '-select_streams', 'v:0',
-            '-count_frames',
-            '-show_entries', 'stream=nb_read_frames',
-            '-of', 'csv=p=0',
-            video_path
-        ]
-        result = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=30)
-        total_frames = int(result.stdout.strip()) if result.stdout.strip().isdigit() else 0
+        _probe_cap = cv2.VideoCapture(video_path)
+        _n = _probe_cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        _probe_cap.release()
+        total_frames = int(_n) if _n and _n == _n and _n > 0 else 0
     except Exception as e:
         print(f'[WARN] 无法获取视频帧数: {e}')
         total_frames = 0
@@ -464,11 +475,76 @@ def extract_frames(video_path, output_dir, longest_edge=1920, quality=95):
         return 0
 
 
+def _load_saved_dets(dataset_dir, video_stem, total_frames, frame_offset=0):
+    """AUTO-18 去重复检测: 读取步骤 1 落盘的逐帧检测结果 (face_dets/<stem>.npy)。
+
+    返回 {frame_idx: (x1,y1,w,h,score)|None} 或 None (缺失/帧数不匹配 →
+    回退自行检测, 不影响正确性)。dets 行号=原始帧序 (= orifra 文件序)。
+    """
+    det_path = os.path.join(dataset_dir, 'face_dets', video_stem + '.npy')
+    if not os.path.isfile(det_path):
+        return None
+    try:
+        arr = np.load(det_path)
+        if arr.ndim != 2 or arr.shape[1] != 6:
+            return None
+        if frame_offset + total_frames > len(arr):
+            return None  # 覆盖不满本视频全部帧 → 回退
+        dets = {}
+        for row in arr[frame_offset:frame_offset + total_frames]:
+            idx = int(row[0])
+            dets[idx] = None if np.isnan(row[1]) else (
+                float(row[1]), float(row[2]), float(row[3]),
+                float(row[4]), float(row[5]))
+        return dets
+    except Exception as e:
+        print(f'[WARN] face_dets 读取失败, 回退自行检测: {e}')
+        return None
+
+
+def _detect_chunk(detector_info, frames, start_frame_idx, detect_interval,
+                  min_face_size, max_detect_size):
+    """对一个 chunk 做人脸检测: 优先批量前向 (AUTO-18), 回退逐帧。
+
+    detect_interval>1 时只检测间隔帧, 其余位置返回 None (沿用上一检测的
+    语义由调用方 last_face_result 兜住, 与旧实现一致)。
+    """
+    detector = detector_info[1]
+    conf_th = detector_info[3]
+    detect_positions = [
+        i for i in range(len(frames))
+        if detect_interval <= 1 or (start_frame_idx + i) % detect_interval == 0
+    ]
+    results = [None] * len(frames)
+    if not detect_positions:
+        return results
+
+    batch_capable = hasattr(detector, 'detect_faces_batch')
+    if batch_capable:
+        try:
+            dets = detector.detect_faces_batch(
+                [frames[i] for i in detect_positions],
+                conf_th=conf_th, max_detect_size=max_detect_size,
+                min_face_size=min_face_size)
+            for i, d in zip(detect_positions, dets):
+                results[i] = d
+            return results
+        except Exception as e:
+            print(f'[WARN] 批量检测异常, 回退逐帧: {e}')
+
+    for i in detect_positions:
+        results[i] = detect_face(detector_info, frames[i],
+                                 min_face_size=min_face_size,
+                                 max_detect_size=max_detect_size)
+    return results
+
+
 def process(input_path, output_dir, output_size=256, output_format='jpg',
             pad_ratio_range=(1.05, 1.3), min_face_size=30,
             num_workers=4, device='cuda', s3fd_conf_th=0.5,
             max_detect_size=640, detect_interval=1,
-            landmark_model=None, enable_landmark=True):
+            landmark_model=None, enable_landmark=True, detect_batch_size=1,
+            enable_reuse_dets=True):
 
     os.makedirs(output_dir, exist_ok=True)
     output_ext = output_format.lower()
@@ -498,9 +574,33 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
     else:
         imwrite_params = [int(cv2.IMWRITE_JPEG_QUALITY), 85]
 
-    # 加载人脸检测器
-    detector_info = _get_face_detector(device=device, s3fd_conf_th=s3fd_conf_th)
-    det_device = detector_info[2]
+    # 加载人脸检测器 (AUTO-18: 复用步骤 1 检测结果时惰性加载, 省 CUDA 初始化)
+    dataset_dir_proc = os.path.dirname(os.path.dirname(os.path.abspath(input_path)))
+    video_stem_proc = os.path.basename(os.path.abspath(input_path))
+
+    detector_info = None
+
+    def _ensure_detector():
+        nonlocal detector_info
+        if detector_info is None:
+            detector_info = _get_face_detector(device=device, s3fd_conf_th=s3fd_conf_th)
+        return detector_info
+
+    # 获取帧生成器 + 总数 (AUTO-18: 复用判定需要总帧数, 放在检测器加载前)
+    frame_gen, total_frames = iter_frames(input_path)
+
+    reuse_map = None
+    if enable_reuse_dets:
+        reuse_map = _load_saved_dets(dataset_dir_proc, video_stem_proc,
+                                     total_frames=total_frames,
+                                     frame_offset=start_idx)
+        if reuse_map is not None:
+            print(f'[INFO] 复用步骤 1 检测结果 (face_dets/{video_stem_proc}.npy), '
+                  '本视频跳过步骤 10 重复 S3FD 检测')
+
+    if reuse_map is None:
+        _ensure_detector()
+    det_device = detector_info[2] if detector_info is not None else 'none'
 
     # 加载 dlib 关键点检测器
     landmark_predictor = _get_landmark_predictor(landmark_model) if enable_landmark else None
@@ -522,13 +622,15 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
         'frames': [],
     }
 
-    # ========== 核心优化：检测与写入解耦 ==========
-    # 写入队列：主线程放入裁切好的数据，写入线程消费
+    # ========== 核心优化：检测与写入解耦 (AUTO-18 扩展) ==========
+    # 写入队列：主线程放入裁切好的数据, num_workers 个写盘线程消费
+    # (原实现 num_workers 是死参数——仅写进 metadata, 写线程硬编码 1 个)
     write_queue = queue.Queue(maxsize=256)
     write_error_count = 0
+    _write_lock = threading.Lock()
 
     def _writer_loop():
-        """写入线程：从队列取数据并写磁盘"""
+        """写盘线程：从队列取数据并写磁盘"""
         nonlocal write_error_count
         while True:
             item = write_queue.get()
@@ -539,15 +641,18 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
             try:
                 cv2.imwrite(out_path, resized_img, params)
             except Exception as e:
-                write_error_count += 1
+                with _write_lock:
+                    write_error_count += 1
             write_queue.task_done()
 
-    # 启动写入线程
-    writer_thread = threading.Thread(target=_writer_loop, name='disk_writer', daemon=True)
-    writer_thread.start()
+    num_writer_threads = max(1, num_workers)
+    writer_threads = []
+    for _ti in range(num_writer_threads):
+        wt = threading.Thread(target=_writer_loop, name=f'disk_writer_{_ti}', daemon=True)
+        wt.start()
+        writer_threads.append(wt)
 
-    # 获取帧生成器 + 总数
-    frame_gen, total_frames = iter_frames(input_path)
+    # (帧生成器已在上方 iter_frames 取得)
 
     pbar = tqdm(
         total=total_frames if total_frames > 0 else None,
@@ -565,32 +670,79 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
 
     import torch
 
+    # AUTO-18: 解码预取——cv2.imread 释放 GIL, 后台线程读帧与 GPU 检测重叠
+    frame_q = queue.Queue(maxsize=max(8, detect_batch_size * 4))
+    decode_done = threading.Event()
+
+    def _decode_producer():
+        def _put(item):
+            while not decode_done.is_set():
+                try:
+                    frame_q.put(item, timeout=1.0)
+                    return
+                except queue.Full:
+                    continue
+        try:
+            for frame in frame_gen:
+                if frame is None:
+                    continue
+                _put(frame)
+            _put(None)  # 结束哨兵
+        finally:
+            decode_done.set()
+
+    def _next_chunk(batch_size):
+        """取下一块帧 (不足 batch 时取尽); 流结束返回 []"""
+        chunk = []
+        while len(chunk) < batch_size:
+            try:
+                frame = frame_q.get(timeout=30)
+            except queue.Empty:
+                break
+            if frame is None:
+                break
+            chunk.append(frame)
+        return chunk
+
+    producer_thread = None
     try:
+        producer_thread = threading.Thread(target=_decode_producer,
+                                           name='frame_decoder', daemon=True)
+        producer_thread.start()
+
         # 预热 GPU：让 CUDA context 和模型权重常驻 GPU
         warmup_frame = None
-        for frame in frame_gen:
+        while warmup_frame is None:
+            try:
+                frame = frame_q.get(timeout=30)
+            except queue.Empty:
+                break
+            if frame is None:
+                break
             if frame is not None:
                 warmup_frame = frame
-                break
-        
+
         if warmup_frame is not None:
             warmup_h, warmup_w = warmup_frame.shape[:2]
             if 'source_resolution' not in metadata:
                 metadata['source_resolution'] = [warmup_w, warmup_h]
-            
-            # 预热检测
-            _warmup_result = detect_face(detector_info, warmup_frame,
-                                          min_face_size=min_face_size,
-                                          max_detect_size=max_detect_size)
-            
+
+            # 预热检测 (AUTO-18: 复用模式下直接取步骤 1 检测结果)
+            if reuse_map is not None:
+                _warmup_result = reuse_map.get(frame_idx)
+            else:
+                _warmup_result = detect_face(_ensure_detector(), warmup_frame,
+                                              min_face_size=min_face_size,
+                                              max_detect_size=max_detect_size)
+
             # 确保 CUDA stream 同步完毕
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
-            
+
             # 处理预热帧
             face_result = _warmup_result
             last_face_result = face_result
-            
+
             if face_result is not None:
                 x1, y1, w, h, conf = face_result
                 face_size = max(w, h)
@@ -605,79 +757,13 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
                 crop_info = tracker.update(
                     face_detected=False, frame_w=warmup_w, frame_h=warmup_h,
                 )
-            
+
             crop_info['frame_idx'] = frame_idx
 
             # Crop and resize first — we need the 256x256 image for landmark detection
             resized, _ = crop_and_resize(warmup_frame, crop_info, output_size)
 
             if face_result is not None:
-                # Detect landmarks on the 256x256 cropped face image
-                # This gives coordinates directly in 256x256 space, eliminating
-                # the need for coordinate mapping during compositing
-                fx1, fy1, fw, fh, _ = face_result
-                # Map face bbox to 256x256 space for landmark detection
-                scale = output_size / float(max(1, crop_info['crop_size']))
-                bbox_256 = (
-                    (fx1 - crop_info['crop_x']) * scale,
-                    (fy1 - crop_info['crop_y']) * scale,
-                    fw * scale,
-                    fh * scale,
-                )
-                lms = detect_landmarks(landmark_predictor, resized, bbox_256)
-            else:
-                lms = None
-            landmarks_list.append(lms if lms is not None else np.full((68, 2), np.nan, dtype=np.float32))
-
-            out_path = os.path.join(output_dir, f'{frame_idx}.{output_ext}')
-            write_queue.put((resized, out_path, imwrite_params))
-            
-            _append_meta(metadata, crop_info, face_result, frame_idx)
-            frame_idx += 1
-            pbar.update(1)
-
-        # 主循环
-        for frame in frame_gen:
-            if frame is None:
-                continue
-            frame_h, frame_w = frame.shape[:2]
-            if 'source_resolution' not in metadata:
-                metadata['source_resolution'] = [frame_w, frame_h]
-
-            # 跳帧检测
-            if detect_interval <= 1 or frame_idx % detect_interval == 0:
-                face_result = detect_face(
-                    detector_info, frame,
-                    min_face_size=min_face_size,
-                    max_detect_size=max_detect_size,
-                )
-                last_face_result = face_result
-            else:
-                face_result = last_face_result
-
-            if face_result is not None:
-                x1, y1, w, h, conf = face_result
-                face_size = max(w, h)
-                face_cx = x1 + w / 2.0
-                face_cy = y1 + h / 2.0
-                crop_info = tracker.update(
-                    face_cx=face_cx, face_cy=face_cy, face_size=face_size,
-                    face_w=w, face_h=h, frame_w=frame_w, frame_h=frame_h,
-                )
-                face_hit += 1
-            else:
-                crop_info = tracker.update(
-                    face_detected=False, frame_w=frame_w, frame_h=frame_h,
-                )
-            
-            crop_info['frame_idx'] = frame_idx
-
-            # Crop and resize first — we need the 256x256 image for landmark detection
-            resized, _ = crop_and_resize(frame, crop_info, output_size)
-
-            if face_result is not None:
-                # Detect landmarks on the 256x256 cropped face image
-                # This gives coordinates directly in 256x256 space
                 fx1, fy1, fw, fh, _ = face_result
                 scale = output_size / float(max(1, crop_info['crop_size']))
                 bbox_256 = (
@@ -693,15 +779,86 @@ def process(input_path, output_dir, output_size=256, output_format='jpg',
 
             out_path = os.path.join(output_dir, f'{frame_idx}.{output_ext}')
             write_queue.put((resized, out_path, imwrite_params))
-            
+
             _append_meta(metadata, crop_info, face_result, frame_idx)
             frame_idx += 1
             pbar.update(1)
+
+        # 主循环: 解码预取 (后台线程) → 批量 GPU 检测 → 顺序跟踪/关键点/写盘
+        while True:
+            chunk = _next_chunk(detect_batch_size)
+            if not chunk:
+                break
+
+            # 批量检测 (detect_interval<=1 全检; >1 时仅检间隔帧, 其余沿用上一检测)
+            # AUTO-18: 复用模式下直接取步骤 1 检测结果 (全覆盖, 无需检测)
+            if reuse_map is not None:
+                face_results = [reuse_map.get(frame_idx + i)
+                                for i in range(len(chunk))]
+            else:
+                face_results = _detect_chunk(_ensure_detector(), chunk, frame_idx,
+                                             detect_interval, min_face_size,
+                                             max_detect_size)
+
+            for face_result, frame in zip(face_results, chunk):
+                frame_h, frame_w = frame.shape[:2]
+                if 'source_resolution' not in metadata:
+                    metadata['source_resolution'] = [frame_w, frame_h]
+
+                if face_result is not None:
+                    last_face_result = face_result
+
+                if face_result is not None:
+                    x1, y1, w, h, conf = face_result
+                    face_size = max(w, h)
+                    face_cx = x1 + w / 2.0
+                    face_cy = y1 + h / 2.0
+                    crop_info = tracker.update(
+                        face_cx=face_cx, face_cy=face_cy, face_size=face_size,
+                        face_w=w, face_h=h, frame_w=frame_w, frame_h=frame_h,
+                    )
+                    face_hit += 1
+                else:
+                    crop_info = tracker.update(
+                        face_detected=False, frame_w=frame_w, frame_h=frame_h,
+                    )
+
+                crop_info['frame_idx'] = frame_idx
+
+                # Crop and resize first — we need the 256x256 image for landmark detection
+                resized, _ = crop_and_resize(frame, crop_info, output_size)
+
+                if face_result is not None:
+                    fx1, fy1, fw, fh, _ = face_result
+                    scale = output_size / float(max(1, crop_info['crop_size']))
+                    bbox_256 = (
+                        (fx1 - crop_info['crop_x']) * scale,
+                        (fy1 - crop_info['crop_y']) * scale,
+                        fw * scale,
+                        fh * scale,
+                    )
+                    lms = detect_landmarks(landmark_predictor, resized, bbox_256)
+                else:
+                    lms = None
+                landmarks_list.append(lms if lms is not None else np.full((68, 2), np.nan, dtype=np.float32))
+
+                out_path = os.path.join(output_dir, f'{frame_idx}.{output_ext}')
+                write_queue.put((resized, out_path, imwrite_params))
+
+                _append_meta(metadata, crop_info, face_result, frame_idx)
+                frame_idx += 1
+                pbar.update(1)
 
     finally:
-        write_queue.put(None)
+        decode_done.set()
+        # 每个写线程一个结束哨兵 (FIFO: 先排空数据项再发哨兵)
+        for _wt in writer_threads:
+            write_queue.put(None)
         write_queue.join()
-        writer_thread.join()
+        for wt in writer_threads:
+            wt.join()
+        if producer_thread is not None:
+            producer_thread.join(timeout=5)
         pbar.close()
 
     if write_error_count > 0:
@@ -807,8 +964,8 @@ def main(argv=None):
     parser.add_argument('--output_format', type=str, default='jpg',
                         choices=['png', 'jpg'],
                         help='Output image format (default: jpg)')
-    parser.add_argument('--num_workers', type=int, default=4,
-                        help='Number of worker threads for I/O (default: 4)')
+    parser.add_argument('--num_workers', type=int, default=0,
+                        help='写盘线程数 (0=按硬件档位自动, AUTO-18; 旧行为=4)')
 
     # S3FD 检测参数
     parser.add_argument('--device', type=str, default='cuda',
@@ -820,6 +977,8 @@ def main(argv=None):
                         help='Max image short side for detection (4K->1280 = 10x faster, default: 1280)')
     parser.add_argument('--detect_interval', type=int, default=1,
                         help='Detect every N frames (1=all frames, 5=every 5th frame, default: 1)')
+    parser.add_argument('--detect_batch', type=int, default=0,
+                        help='批量检测帧数 (GPU 一次前向; 0=按硬件档位自动, AUTO-18; 1=逐帧)')
 
     parser.add_argument('--pad_ratio_min', type=float, default=1.2,
                         help='Minimum pad ratio (tight crop, default: 1.2)')
@@ -868,6 +1027,27 @@ def main(argv=None):
     if opt.output_dir is None:
         opt.output_dir = os.path.join(dataset_dir, 'count')
 
+    # AUTO-18: num_workers=0 时按硬件档位自动定档 (写盘线程数)
+    if opt.num_workers <= 0:
+        sys.path.insert(0, _SCRIPT_DIR)
+        try:
+            import hw_profile
+        except ImportError:
+            from data_preprocess.data_preprocess_for_train import hw_profile  # type: ignore[no-redef]
+        opt.num_workers = hw_profile.resolve_profile()['writer_threads']
+        if hw_profile.is_legacy_serial():
+            opt.num_workers = 1
+
+    # AUTO-18: 批量检测帧数 (0=按档位; 1=逐帧旧行为)
+    detect_batch = opt.detect_batch
+    if detect_batch <= 0:
+        sys.path.insert(0, _SCRIPT_DIR)
+        try:
+            import hw_profile
+        except ImportError:
+            from data_preprocess.data_preprocess_for_train import hw_profile  # type: ignore[no-redef]
+        detect_batch = hw_profile.resolve_profile()['detect_batch']
+
     # 确保输出目录是绝对路径
     if not os.path.isabs(opt.output_dir):
         opt.output_dir = os.path.join(_PROJECT_ROOT, opt.output_dir)
@@ -913,6 +1093,7 @@ def main(argv=None):
             detect_interval=opt.detect_interval,
             landmark_model=opt.landmark_model,
             enable_landmark=not opt.no_landmark,
+            detect_batch_size=detect_batch,
         )
 
     print(f'\n{"="*60}')

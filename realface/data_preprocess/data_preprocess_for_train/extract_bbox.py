@@ -70,21 +70,52 @@ def get_video_list_from_lmdb(lmdb_path):
 
 # ============================================================
 # 全局检测器（每个子进程独立初始化）
+# AUTO-18: BatchedS3FD 批量前向 + 无 GPU 自动回退 CPU（原实现硬编码
+# 'cuda', 无 GPU 机器直接失败）; 旧 S3FD 类逐帧路径保留为回退。
 # ============================================================
 _detector = None
 
 
-def init_detector():
-    """在子进程中初始化检测器"""
+def _resolve_device(requested=None):
+    """设备解析: 显式指定校验可用性; 否则 cuda 可用用 cuda, 回退 cpu。"""
+    import torch
+    if requested is None:
+        return 'cuda' if torch.cuda.is_available() else 'cpu'
+    if requested == 'cuda' and not torch.cuda.is_available():
+        print('[WARN] 指定 cuda 不可用, 自动回退 CPU')
+        return 'cpu'
+    return requested
+
+
+def init_detector(device='cuda'):
+    """在子进程中初始化检测器（批量优先, 逐帧回退）"""
     global _detector
     if _detector is not None:
         return
-    from ckpts.s3fd import S3FD
-    _detector = S3FD(device='cuda')
+    device = _resolve_device(device)
+    try:
+        from data_preprocess.data_preprocess_for_train.s3fd_batch import BatchedS3FD
+        _detector = BatchedS3FD(device=device)
+        print(f'[INFO] S3FD 批量检测器就绪 (device={device}, batch 前向)')
+    except Exception as e:
+        print(f'[WARN] 批量检测器初始化失败, 回退逐帧 S3FD: {e}')
+        from ckpts.s3fd import S3FD
+        _detector = S3FD(device=device)
 
 
 def detect_face_batch(frames, detector, conf_th=0.5):
-    """逐帧检测人脸（无批量支持），返回 [x1,y1,x2,y2] 列表"""
+    """检测人脸: 优先批量前向 (AUTO-18), 回退逐帧; 返回 [x1,y1,x2,y2] 列表"""
+    if hasattr(detector, 'detect_faces_batch'):
+        try:
+            dets = detector.detect_faces_batch(frames, conf_th=conf_th)
+        except Exception as e:
+            print(f'[WARN] 批量检测异常, 回退逐帧: {e}')
+            dets = None
+        if dets is not None:
+            # 批量路径契约 = crop_*.detect_face 包装层: (x1,y1,w,h,score) 或 None
+            return [None if d is None else [int(d[0]), int(d[1]),
+                                            int(d[0] + d[2]), int(d[1] + d[3])]
+                    for d in dets]
     results = []
     for frame in frames:
         bboxes = detector.detect_faces(frame, conf_th=conf_th)
@@ -99,8 +130,12 @@ def detect_face_batch(frames, detector, conf_th=0.5):
     return results
 
 
-def process_video(video_name, lmdb_path, save_dir):
-    """处理单个视频"""
+def process_video(video_name, lmdb_path, save_dir, detect_chunk=32):
+    """处理单个视频: 流式分块读取 → 批量检测 → 保存
+
+    AUTO-18: 原实现整视频全部帧驻留内存后逐帧检测; 改为按 detect_chunk
+    分块 (读取→批量检测→丢弃), 内存有界且吃到 GPU 批量前向。
+    """
     global _detector
     save_path = os.path.join(save_dir, video_name + '.npy')
 
@@ -114,7 +149,7 @@ def process_video(video_name, lmdb_path, save_dir):
     env = lmdb.open(lmdb_path, max_readers=1, readonly=True, lock=False, readahead=False, meminit=False)
 
     try:
-        frames = []
+        bboxes = []
 
         with env.begin(write=False) as txn:
             key = format_for_lmdb(video_name, 'length')
@@ -124,6 +159,7 @@ def process_video(video_name, lmdb_path, save_dir):
 
             length = int(length_bytes.decode('utf-8'))
 
+            chunk_frames = []
             for j in range(length):
                 key = format_for_lmdb(video_name, j)
                 img_bytes = txn.get(key)
@@ -131,13 +167,13 @@ def process_video(video_name, lmdb_path, save_dir):
                     continue
                 img = Image.open(BytesIO(img_bytes))
                 img = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-                frames.append(img)
+                chunk_frames.append(img)
+                if len(chunk_frames) >= detect_chunk:
+                    bboxes.extend(detect_face_batch(chunk_frames, _detector, conf_th=0.5))
+                    chunk_frames = []
 
-        if len(frames) == 0:
-            return False, video_name
-
-        # 逐帧检测（无批量支持）
-        bboxes = detect_face_batch(frames, _detector, conf_th=0.5)
+            if chunk_frames:
+                bboxes.extend(detect_face_batch(chunk_frames, _detector, conf_th=0.5))
 
         # 只保留有效检测的帧
         valid_bboxes = [b for b in bboxes if b is not None]
@@ -168,20 +204,25 @@ def find_lmdb_path(base_dir):
     return lmdb_path
 
 
-def extract_bbox_from_lmdb(base_dir, num_workers=8):
+def extract_bbox_from_lmdb(base_dir, num_workers=0, device=None, detect_chunk=32):
     """
-    从 LMDB 提取每帧的人脸 bbox（S3FD）
+    从 LMDB 提取每帧的人脸 bbox (S3FD 批量)
 
     用法: python extract_bbox.py --base_dir HDTF [--num_workers 4]
+    num_workers=0 (默认) 按硬件档位自动定档 (AUTO-18); 显式传入时旧行为保留。
     """
 
     lmdb_path = find_lmdb_path(base_dir)
     save_dir = os.path.join(base_dir, 'bbox')
     os.makedirs(save_dir, exist_ok=True)
 
+    if num_workers <= 0:
+        from data_preprocess.data_preprocess_for_train import hw_profile
+        num_workers = hw_profile.resolve_profile()['gpu_workers']
+
     print(f"LMDB      : {lmdb_path}")
     print(f"Output    : {save_dir}")
-    print(f"Workers   : {num_workers}")
+    print(f"Workers   : {num_workers} (device 自动: {_resolve_device(device)})")
 
     # 从 LMDB 读取视频列表
     videos = get_video_list_from_lmdb(lmdb_path)
@@ -199,12 +240,15 @@ def extract_bbox_from_lmdb(base_dir, num_workers=8):
     # 多进程并行处理（每个进程独立初始化 S3FD）
     mp.set_start_method('spawn', force=True)
 
-    process_func = partial(process_video, lmdb_path=lmdb_path, save_dir=save_dir)
+    process_func = partial(process_video, lmdb_path=lmdb_path, save_dir=save_dir,
+                           detect_chunk=detect_chunk)
 
     success = 0
     fail = 0
 
-    with mp.Pool(processes=num_workers, initializer=init_detector) as pool:
+    requested_device = device or 'cuda'
+    with mp.Pool(processes=num_workers,
+                 initializer=init_detector, initargs=(requested_device,)) as pool:
         for ok, vname in tqdm(pool.imap_unordered(process_func, pending),
                               total=len(pending), desc="Extracting bbox"):
             if ok:
@@ -219,10 +263,16 @@ def main(argv=None):
     """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = argparse.ArgumentParser(description="从 LMDB 提取人脸 bbox（S3FD）")
     parser.add_argument("--base_dir", type=str, required=True, help="数据集主目录（如 HDTF）")
-    parser.add_argument("--num_workers", type=int, default=8, help="工作进程数")
+    parser.add_argument("--num_workers", type=int, default=0,
+                        help="工作进程数 (0=按硬件档位自动, AUTO-18)")
+    parser.add_argument("--device", type=str, default=None, choices=['cuda', 'cpu'],
+                        help="检测设备 (默认自动: cuda 可用用 cuda, 否则回退 cpu)")
+    parser.add_argument("--detect_chunk", type=int, default=32,
+                        help="批量检测分块帧数 (内存有界, AUTO-18)")
     args = parser.parse_args(argv)
 
-    extract_bbox_from_lmdb(args.base_dir, args.num_workers)
+    extract_bbox_from_lmdb(args.base_dir, args.num_workers, device=args.device,
+                           detect_chunk=args.detect_chunk)
 
 
 if __name__ == '__main__':

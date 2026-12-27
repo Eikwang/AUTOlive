@@ -199,15 +199,23 @@ def _fill_lmdb_guarded(txn, total, results, map_size, out, map_size_scale):
         raise _map_full_guidance(map_size, out, map_size_scale) from e
 
 
-def prepare_data(base_dir, out, n_worker=8, chunksize=10, map_size_scale=1.0):
+def prepare_data(base_dir, out, n_worker=0, chunksize=10, map_size_scale=1.0):
     """
     将 HDTF split 视频打包为 LMDB 数据库
 
     用法: python prepare_lmdb.py --base_dir HDTF --out EDTalk_lmdb
+    n_worker=0 (默认) 按硬件档位自动定档 (AUTO-18); 显式传入旧行为保留。
     """
 
     # 自动查找视频目录：HDTF/split_5s_video
     video_dir = find_video_dir(base_dir)
+
+    if n_worker <= 0:
+        try:
+            from data_preprocess.data_preprocess_for_train import hw_profile
+        except ImportError:
+            import hw_profile
+        n_worker = hw_profile.resolve_profile()['io_workers']
 
     # 扫描所有视频文件
     filenames = sorted([f.rsplit('.', 1)[0] for f in os.listdir(video_dir) if f.lower().endswith('.mp4')])
@@ -241,7 +249,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument('--base_dir', type=str, required=True, help='数据集主目录（如 HDTF）')
     parser.add_argument('--out', type=str, default=None, help='LMDB 输出目录（默认 {base_dir}/lmdb）')
-    parser.add_argument('--n_worker', type=int, default=8, help='工作进程数')
+    parser.add_argument('--n_worker', type=int, default=0,
+                        help='工作进程数 (0=按硬件档位自动, AUTO-18; 旧行为=8)')
     parser.add_argument('--chunksize', type=int, default=10, help='每个工作进程的分块大小')
     parser.add_argument('--map_size_scale', type=float, default=1.0,
                         help='map_size 估算放大系数（估算不足报 MapFullError 时加大，如 2.0）')

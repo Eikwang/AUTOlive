@@ -196,11 +196,16 @@ def find_predictor_path():
     )
 
 
-def extract_lmdk_from_lmdb(base_dir, num_processes=10):
+def extract_lmdk_from_lmdb(base_dir, num_processes=0):
     """
     从 LMDB 提取面部关键点
 
     用法: python extract_lmdk.py --base_dir HDTF
+
+    AUTO-18: num_processes=0 (默认) 按硬件档位自动定档; 显式传入旧行为保留。
+    注意: dlib (HOG 检测器 + 68 点 shape_predictor) 是纯 CPU 库, 无 CUDA
+    路径——本步骤不能 GPU 化 (dlib CNN 检测需另行编译 CUDA 版 dlib, 属
+    大型新依赖, 未引入); 提速靠多进程吃满 CPU 核。
     """
 
     # 自动查找 LMDB 路径
@@ -213,9 +218,17 @@ def extract_lmdk_from_lmdb(base_dir, num_processes=10):
     # 查找预测器模型
     predictor_path = find_predictor_path()
 
+    if num_processes <= 0:
+        try:
+            from data_preprocess.data_preprocess_for_train import hw_profile
+        except ImportError:
+            import hw_profile
+        num_processes = hw_profile.resolve_profile()['cpu_workers']
+
     print(f"LMDB   : {lmdb_path}")
     print(f"Output : {save_dir}")
     print(f"Model  : {predictor_path}")
+    print(f"Workers: {num_processes} (dlib 纯 CPU, 无 CUDA 路径)")
 
     # 从 LMDB 读取视频列表
     videos = get_video_list_from_lmdb(lmdb_path)
@@ -253,7 +266,8 @@ def main(argv=None):
     """CLI 入口（编译保护双入口约定：编译态经 `from … import main; main()` 直调）。"""
     parser = ArgumentParser(description="从 LMDB 提取 68 点面部关键点")
     parser.add_argument("--base_dir", type=str, required=True, help="数据集主目录（如 HDTF）")
-    parser.add_argument("--num_processes", type=int, default=10, help="工作进程数")
+    parser.add_argument("--num_processes", type=int, default=0,
+                        help="工作进程数 (0=按硬件档位自动, AUTO-18; dlib 纯 CPU 无 CUDA 路径)")
     args = parser.parse_args(argv)
 
     extract_lmdk_from_lmdb(args.base_dir, args.num_processes)

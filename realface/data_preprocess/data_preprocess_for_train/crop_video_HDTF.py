@@ -235,6 +235,7 @@ def process_video(args, detector_info):
     consecutive_misses = 0
     max_consecutive_misses = 15
     has_valid_output = False
+    valid_dets = []  # AUTO-18: 逐帧检测结果 (frame_idx, x1,y1,w,h,score|NaN)
 
     # disable=False 强制输出（2026-11-09 用户实报）：auto 语义在非 tty
     # （webui 管道）下自动静默=预处理全程零进度可见，用户误判卡死两度中止；
@@ -267,6 +268,12 @@ def process_video(args, detector_info):
             frame_w=frame_w,
             frame_h=frame_h,
         )
+
+        # AUTO-18: 记录本帧检测 (供步骤 10 复用; 无脸帧记 NaN 行)
+        if face_result is not None:
+            valid_dets.append((frame_idx, *face_result[:5]))
+        else:
+            valid_dets.append((frame_idx, np.nan, np.nan, np.nan, np.nan, np.nan))
 
         # 判断本帧是否有效
         is_valid = tracker.first_detection and crop_size > 0
@@ -310,6 +317,12 @@ def process_video(args, detector_info):
     if writer is not None:
         writer.release()
 
+    # AUTO-18 去重复检测: 本视频的逐帧人脸检测落盘 face_dets/<prefix>.npy
+    # (行=帧序, 无脸 NaN), 供步骤 10 (crop_head_video) 复用——同一段原始帧
+    # 此前会被 S3FD 检测两遍 (步骤 1 @640px + 步骤 10 @480px), 约占预处理
+    # 墙钟 1/3。检测不可用时行为不变。
+    _save_face_dets(args, valid_dets)
+
     if not has_valid_output or valid_frame_count < args.min_frames:
         # 有效帧不足，删除输出文件
         if os.path.exists(args.outp):
@@ -322,6 +335,22 @@ def process_video(args, detector_info):
 
     print(f"[OK] {valid_frame_count}/{total_frames} frames written -> {args.outp}")
     return True
+
+
+def _save_face_dets(args, valid_dets):
+    """AUTO-18: 步骤 1 逐帧检测结果落盘 (dataset_root/face_dets/<prefix>.npy)。
+
+    行=帧序 (frame_idx,x1,y1,w,h,score), 无脸帧 NaN; 步骤 10 按帧序对齐复用,
+    帧数不匹配/缺失时自动回退重新检测, 不影响正确性。
+    """
+    try:
+        dataset_root = os.path.dirname(args.save_dir)
+        dets_dir = os.path.join(dataset_root, 'face_dets')
+        os.makedirs(dets_dir, exist_ok=True)
+        arr = np.array(valid_dets, dtype=np.float32)
+        np.save(os.path.join(dets_dir, args.video_prefix + '.npy'), arr)
+    except Exception as e:
+        print(f"[WARN] face_dets 落盘失败 (步骤 10 将自行检测): {e}")
 
 
 def _merge_audio_to_video(source_video, output_video, temp_suffix='.tmp.mp4'):
@@ -375,6 +404,7 @@ def process_single_video(name, args):
 
     args.inp = str(source_path)
     args.outp = str(target_path)
+    args.video_prefix = prefix  # AUTO-18: face_dets 落盘键名
 
     try:
         # 每个工作进程独立加载检测器（避免 spawn 序列化问题）
@@ -403,8 +433,9 @@ def main(argv=None):
                         help="Face detection interval (every N frames). Lower=slower but more accurate.")
     parser.add_argument("--min_face_size", type=int, default=30,
                         help="Minimum face size in pixels")
-    parser.add_argument("--num_processes", type=int, default=5,
-                        help="工作进程数 (<=1 时串行执行，避免 Windows spawn 重新导入 torch 的崩溃风险)")
+    parser.add_argument("--num_processes", type=int, default=0,
+                        help="工作进程数 (0=按硬件档位自动, AUTO-18; <=1 时串行执行。"
+                             "旧默认 5 已改自动定档, 显式传入时旧行为保留)")
     parser.add_argument("--detect_timeout_s", type=float, default=0.0,
                         help="单帧人脸检测超时阈值(秒)，0=禁用；超时后冷却期内跳过检测 (Windows WDDM 死锁防护)")
 
@@ -423,6 +454,17 @@ def main(argv=None):
     print(f"Found {len(all_data)} videos in {HDTF_dir}")
 
     num_processes = max(1, args.num_processes)
+    if args.num_processes <= 0:
+        # AUTO-18: 按硬件档位自动定档 (GPU 检测进程数); legacy 开关恢复旧串行
+        sys.path.insert(0, SCRIPT_DIR)
+        try:
+            import hw_profile
+        except ImportError:
+            from data_preprocess.data_preprocess_for_train import hw_profile  # type: ignore[no-redef]
+        profile = hw_profile.resolve_profile()
+        num_processes = profile["gpu_workers"] if profile["gpu"] else 1
+        if hw_profile.is_legacy_serial():
+            num_processes = 1
     if num_processes <= 1:
         # 串行模式：直接在主进程执行，避免 spawn 重新导入模块(含 torch)的开销与崩溃风险
         for name in all_data:

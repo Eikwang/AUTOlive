@@ -6,6 +6,8 @@
 
 import os
 import sys
+import queue
+import threading
 import lmdb
 import numpy as np
 import torch
@@ -119,8 +121,13 @@ def _pil_to_tensor(img, size=256):
     return img
 
 
-def process_video(video_name, lmdb_path, extractor, lip_save_dir, pose_save_dir, batch_size=1):
-    """处理单个视频：批量提取所有帧的 lip/pose 特征并保存"""
+def process_video(video_name, lmdb_path, extractor, lip_save_dir, pose_save_dir, batch_size=1, prefetch_batches=2):
+    """处理单个视频：批量提取所有帧的 lip/pose 特征并保存
+
+    AUTO-18: 帧解码/预处理 (CPU, PIL) 放入后台生产者线程预取, 与 GPU 推理
+    重叠——原实现同线程串行, GPU 大半时间在等 JPEG 解码。LMDB 事务归属
+    生产者线程 (LMDB txn 非跨线程安全); 消费者只做批量推理。
+    """
     lip_save_path = os.path.join(lip_save_dir, video_name + '.npy')
     pose_save_path = os.path.join(pose_save_dir, video_name + '.npy')
 
@@ -128,47 +135,75 @@ def process_video(video_name, lmdb_path, extractor, lip_save_dir, pose_save_dir,
     if os.path.exists(lip_save_path) and os.path.exists(pose_save_path):
         return True, video_name
 
-    env = lmdb.open(lmdb_path, max_readers=1, readonly=True, lock=False, readahead=False, meminit=False)
+    frame_q = queue.Queue(maxsize=max(4, batch_size * prefetch_batches))
+    done_evt = threading.Event()
+
+    def _put(item):
+        """带退出检查的 put: 消费者异常退出时生产者不永久阻塞"""
+        while not done_evt.is_set():
+            try:
+                frame_q.put(item, timeout=1.0)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _producer():
+        env = None
+        try:
+            env = lmdb.open(lmdb_path, max_readers=1, readonly=True, lock=False,
+                            readahead=False, meminit=False)
+            with env.begin(write=False) as txn:
+                key = format_for_lmdb(video_name, 'length')
+                length_bytes = txn.get(key)
+                if length_bytes is None:
+                    _put(None)
+                    return
+                length = int(length_bytes.decode('utf-8'))
+                for frame_idx in range(length):
+                    key = format_for_lmdb(video_name, frame_idx)
+                    img_bytes = txn.get(key)
+                    if img_bytes is None:
+                        continue
+                    img = Image.open(BytesIO(img_bytes))
+                    _put(_pil_to_tensor(img))
+        except Exception as e:
+            _put(e)
+        finally:
+            if env is not None:
+                env.close()
+            _put(None)
 
     try:
-        with env.begin(write=False) as txn:
-            key = format_for_lmdb(video_name, 'length')
-            length_bytes = txn.get(key)
-            if length_bytes is None:
-                return False, video_name
+        producer = threading.Thread(target=_producer, daemon=True)
+        producer.start()
 
-            length = int(length_bytes.decode('utf-8'))
+        lip_features = []
+        pose_features = []
+        batch_imgs = []
 
-            lip_features = []
-            pose_features = []
-            batch_imgs = []
-
-            for frame_idx in range(length):
-                key = format_for_lmdb(video_name, frame_idx)
-                img_bytes = txn.get(key)
-
-                if img_bytes is None:
-                    continue
-
-                # 加载并预处理图像
-                img = Image.open(BytesIO(img_bytes))
-                img_tensor = _pil_to_tensor(img)  # [1, 3, 256, 256]
-                batch_imgs.append(img_tensor)
-
-                # 累积 batch
-                if len(batch_imgs) == batch_size:
-                    batch = torch.cat(batch_imgs, dim=0)  # [B, 3, 256, 256]
-                    lip_feat, pose_feat = extractor.extract_features(batch)
-                    lip_features.extend(lip_feat)
-                    pose_features.extend(pose_feat)
-                    batch_imgs = []
-
-            # 处理剩余不足 batch 的帧
-            if batch_imgs:
-                batch = torch.cat(batch_imgs, dim=0)
+        while True:
+            item = frame_q.get()
+            if item is None:
+                break
+            if isinstance(item, Exception):
+                raise item
+            batch_imgs.append(item)
+            if len(batch_imgs) >= batch_size:
+                batch = torch.cat(batch_imgs, dim=0)  # [B, 3, 256, 256]
                 lip_feat, pose_feat = extractor.extract_features(batch)
                 lip_features.extend(lip_feat)
                 pose_features.extend(pose_feat)
+                batch_imgs = []
+
+        # 处理剩余不足 batch 的帧
+        if batch_imgs:
+            batch = torch.cat(batch_imgs, dim=0)
+            lip_feat, pose_feat = extractor.extract_features(batch)
+            lip_features.extend(lip_feat)
+            pose_features.extend(pose_feat)
+
+        producer.join(timeout=30)
 
         if len(lip_features) == 0:
             return False, video_name
@@ -188,7 +223,7 @@ def process_video(video_name, lmdb_path, extractor, lip_save_dir, pose_save_dir,
         traceback.print_exc()
         return False, video_name
     finally:
-        env.close()
+        done_evt.set()
 
 
 def find_lmdb_path(base_dir):
