@@ -30,7 +30,9 @@
     "song_borrow_budget_margin_s": 0.5,
     "backing_duck_factor": 0.5,
     "backing_duck_release_margin_s": 0.5,
-    "interlude_min_consume_s": 3.0
+    "interlude_min_consume_s": 3.0,
+    "song_prelock_s": 3.0,
+    "song_synth_gate_backlog_max": 12
   },
   "audio_player": {
     "device_index": -1,

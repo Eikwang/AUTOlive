@@ -146,7 +146,8 @@ class SynthesisMixin:
                             await asyncio.sleep(self._SYNTH_IDLE_POLL_S)
                             continue
                         break  # pop 到链回复条目：直接进入处理流程（编组完整性优先）
-                    if self.synth_gate_wait_s(message) <= 0:
+                    if (self.synth_gate_wait_s(message) <= 0
+                            and self.song_vocal_gate_wait_s(message) <= 0):
                         with self.message_queue_lock:
                             # #4 双 worker（2026-11-25）：锁外门控判定期间队首
                             # 可能已被另一 worker 消费——pop 前复核身份，队首
@@ -157,6 +158,9 @@ class SynthesisMixin:
                             message = self.message_queue.pop(0)
                         break
                     # 门控等待：消费出队回执提前唤醒；超时轮询兜底重查
+                    # （第二门=歌曲人声合成门 D3 2026-12-26：人声段不出队合成、
+                    # 待处理队列只更新，前奏/间奏/尾奏静音段恢复出队——判定与
+                    # 豁免单源见 PlaybackMixin.song_vocal_gate_wait_s）
                     self.synth_gate_sleep(QueueMixin._SYNTH_GATE_POLL_S)
 
                 # S1 遗弃保护（2026-11-21 队列优化批次）：念白出队（弹幕问答

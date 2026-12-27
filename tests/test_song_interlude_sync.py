@@ -303,9 +303,13 @@ def _pop_pb(entries, anchor):
 
 
 def test_overdue_song_segment_jumps_ahead_of_thanks():
-    """到期优先：due 已到的 song 段跳过其前答谢 pop(i)（答谢留队不丢）——
-    人声不饿死（R3 主链）。2026-11-25 用户裁决：连续跳过强制起播机制与
-    skip_count 记账退役——到期优先无跳过上限，锚不清、无记数键写入。"""
+    """到期优先：due 已到的 song 段跳过其前答谢 pop(i)——人声不饿死（R3 主链）。
+    2026-11-25 用户裁决：连续跳过强制起播机制与 skip_count 记账退役——到期
+    优先无跳过上限，锚不清、无记数键写入。
+    2026-12-26 D2 起唱强切裁决（用户 8 点设计）：跳过的答谢条目不再滞留队列
+    照播——条目级丢弃并记账「视为消费完成」（记账细节守卫见
+    tests/test_song_d1d3_guards_20261226.py；本 fixture 为裸 PlaybackMixin，
+    report_consumed/abandon 回执路径异常隔离不影响断言面）。"""
     import time as _t
     pb = _gate_pb()
     pb.voice_tmp_path_queue = [
@@ -319,7 +323,7 @@ def test_overdue_song_segment_jumps_ahead_of_thanks():
         data, gw, borrowed = pb._pop_next_entry_locked()
     assert gw == 0 and data["type"] == "song"  # song 段被跳前消费
     assert borrowed is False  # 到期优先直推人声（非窗口借位）
-    assert pb.voice_tmp_path_queue[0]["content"] == "thanks1"  # 答谢留队原序
+    assert pb.voice_tmp_path_queue == []  # D2 强切：答谢丢弃不滞留照播
     assert pb._song_anchor is not None  # 锚存续（不清锚）且无 skip 记数键
     assert "skip_count" not in pb._song_anchor
 

@@ -53,6 +53,20 @@ _SONG_PREROLL_S = 0.5
 # 移除的强制起播，预算预检始终保留）。
 _INTERLUDE_MIN_CONSUME_S = 3.0
 
+# 窗口边界预锁（2026-12-26 唱歌模式 D1，用户 8 点设计裁决）：人声起唱前/
+# 间奏结束前此秒数内**停止起新借位插播**+收在飞等待（在飞音频播完后不再
+# 起新条目，不打断在播——D1 只锁「起新播」）。区别于
+# _INTERLUDE_MIN_CONSUME_S 的软兜底（积压自适应可下调至 1s）：本值为歌曲
+# 时间轴硬锁——不随积压放宽、不适用高优豁免（时间轴硬锁优先于预算软门）。
+# 配置面 play_audio.song_prelock_s（域 [0, 10]）现场可调。
+_SONG_PRELOCK_S = 3.0
+
+# 合成侧人声门积压上限（2026-12-26 唱歌模式 D3 副作用策略）：人声段合成
+# 门控期间待处理消息队列普通条目积压超过此值 → 开闸防饿死（GPU 争用让位
+# 于消息时效——间奏集中处理的积压上界）；0=严格门（不设上限）。配置面
+# play_audio.song_synth_gate_backlog_max。
+_SONG_SYNTH_GATE_BACKLOG_MAX = 12
+
 # 间奏借位高优豁免线（2026-11-25 问题2方案A，用户裁决）：≥此值的借位候选
 # （点歌应答/答谢等）豁免窗口预算门——实测前奏期间答谢被「应答时长>剩余
 # 窗口」预算门挤到间奏、而前奏空窗仍被在飞文案尾巴占据；高优音频改为立即
@@ -933,7 +947,14 @@ class PlaybackMixin:
                     due = last_end  # 播完保底地板（F8：防插播后下段抢跑）
                 if now < due:
                     continue
-                return queue.pop(i), 0.0, False
+                # D2 起唱强切（2026-12-26 用户设计）：到期 song 段推送时，对
+                # 其前未消费完的借位/插播条目强制丢弃并记账「视为消费完成」
+                # ——不再滞留队列照播（2026-11-30 §14.5 旧语义退役）。丢弃面
+                # 保护集见 _song_force_cut_drop_before_locked。
+                seg_entry = queue.pop(i)
+                if i > 0:
+                    self._song_force_cut_drop_before_locked(i)
+                return seg_entry, 0.0, False
             # ②b 队首=插播条目 → 窗口预检（预算语义+3s 硬性条件）
             # 2026-11-24 用户裁决：唱歌时间排除动态文案插播——文案分段在锚存续
             # 期间一律留队（含无后续 song 段的收尾间隙），歌毕锚清后按段边界
@@ -954,6 +975,13 @@ class PlaybackMixin:
                 remaining = window_end - now
                 window_total = window_end - (last_end if last_end > 0 else now)
                 min_consume = self._interlude_min_consume_s_locked()
+                # D1 窗口边界预锁（2026-12-26 用户设计）：间奏结束前
+                # song_prelock_s（缺省 3s）硬锁——停止起新插播，高优豁免
+                # 不适用（时间轴硬锁优先于预算软门）；在飞音频照收播完即止，
+                # 不打断在播（D1 只锁「起新播」）。
+                if remaining < self._song_timing("song_prelock_s"):
+                    self._abandon_song_overflow_locked()
+                    return None, max(remaining, 0.0) or self._song_timing("song_push_lead_s"), False
                 # B 校准（2026-11-27 人声绝对对齐）：插播受理被在飞消息剩余播放
                 # 时间阻塞（飞行等待），预算判定须计入该时滞+preroll——否则插播
                 # 尾部越过窗口，下一段人声顺延（与前奏借位同根因）
@@ -1049,6 +1077,13 @@ class PlaybackMixin:
             window_end = self._next_song_due_locked(anchor)
             remaining = ((window_end - time.monotonic())
                          if window_end is not None else 0.0)
+            # D1 窗口边界预锁（2026-12-26 用户设计）：人声起唱/间奏结束前
+            # song_prelock_s（缺省 3s）硬锁——全队列借位扫描不起新条目
+            # （高优豁免不适用；在飞音频照收播完即止，不打断在播）。
+            if (window_end is not None
+                    and remaining < self._song_timing("song_prelock_s")):
+                self._abandon_song_overflow_locked()
+                return None, gate_wait, False
             for i, entry in enumerate(queue):
                 if (isinstance(entry, dict) and entry.get("type") == "song"
                         and entry.get("song_segment")):
@@ -1224,6 +1259,7 @@ class PlaybackMixin:
         "backing_duck_factor": (_BACKING_DUCK_FACTOR, 0.05, 1.0),
         "backing_duck_release_margin_s": (_BACKING_DUCK_RELEASE_MARGIN_S, 0.0, 3.0),
         "interlude_min_consume_s": (_INTERLUDE_MIN_CONSUME_S, 1.0, 15.0),
+        "song_prelock_s": (_SONG_PRELOCK_S, 0.0, 10.0),
     }
 
     _song_timing_alarm_last: dict = {}
@@ -1343,6 +1379,125 @@ class PlaybackMixin:
         if n <= 2:
             return self._song_timing("interlude_min_consume_s")
         return max(1.0, self._song_timing("interlude_min_consume_s") - (n - 2) * 0.5)
+
+    # -------------------- D3 合成侧人声门（2026-12-26 用户 8 点设计）--------
+
+    def song_vocal_active(self) -> bool:
+        """歌曲人声进行中判定（D3 合成侧人声门数据源，锁外只读）：锚在位
+        （t0 已建立）∧ 非 wrapping（尾奏垃圾时间=非唱歌时间）∧ 当前时刻落在
+        最近受理段的播完保底之内（last_end=受理+preroll+段时长——帧锁定出声
+        物理估计）。前奏（last_end=0）/间奏（last_end 已过）/尾奏/无歌
+        → False=静音段恢复出队。
+
+        fail-open：推理慢于实时（e13 失步方向）时 last_end 低估，人声尾段
+        门提前开=回退现状行为（多合成不缺合成），不破坏对齐。"""
+        anchor = getattr(self, "_song_anchor", None)
+        if not anchor or anchor.get("t0") is None or anchor.get("wrapping"):
+            return False
+        return time.monotonic() < float(anchor.get("last_end") or 0.0)
+
+    def song_vocal_gate_wait_s(self, message) -> float:
+        """歌曲人声合成门判定（D3 第二门，须在 message_queue_lock 之外调用；
+        语义对齐 synth_gate_wait_s——0=放行，>0=门控等待秒）：人声段不出队
+        合成、待处理消息队列只更新；前奏/间奏/尾奏静音段恢复出队。
+
+        豁免（复用 synth_gate_exempt 单源，守卫既有覆盖不回归）：song 切片
+        （时间轴领先依赖预合成，门控会放大失步 e13 方向）/权重 ≥500（插队
+        保真）/reply_link 命中念白配对 pending（配对回复被门滞留会迫使配对
+        门超时兜底接管——配对机制不得退化为超时驱动）。
+
+        积压上限策略（D3 副作用：间奏积压集中处理）：待处理队列普通条目
+        积压超过 play_audio.song_synth_gate_backlog_max（缺省 12，0=严格门）
+        → 开闸防饿死。"""
+        if not self.song_vocal_active():
+            return 0.0
+        if self.synth_gate_exempt(message):
+            return 0.0
+        cap = self._song_synth_gate_backlog_max()
+        if cap > 0 and normal_queue_len(self.message_queue) > cap:
+            return 0.0
+        return QueueMixin._SYNTH_GATE_POLL_S
+
+    def _song_synth_gate_backlog_max(self) -> int:
+        """人声门积压上限读侧：config 键 play_audio.song_synth_gate_backlog_max，
+        缺省/非法=_SONG_SYNTH_GATE_BACKLOG_MAX；负值回退默认。"""
+        try:
+            v = int(self.config.get("play_audio", "song_synth_gate_backlog_max"))
+        except (TypeError, ValueError, AttributeError):
+            return _SONG_SYNTH_GATE_BACKLOG_MAX
+        return v if v >= 0 else _SONG_SYNTH_GATE_BACKLOG_MAX
+
+    # -------------------- D2 起唱强切记账（2026-12-26 用户 8 点设计）--------
+
+    def _song_force_cut_drop_before_locked(self, bound: int) -> int:
+        """D2 起唱强切丢弃（2026-12-26 用户设计，须持 voice_tmp_path_queue_lock）：
+        到期 song 段推送（起唱/间奏结束切回人声）时，对其前未消费完的借位/
+        插播条目条目级丢弃——**不再滞留队列照播**（2026-11-30 报告 §14.5 旧
+        语义退役）。帧锁定播放无打断原语：强切只作用于未出队条目（在飞音频
+        由 push flush 替换承担=d3 既有语义），不引入音频中断破坏对齐。
+
+        丢弃面=借位候选同口径（保护集镜像 _abandon_song_overflow_locked）：
+        跳过歌段（序列不可丢）/文案分段（2026-11-24 裁决锚存续留队）/S1
+        消费中回复组段；其余按「视为消费完成」记账（_song_force_cut_account）。
+
+        Returns: 丢弃条数。"""
+        queue = self.voice_tmp_path_queue
+        dropped = 0
+        for j in range(min(bound, len(queue)) - 1, -1, -1):
+            entry = queue[j]
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") == "song" and entry.get("song_segment"):
+                continue  # 歌段序列不可丢
+            if (entry.get("type") == "trends_copywriting"
+                    and isinstance(entry.get("split_group"), dict)):
+                continue  # 锚存续期间文案一律留队（2026-11-24 裁决）
+            try:
+                if self._candidate_reply_protected(entry):
+                    continue  # S1 遗弃保护同口径：消费中回复组不丢
+            except Exception:
+                pass  # 保护判定异常 fail-open（不拦截强切）
+            queue.pop(j)
+            dropped += 1
+            self._song_force_cut_account(entry)
+        return dropped
+
+    def _song_force_cut_account(self, entry):
+        """D2 强切记账单点（2026-12-26，视为消费完成台账；异常隔离——回执
+        不得影响消费链）。对账口径按 PR #35 choreo_link 模式：
+        - report_consumed（G2 消费回执，Sort 台账落账不悬空）；
+        - choreo_link → on_message_cancelled（bind 锚取消事件：pending 同步
+          移除+活动序列判死+清延迟抢占，防幽灵序列）；
+        - reply_link → abandon_reply_link（六表联动判死，迟到段走 H1 拦截）。"""
+        try:
+            from utils.obs_stats import record_drop
+            record_drop("song_force_cut_drop")
+        except Exception:
+            pass
+        try:
+            self.report_consumed(entry.get("type", ""),
+                                 entry.get("content", ""))
+        except Exception:
+            pass
+        link = entry.get("reply_link")
+        if link:
+            try:
+                self.abandon_reply_link(str(link))
+            except Exception:
+                pass
+        blink = entry.get("choreo_link")
+        if blink:
+            try:
+                from utils.orchestration.choreographer import get_choreographer
+                ch = get_choreographer()
+                if ch is not None:
+                    ch.on_message_cancelled(str(blink), time.monotonic())
+            except Exception:
+                pass
+        logger.warning(
+            f"[song] 起唱强切：未消费插播条目丢弃并记账视为消费完成（D2）："
+            f"{entry.get('voice_path', '')}"
+            f"【{str(entry.get('content', '') or '')[:30]}】")
 
     def _abandon_song_overflow_locked(self):
         """唱歌期间队满遗弃（2026-11-25 用户裁决#3，须锁内调用）：插播窗口
@@ -1478,6 +1633,10 @@ class PlaybackMixin:
         _due = _t0 + _start_s - self._song_timing("song_push_lead_s")
         _borrow_task = None
         _borrow_entry = None
+        # D1 窗口边界预锁（2026-12-26 用户设计）：人声起唱前 song_prelock_s
+        # （缺省 3s）硬锁——停止起新借位插播；在飞借位照收（播完即止，
+        # 不打断在播），硬切兜底只取消未受理的推送（既有 A 硬切语义）。
+        _prelock = self._song_timing("song_prelock_s")
         while True:
             _remain = _due - time.monotonic()
             if _remain <= 0:
@@ -1492,14 +1651,15 @@ class PlaybackMixin:
                 _borrow_entry = None
                 continue
             _interlude_entry = None
-            with self.voice_tmp_path_queue_lock:
-                # 2026-11-25 问题②修复：文案分段不进前奏借位（用户口径：唱歌
-                # 时间文案一律留队，人声播完后的垃圾时间才续播）——此前仅
-                # R5c 歌段排除，前奏空窗被在飞文案分段占据（log7 17:01:16~22
-                # 实测连播 4 段，人声延迟与伴奏失步）
-                # 2026-11-26 借位预算校验内聚 _pick_intro_borrow_locked
-                # （2026-11-27 B 校准：预算含在飞受理时滞）
-                _interlude_entry = self._pick_intro_borrow_locked(_remain)
+            if _remain > _prelock:  # D1 预锁：边界内不再起新借位
+                with self.voice_tmp_path_queue_lock:
+                    # 2026-11-25 问题②修复：文案分段不进前奏借位（用户口径：唱歌
+                    # 时间文案一律留队，人声播完后的垃圾时间才续播）——此前仅
+                    # R5c 歌段排除，前奏空窗被在飞文案分段占据（log7 17:01:16~22
+                    # 实测连播 4 段，人声延迟与伴奏失步）
+                    # 2026-11-26 借位预算校验内聚 _pick_intro_borrow_locked
+                    # （2026-11-27 B 校准：预算含在飞受理时滞）
+                    _interlude_entry = self._pick_intro_borrow_locked(_remain)
             if _interlude_entry is not None:
                 logger.info(
                     f"[song] 前奏窗口插播（推数字人口型）："
@@ -1529,6 +1689,11 @@ class PlaybackMixin:
                 record_drop("song_intro_borrow_cancel")
             except Exception:
                 pass
+            # D2 起唱强切记账（2026-12-26）：硬切丢弃的借位条目同样按
+            # 「视为消费完成」台账收口（choreo_link 取消回执判死+reply_link
+            # abandon），防幽灵序列——与到期段推送强切同一记账单点。
+            if _borrow_entry is not None:
+                self._song_force_cut_account(_borrow_entry)
 
     async def _intro_borrow_consume(self, entry):
         """前奏借位消费任务体（2026-11-27 A 硬切重构）：后台执行完整消费链

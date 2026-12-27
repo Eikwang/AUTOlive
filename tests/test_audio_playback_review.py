@@ -1139,13 +1139,17 @@ class TestPlaybackConsumptionHooks:
         import inspect
         from utils.audio import playback_manager
         src = inspect.getsource(playback_manager)
-        assert src.count("report_consumed(") == 1, \
-            "playback_manager 调用点应恰 1（RealFace 主路径；999 重推回执随退役移除）"
+        # 2026-12-26 D2 批次：调用点=2——RealFace 主路径 1（真实消费完成）
+        # + 起唱强切记账 1（_song_force_cut_account「视为消费完成」，条目被
+        # 丢弃未到达推送回执点=互斥路径不双报）
+        assert src.count("report_consumed(") == 2, \
+            "playback_manager 调用点应恰 2（RealFace 主路径 + D2 强切记账互斥路径）"
         assert "_notify_choreo_complete" in src
         # 完成回传统一走 helper；其余合法调用点（2026-11-27 编排 B 批次）：
         # mute 守卫、song 直通、B2 孤儿步门 _choreo_step_orphan、
-        # C3 preempt 令牌门 _choreo_token_alive、组回执结构化事件
-        assert src.count("get_choreographer()") <= 5
+        # C3 preempt 令牌门 _choreo_token_alive、组回执结构化事件；
+        # 2026-12-26 D2 强切记账（choreo_link 取消回执经 on_message_cancelled）
+        assert src.count("get_choreographer()") <= 6
 
 
 # ---------------------------------------------------------------------------
@@ -1378,12 +1382,14 @@ class TestT3ReceiptSingleSource:
         import inspect
         from utils.audio import playback_manager
         src = inspect.getsource(playback_manager)
-        # 模块内 report_consumed 调用点=1：RealFace 主路径（R5b 本地外放回滚后
-        # 借位走 RealFace 主路径，无独立回执点；本地 builtin 移交分支必须为零
-        # ——W3 双计根修。2026-11-15 批次：999 剩余重推随 999 机制退役，
-        # 原重推回执点移除）
+        # 模块内 report_consumed 调用点=2（2026-12-26 D2 批次）：
+        # ①RealFace 主路径（R5b 本地外放回滚后借位走 RealFace 主路径，无独立
+        # 回执点；本地 builtin 移交分支必须为零——W3 双计根修。2026-11-15 批次：
+        # 999 剩余重推随 999 机制退役，原重推回执点移除）
+        # ②起唱强切记账 _song_force_cut_account（条目级丢弃未到达推送回执点，
+        # 「视为消费完成」Sort 台账——与①互斥不双报）
         count = src.count("self.report_consumed(")
-        assert count == 1, f"playback_manager report_consumed 调用点应恰 1（RealFace 主路径），实为 {count}"
+        assert count == 2, f"playback_manager report_consumed 调用点应恰 2（RealFace 主路径+D2 强切记账），实为 {count}"
         # 本地分支无观测回执（移交点仅编排实例匹配）
         local_src = src[src.index("本地整轨（用户优化）"):]
         assert "self.report_consumed(" not in local_src, "本地分支残留观测回执（双计复现）"
