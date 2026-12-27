@@ -5,6 +5,23 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-27（realface 预处理 LMDB 1TB 预分配修复批——AUTO-17）
+
+- **根因修复**：prepare_lmdb.py 写出端 `lmdb.open(map_size=1024**4)` 固定 1TB——
+  Windows 下 LMDB 把 data.mdb 预分配到完整 map_size（实际数据远小于此），
+  用户做 1.3.0 发版打包时被磁盘预检拦下。改为按真实输入体量动态估算
+  （主口径=元数据总帧数×抽样实测 JPEG 帧大小×1.5；元数据/抽样不可用回退
+  源 mp4 总大小×4；下限 128MB），对齐 prepare_feature_lmdb._estimate_map_size
+  既有先例；cv2 改延迟导入（无 cv2 守卫环境走回退口径）。
+- **写满防御**：MapFullError（put 与 commit 两阶段）转明确 RuntimeError——
+  注明不静默截断、未提交事务已回滚、扩容建议（新 CLI 参数
+  `--map_size_scale`，默认 1.0）；写出端收敛（extract_*.py 等训练态读取端
+  readonly 无 map_size，Windows 不预分配，不受影响、不改）。
+- **守卫**：tests/test_prepare_lmdb_map_size.py 9 项（先红后绿：估算口径
+  小/大样本+主口径注入探针+回退、MapFullError 防御与无残留、真实 mp4
+  小样本 CLI 冒烟：data.mdb 1TB→128MB 下限、键数齐全 23）；文档
+  数据集处理流程.md 步骤 5 同步口径。VERSION 不动。
+
 ### 2026-12-27（bind 锚残余缺口处置批——voice 层取消挂点/助播答谢剥离盖章/SONG_HOLD 固化）
 
 - **缺口①**：取消事件再挂 voice 层驱逐/顶替落点——待播放队列规则 2/3 驱逐
