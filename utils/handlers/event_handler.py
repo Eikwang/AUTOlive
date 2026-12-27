@@ -133,7 +133,8 @@ class EventHandler:
             # 类型→助播消息（即时与周期双通道一并覆盖——消息 type 在生成时定死，
             # 周期缓存回放的即助播消息）；未勾选维持原路。
             from .assistant_router import assistant_route, assistant_copy_message
-            if assistant_route(self.my_handle.config, type2):
+            _routed_assistant = assistant_route(self.my_handle.config, type2)
+            if _routed_assistant:
                 message = assistant_copy_message(
                     self.my_handle.config, resp_content,
                     username=username, producer_type=type2, hit_layer="direct",
@@ -150,6 +151,19 @@ class EventHandler:
                     "content": resp_content,
                 }
             if isinstance(extra_fields, dict) and extra_fields:
+                # 缺口④(a)（2026-12-27 用户批准处置方案）：助播路由答谢条目
+                # 排除出 bind 盖章面——本地外放条目不再驱动画面/口型（bind
+                # 开始事件不发起，消除口型空转）；choreo_link 不随助播消息
+                # 透传，编排触发回归引擎时序出队重放（既有语义）。C3 preempt
+                # 令牌保留（音频随画面取消与路由无关）。④(b)（音频改走数字人
+                # 通道）经用户裁决不做。
+                if _routed_assistant and extra_fields.get("choreo_link"):
+                    logger.info(
+                        f"[bind] 助播路由答谢剥离 choreo_link（残余缺口④a，"
+                        f"本地外放不驱动画面）：type={type2} "
+                        f"link={extra_fields['choreo_link']}")
+                    extra_fields = {k: v for k, v in extra_fields.items()
+                                    if k != "choreo_link"}
                 message.update(extra_fields)
             self._thanks_dispatch(type2, message, username)
             return message
