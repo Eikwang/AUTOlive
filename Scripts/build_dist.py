@@ -129,6 +129,9 @@ ROOT_DIRS = ["config_templates", "config", "licenses"]
 # 扫包防护（2026-12-28 AUTO-19）：编译前 _guard_py_named_dirs 清 *.py 名目录——
 # 空=警告+跳过（上游训练脚手架残留如 log/eval/eval_main.py，git 不跟踪空目录，
 # 部署检出复现 → Nuitka 扫包误当 .py 文件 FATAL "can't open file"）；非空=硬失败。
+# 防漂移守卫（2026-12-28 AUTO-20）：guard_protect_list_coverage 在组装前静态
+# 断言保护 top 下每个 .py 都被名单覆盖（整包条目/逐文件/登记残留）——往保护
+# 目录加新 .py 不同步名单（#39 式遗漏）在编译/校验前即红。
 COMPILE_PROTECT = [
     ("realtime_serve", "realtime_serve"),
     ("networks", "networks"),
@@ -170,7 +173,30 @@ COMPILE_PROTECT = [
     ("data_preprocess/data_preprocess_for_train/crop_head_video.py", None),
     ("data_preprocess/data_preprocess_for_train/mark_occlusion.py", None),
     ("data_preprocess/data_preprocess_for_train/prepare_gaze_data.py", None),
+    # 2026-12-28 #39 遗漏修复（AUTO-20）：AUTO-18 硬件自适应调度新增脚本漏入名单
+    # （run_preprocess import hw_profile；S3FD 批量前向 s3fd_batch 被 crop_head_video/
+    # extract_bbox import）→ 暂存残留 → assemble 校验 FAIL；防漂移守卫同类遗漏前置红
+    ("data_preprocess/data_preprocess_for_train/hw_profile.py", None),
+    ("data_preprocess/data_preprocess_for_train/s3fd_batch.py", None),
 ]
+
+# 整目录零残留断言覆盖的保护 top（2026-12-25 C 项，AUTO-20 单点化：validate 的
+# 反向断言与防漂移守卫共用本元组，防两处口径漂移）。
+PROTECTED_TOPS = (
+    "realtime_serve",
+    "networks",
+    "pytorch_gaze_redirection",
+    "fine_tune",
+    "fastrag/fastrag-python",
+    "data_preprocess/data_preprocess_for_train",
+)
+
+# 保护 top 内的登记合法残留（AUTO-20）：.py 不入编译名单但允许存在于保护 top
+# 下（键=realface 相对路径，值=登记理由）。新增残留必须在此登记，否则防漂移
+# 守卫红。当前为空——train/ 支撑包与 datasets 包的登记残留口径在保护 top 之外
+# （见名单注记），不落入守卫面；空 __init__.py 不属残留（#31 口径=删后按命名
+# 空间包导入，已真机验证）。
+_PROTECT_TOP_RESIDUALS: dict = {}
 
 
 def _guard_py_named_dirs(stage_realface: Path) -> None:
@@ -197,6 +223,40 @@ def _guard_py_named_dirs(stage_realface: Path) -> None:
         print(f"[compile-protect][WARN] 空 .py 名目录已跳过: {rel}"
               f"（上游残留，git 不跟踪空目录；Nuitka 扫包会误当 .py 文件 FATAL）")
         shutil.rmtree(d)
+
+
+def guard_protect_list_coverage(source_root: Path = None) -> list:
+    """编译保护面名单防漂移守卫（2026-12-28 AUTO-20）。
+
+    背景：#39 往保护目录加新 .py（hw_profile.py/s3fd_batch.py）未同步
+    COMPILE_PROTECT → 暂存残留 → assemble 末段校验 FAIL（保护面完整性断言
+    兜住了，但发现晚于编译）。本守卫对源码树静态断言：PROTECTED_TOPS 每个
+    top 下的每个 .py 都被名单覆盖（整包条目 / 逐文件条目 / 登记残留），
+    新文件进保护目录不更新名单 → 红（编译/暂存前 fail fast）。
+
+    gitignore 本地目录（fine_tune/networks/fastrag 等）未检出的 top 跳过——
+    打包机（部署检出）这些目录在位，守卫在真构建处生效。
+    """
+    repo = Path(source_root or REPO)
+    root = repo / "realface"
+    rels = dict(COMPILE_PROTECT)
+    listed_files = {f"realface/{rel}" for rel, _pkg in COMPILE_PROTECT}
+    problems = []
+    for top in PROTECTED_TOPS:
+        top_dir = root / top
+        if not top_dir.is_dir():
+            print(f"[protect-guard][SKIP] realface/{top} 未检出（gitignore 本地目录），跳过")
+            continue
+        if rels.get(top):  # 整包条目（rel==top 且 pkg 非空）→ --include-package 编译全目录
+            continue
+        for p in sorted(top_dir.rglob("*.py")):
+            rel = p.relative_to(repo).as_posix()
+            if rel in listed_files or rel in _PROTECT_TOP_RESIDUALS:
+                continue
+            problems.append(
+                f"保护 top realface/{top} 下未入编译名单的 .py: {rel}"
+                f"（进保护目录必同步 COMPILE_PROTECT 或登记 _PROTECT_TOP_RESIDUALS）")
+    return problems
 
 
 def compile_protected_sources(stage_realface: Path, interpreter: Path) -> None:
@@ -399,6 +459,12 @@ def assemble() -> None:
         sys.exit(rc)
 
     # 2) 大资产 + 源码目录
+    guard_problems = guard_protect_list_coverage()
+    if guard_problems:
+        print("[protect-guard][FAIL] 编译保护面名单防漂移守卫未通过：")
+        for p in guard_problems:
+            print("  - " + p)
+        sys.exit(1)
     for src, dst, excl, _ in COPY_ITEMS:
         rc = robocopy(REPO / src, DIST_ROOT / dst, excl)
         if rc > 7:
@@ -488,9 +554,7 @@ def validate() -> list:
         stubs = [str(p) for p in (d / "realface").rglob("*.pyi")]
         if stubs:
             problems.append(f".pyi 签名存根残留（泄露函数签名面）: {', '.join(stubs[:8])}")
-        for top in ("realtime_serve", "networks", "pytorch_gaze_redirection",
-                    "fine_tune", "fastrag/fastrag-python",
-                    "data_preprocess/data_preprocess_for_train"):
+        for top in PROTECTED_TOPS:
             leaked = [str(p) for p in (d / "realface" / top).rglob("*.py")]
             if leaked:
                 problems.append(f"编译保护面源码残留: {', '.join(leaked[:8])}")
