@@ -6,7 +6,10 @@
 持环全通过——本守卫锁名单单点与拉起决策不漂移。
 """
 import sys
+import types
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "Scripts"))
@@ -113,6 +116,82 @@ def test_training_script_present_dual_state(tmp_path):
     assert not training_script_present(str(tmp_path), rel)
     (src.parent / "run_preprocess.cp312-win_amd64.pyd").write_bytes(b"stub")
     assert training_script_present(str(tmp_path), rel)
+
+
+# ---------------------------------------------------------------- *.py 名目录防护（2026-12-28 AUTO-19）
+def test_guard_empty_py_named_dir_warns_and_skips(tmp_path, capsys):
+    """1.3.0 打包 FAIL 根因（部署检出 log/eval/eval_main.py 空目录）：空 .py 名
+    目录=警告+跳过清理，构建继续（Nuitka 扫包把 *.py 名目录当文件打开 → FATAL）。"""
+    bad = tmp_path / "log" / "eval" / "eval_main.py"
+    bad.mkdir(parents=True)
+    build_dist._guard_py_named_dirs(tmp_path)  # 不抛不退出
+    assert not bad.exists(), "空 .py 名目录应被跳过清理"
+    out = capsys.readouterr().out
+    assert "[WARN]" in out and "eval_main.py" in out
+
+
+def test_guard_nonempty_py_named_dir_hard_fails(tmp_path):
+    """非空 .py 名目录内容未知，不可静默吞：硬失败且原样保留。"""
+    bad = tmp_path / "weird.py"
+    bad.mkdir()
+    (bad / "junk.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit) as ei:
+        build_dist._guard_py_named_dirs(tmp_path)
+    assert ei.value.code == 1
+    assert bad.exists(), "非空 .py 名目录不可静默删除"
+
+
+def test_guard_normal_tree_untouched(tmp_path, capsys):
+    """正常包（.py 文件/数据文件）不受防护影响。"""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "a.py").write_text("x=1", encoding="utf-8")
+    (pkg / "data.txt").write_text("d", encoding="utf-8")
+    build_dist._guard_py_named_dirs(tmp_path)
+    assert (pkg / "a.py").exists() and (pkg / "data.txt").exists()
+    out = capsys.readouterr().out
+    assert "FAIL" not in out and "WARN" not in out
+
+
+def test_compile_protect_empty_py_named_dir_build_continues(tmp_path, monkeypatch, capsys):
+    """组装链路：空 .py 名目录在位时编译链继续（不再 nuitka 扫包 FATAL 中断）。"""
+    stage = tmp_path / "realface"
+    pkg = stage / "pytorch_gaze_redirection"
+    pkg.mkdir(parents=True)
+    (pkg / "m.py").write_text("x=1", encoding="utf-8")
+    (pkg / "log" / "eval" / "eval_main.py").mkdir(parents=True)
+    monkeypatch.setattr(build_dist, "COMPILE_PROTECT",
+                        [("pytorch_gaze_redirection", "pytorch_gaze_redirection")])
+    calls = []
+
+    def fake_run(cmd, cwd=None, **kw):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(build_dist.subprocess, "run", fake_run)
+    build_dist.compile_protected_sources(stage, Path("py.exe"))
+    assert len(calls) == 1, "空 .py 名目录不应中断编译链"
+    assert not (pkg / "log" / "eval" / "eval_main.py").exists(), "空 .py 名目录应已清理"
+    assert not (pkg / "m.py").exists(), "编译后源码仍应删除"
+    out = capsys.readouterr().out
+    assert "[WARN]" in out and "eval_main.py" in out
+
+
+def test_compile_protect_compile_failure_still_hard_fails(tmp_path, monkeypatch):
+    """硬失败语义保留（build_dist.py 编译失败分支）：rc!=0 仍 sys.exit，不因防护降级。"""
+    stage = tmp_path / "realface"
+    pkg = stage / "pytorch_gaze_redirection"
+    pkg.mkdir(parents=True)
+    (pkg / "m.py").write_text("x=1", encoding="utf-8")
+    monkeypatch.setattr(build_dist, "COMPILE_PROTECT",
+                        [("pytorch_gaze_redirection", "pytorch_gaze_redirection")])
+
+    def fake_run(cmd, cwd=None, **kw):
+        return types.SimpleNamespace(returncode=2)
+
+    monkeypatch.setattr(build_dist.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit):
+        build_dist.compile_protected_sources(stage, Path("py.exe"))
 
 
 def test_compiled_launch_cmd_dual_mode(tmp_path):

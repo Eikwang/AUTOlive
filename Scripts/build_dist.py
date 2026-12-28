@@ -126,6 +126,9 @@ ROOT_DIRS = ["config_templates", "config", "licenses"]
 # main() / 开发态按文件路径源码执行）。残留源码（如实口径，装机指南同步）：
 # train/ 支撑包（trainer_audio2mouth 等被 import 的模块，非按路径拉起）与
 # datasets 包仍为源码——训练逻辑本体（fine_tune 包+networks 包）已编译。
+# 扫包防护（2026-12-28 AUTO-19）：编译前 _guard_py_named_dirs 清 *.py 名目录——
+# 空=警告+跳过（上游训练脚手架残留如 log/eval/eval_main.py，git 不跟踪空目录，
+# 部署检出复现 → Nuitka 扫包误当 .py 文件 FATAL "can't open file"）；非空=硬失败。
 COMPILE_PROTECT = [
     ("realtime_serve", "realtime_serve"),
     ("networks", "networks"),
@@ -170,13 +173,41 @@ COMPILE_PROTECT = [
 ]
 
 
+def _guard_py_named_dirs(stage_realface: Path) -> None:
+    """*.py 名目录防护（2026-12-28 AUTO-19，1.3.0 打包 FAIL 根因）。
+
+    部署检出曾出现空目录 realface/pytorch_gaze_redirection/log/eval/eval_main.py
+    （上游训练脚手架残留；git 不跟踪空目录，开发树无感、检出复现），Nuitka
+    --include-package 扫包时把该 *.py 名目录当 Python 文件尝试打开 → FATAL
+    "can't open file" rc=2。语义分级：
+    - 空 .py 名目录 = 警告 + 跳过清理（组装继续，非 FATAL）；
+    - 非空 .py 名目录 = 硬失败（内容未知，不可静默吞），原样保留待人工裁决；
+    - 真编译失败（rc!=0）硬失败语义不变（见 compile_protected_sources）。
+    """
+    if not stage_realface.is_dir():
+        return
+    hits = sorted(p for p in stage_realface.rglob("*")
+                  if p.is_dir() and p.name.lower().endswith(".py"))
+    for d in hits:
+        rel = d.relative_to(stage_realface)
+        if any(d.iterdir()):
+            print(f"[compile-protect][FAIL] .py 名目录非空: {rel}"
+                  f"（内容未知，不可静默吞；删除或改名后重跑）")
+            sys.exit(1)
+        print(f"[compile-protect][WARN] 空 .py 名目录已跳过: {rel}"
+              f"（上游残留，git 不跟踪空目录；Nuitka 扫包会误当 .py 文件 FATAL）")
+        shutil.rmtree(d)
+
+
 def compile_protected_sources(stage_realface: Path, interpreter: Path) -> None:
     """暂存 realface 代码保护编译：Nuitka --module 编译为 .pyd + 删源码。
 
     每个目标在其所在目录内编译（.pyd 落目标同级——运行拉起 cwd=realface_dir/
     fastrag-python，sys.path 首位即命中）；产物随包、开发环境不动。
+    编译前先跑 *.py 名目录防护（_guard_py_named_dirs：空=警告+跳过，非空=硬失败）。
     编译失败=硬失败（保护面残缺不可静默发行；逃生口=--skip-compile-protect）。
     """
+    _guard_py_named_dirs(stage_realface)
     for rel, pkg in COMPILE_PROTECT:
         target = stage_realface / rel
         if not target.exists():
