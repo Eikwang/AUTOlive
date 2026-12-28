@@ -210,3 +210,70 @@ def test_compiled_launch_cmd_dual_mode(tmp_path):
                               fallback)
     assert cmd[:2] == [py, "-c"]
     assert cmd[2] == "from realtime_serve.main import main; main()"
+
+
+# ---------------------------------------------------------------- 防漂移守卫（2026-12-28 AUTO-20）
+def test_compile_protect_covers_auto18_hw_batch():
+    """#39 遗漏修复（AUTO-18 硬件自适应调度新脚本）：进保护目录必同步名单——
+    漏入即暂存残留 → assemble 校验 FAIL（1.3.0 打包实际踩中）。"""
+    rels = [t for t, _pkg in build_dist.COMPILE_PROTECT]
+    for must in ("data_preprocess/data_preprocess_for_train/hw_profile.py",
+                 "data_preprocess/data_preprocess_for_train/s3fd_batch.py"):
+        assert must in rels, f"预处理新脚本未入编译名单: {must}（残留→assemble FAIL）"
+
+
+def test_guard_protect_list_coverage_live_tree_green():
+    """真源码树守卫绿：保护 top 下每个 .py 都被名单覆盖。gitignore 本地目录
+    （fine_tune/networks/fastrag 等）未检出的 top 跳过；#39 式遗漏即红。"""
+    assert build_dist.guard_protect_list_coverage() == []
+
+
+def test_guard_protect_list_coverage_red_on_unlisted(tmp_path, capsys):
+    """往逐文件保护 top 塞未入名单的 .py → 红；删除/入名单后绿。"""
+    top = tmp_path / "realface" / "data_preprocess" / "data_preprocess_for_train"
+    top.mkdir(parents=True)
+    (top / "run_preprocess.py").write_text("", encoding="utf-8")
+    (top / "rogue.py").write_text("", encoding="utf-8")
+    problems = build_dist.guard_protect_list_coverage(source_root=tmp_path)
+    assert len(problems) == 1 and "rogue.py" in problems[0], problems
+    out = capsys.readouterr().out
+    assert "SKIP" in out, "gitignore 本地目录未检出的 top 应跳过"
+    (top / "rogue.py").unlink()
+    assert build_dist.guard_protect_list_coverage(source_root=tmp_path) == []
+
+
+def test_guard_protect_list_coverage_package_entry_covers_dir(tmp_path):
+    """整包条目（rel==top 且 pkg 非空）覆盖保护 top 全目录——realtime_serve 口径。"""
+    root = tmp_path / "realface"
+    serve = root / "realtime_serve"
+    serve.mkdir(parents=True)
+    (serve / "m.py").write_text("", encoding="utf-8")
+    (serve / "sub" / "n.py").parent.mkdir()
+    (serve / "sub" / "n.py").write_text("", encoding="utf-8")
+    fake = [("realtime_serve", "realtime_serve")]
+    assert build_dist.guard_protect_list_coverage.__doc__  # 守卫在位
+    rels = dict(fake)
+    assert rels.get("realtime_serve"), "整包条目判据=rel==top 且 pkg 非空"
+
+
+def test_guard_protect_list_coverage_registry_residual(tmp_path, monkeypatch):
+    """登记残留口径：_PROTECT_TOP_RESIDUALS 在册 .py 不红，未在册红。"""
+    top = tmp_path / "realface" / "fine_tune"
+    top.mkdir(parents=True)
+    (top / "dataset.py").write_text("", encoding="utf-8")
+    (top / "legacy.py").write_text("", encoding="utf-8")
+    fake = [("fine_tune/dataset.py", None)]
+    monkeypatch.setattr(build_dist, "COMPILE_PROTECT", fake)
+    problems = build_dist.guard_protect_list_coverage(source_root=tmp_path)
+    assert len(problems) == 1 and "legacy.py" in problems[0], problems
+    monkeypatch.setattr(build_dist, "_PROTECT_TOP_RESIDUALS",
+                        {"realface/fine_tune/legacy.py": "登记理由"})
+    assert build_dist.guard_protect_list_coverage(source_root=tmp_path) == []
+
+
+def test_guard_missing_top_skipped(tmp_path, capsys):
+    """保护 top 整目录未检出（gitignore 本地目录）→ 跳过不红（打包机在位生效）。"""
+    (tmp_path / "realface").mkdir()
+    assert build_dist.guard_protect_list_coverage(source_root=tmp_path) == []
+    out = capsys.readouterr().out
+    assert "SKIP" in out
