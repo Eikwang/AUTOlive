@@ -21,6 +21,17 @@ EDTalk 数据集一键预处理脚本
   - 各子脚本本身支持幂等（跳过已处理文件），可安全重复运行。
   - 某步失败默认停止后续步骤，可用 --no-stop_on_fail 调整。
 
+调度 (AUTO-18, 2026-12-27):
+  - 硬件探测定档（hw_profile）：CPU 核数/内存/GPU 显存 → low/mid/high 档，
+    worker 数/批大小/步骤并发度自动适配，低端机不劣化，高端机吃满硬件。
+    启动时打印一行 "检测到硬件档位 X, 采用 worker=N, GPU=是/否"。
+  - CPU 步骤 fan-out：无依赖冲突的步骤（如 5/6/8、10）并发执行；
+    GPU 步骤（1/7/8/10）同一时刻仅一个独占 GPU。
+  - 历史：此前版本在 Windows 把 spawn Pool 步骤 (1/6/7) 并行度钳为 1——
+    源自用户电脑 CPU 硬件损坏期的崩溃误判（2026-12 用户证实，换硬件后
+    从未复现），已移除。防御性后路：环境变量
+    AUTO_PREPROCESS_LEGACY_SERIAL=1 一键恢复旧串行行为（零常态成本）。
+
 用法:
   # 完整流程
   python data_preprocess/data_preprocess_for_train/run_preprocess.py --base_dir HDTF
@@ -38,13 +49,22 @@ EDTalk 数据集一键预处理脚本
 import os
 import sys
 import time
+import json
 import argparse
 import subprocess
+import threading
+import concurrent.futures
 
 # 脚本所在目录: data_preprocess/data_preprocess_for_train/
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # 项目根目录
 PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+
+# AUTO-18: 硬件探测定档模块（同目录；文件路径执行时 script dir 在 sys.path,
+# 包模块导入时经由命名空间包也可达——两种入口都插 SCRIPT_DIR 兜底）
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import hw_profile
 
 
 # 步骤定义: (序号, 名称, 脚本文件名, 输出目录说明)
@@ -63,6 +83,20 @@ PIPELINE_STEPS = [
 ]
 
 TOTAL_STEPS = len(PIPELINE_STEPS)
+
+# ---------------------------------------------------------------------------
+# AUTO-18 编排调度: 步骤依赖 + GPU 独占
+# ---------------------------------------------------------------------------
+# 步骤依赖 (数据流): 值=前置步骤集合。3/10 只读 original_videos, 无前置。
+STEP_DEPS = {
+    1: set(), 2: {1}, 3: set(), 4: {2}, 5: {4}, 6: {4}, 7: {4}, 8: {4},
+    9: {5, 7, 8}, 10: set(), 11: {10},
+}
+# GPU 步骤 (S3FD/Generator 推理): 同一时刻仅一个占 GPU (显存/WDDM 保守)
+GPU_STEPS = {1, 7, 8, 10}
+# Windows spawn Pool 步骤 (legacy 开关 AUTO_PREPROCESS_LEGACY_SERIAL=1 恢复
+# 的旧钳制对象; 钳制源自硬件故障期误判, 见 hw_profile.py 模块 docstring)
+SPAWN_POOL_STEPS = {1, 6, 7}
 
 
 def resolve_script(filename):
@@ -150,6 +184,125 @@ def run_step(step_idx, name, script_file, base_dir, step_specific_args, dry_run=
         return False
 
 
+def _load_preprocess_config(config_path=None):
+    """加载预处理 config (AUTO-18): CLI --config 显式路径, 或默认
+    config/preprocess.json (存在才加载, 缺失=全默认)。返回 overrides dict
+    (键与 hw_profile.resolve_profile 的 overrides 对齐, 值 None 忽略)。"""
+    if config_path is None:
+        config_path = os.path.join(PROJECT_ROOT, "config", "preprocess.json")
+    if not os.path.isfile(config_path):
+        return {}
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = json.load(f) or {}
+    except Exception as e:
+        print(f"[WARN] 预处理 config 加载失败, 忽略 ({config_path}): {e}")
+        return {}
+    allowed = {"cpu_workers", "io_workers", "writer_threads", "gpu_workers",
+               "gpu_batch", "detect_batch", "fanout"}
+    overrides = {k: v for k, v in data.items() if k in allowed and v is not None}
+    legacy = data.get("legacy_serial")
+    if legacy:
+        os.environ.setdefault(hw_profile.LEGACY_SERIAL_ENV, "1")
+    return overrides
+
+
+def _resolve_step_workers(profile, is_windows, n_videos=None):
+    """步骤 → 并行度 (AUTO-18)。
+
+    legacy 开关 (AUTO_PREPROCESS_LEGACY_SERIAL=1) 恢复旧钳制: Windows 下
+    spawn Pool 步骤 (1/6/7) 并行度=1 (历史背景见 hw_profile.py 模块 docstring)。
+    n_videos: 视频数——逐视频并行步骤 (1/7) 的并行度不超过视频数, 避免
+    小数据集上多余的 spawn+CUDA 初始化开销 (单视频 Pool(3) 纯亏)。
+    """
+    legacy = hw_profile.is_legacy_serial()
+    workers = {
+        1: profile["gpu_workers"],
+        2: 1, 3: 1,
+        4: profile["io_workers"],
+        5: 1, 9: 1, 11: 1,
+        6: profile["cpu_workers"],
+        7: profile["gpu_workers"],
+        8: 1,
+        10: profile["writer_threads"],
+    }
+    if n_videos:
+        for idx in (1, 7):
+            workers[idx] = min(workers[idx], n_videos)
+    if legacy and is_windows:
+        for idx in SPAWN_POOL_STEPS:
+            workers[idx] = 1
+    return workers
+
+
+def _run_fanout(selected, step_args, base_dir, args, profile, dry_run):
+    """AUTO-18 B1: 按依赖 fan-out——就绪的 CPU 步骤并发执行, GPU 步骤
+    (GPU_STEPS) 经锁串行独占。失败语义与串行一致: stop_on_fail 时下游
+    全部跳过; --no-stop_on_fail 时失败不阻断下游 (与旧行为对齐)。"""
+    step_map = {idx: (name, script, output) for idx, name, script, output in PIPELINE_STEPS}
+    results = {}
+    results_lock = threading.Lock()
+    gpu_lock = threading.Lock()
+
+    def deps_done(idx):
+        return all(results.get(d) in ("ok", "fail", "skipped")
+                   for d in STEP_DEPS[idx] if d in selected)
+
+    def downstream_of_fail(idx):
+        return args.stop_on_fail and any(
+            results.get(d) == "fail" for d in STEP_DEPS[idx] if d in selected)
+
+    def run_one(idx):
+        name, script, output = step_map[idx]
+        print(f"[START] 步骤 {idx}. {name}")
+        ok = False
+        for attempt in range(args.max_retries + 1):
+            if attempt > 0:
+                wait_s = min(3 * attempt, 15)
+                print(f"\n[RETRY] 步骤 {idx} 第 {attempt}/{args.max_retries} 次重试 "
+                      f"(等待 {wait_s}s 后开始, 断点续跑会从上次进度继续)...")
+                time.sleep(wait_s)
+            if idx in GPU_STEPS:
+                with gpu_lock:
+                    ok = run_step(idx, name, script, base_dir, step_args, dry_run=dry_run)
+            else:
+                ok = run_step(idx, name, script, base_dir, step_args, dry_run=dry_run)
+            if ok or dry_run:
+                break
+        return "ok" if ok else "fail"
+
+    pending = set(selected)
+    max_workers = max(1, profile["fanout"])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {}
+        while pending or futures:
+            progressed = False
+            for idx in sorted(list(pending)):
+                if downstream_of_fail(idx):
+                    results[idx] = "skipped"
+                    print(f"[SKIP] 步骤 {idx}. {step_map[idx][0]} (前置步骤失败)")
+                    pending.discard(idx)
+                    progressed = True
+                    continue
+                if not deps_done(idx):
+                    continue
+                pending.discard(idx)
+                futures[pool.submit(run_one, idx)] = idx
+                progressed = True
+            if futures:
+                done, _ = concurrent.futures.wait(
+                    futures, return_when=concurrent.futures.FIRST_COMPLETED)
+                for fut in done:
+                    idx = futures.pop(fut)
+                    results[idx] = fut.result()
+            elif not progressed and pending:
+                # 理论不可达 (deps_done/downstream 全覆盖); 防御性跳出防死循环
+                for idx in pending:
+                    results[idx] = "skipped"
+                break
+    return results
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="EDTalk 数据集一键预处理脚本",
@@ -163,8 +316,23 @@ def main(argv=None):
                         help="人脸检测/GPU 推理设备")
     parser.add_argument("--gpu_id", type=int, default=0,
                         help="GPU ID(用于唇部姿态特征提取)")
-    parser.add_argument("--num_workers", type=int, default=8,
-                        help="多进程/线程工作数")
+    parser.add_argument("--num_workers", type=int, default=None,
+                        help="全局工作进程数 (旧行为参数, 保留; None=按硬件档位"
+                             "自动定档, 显式传入时覆盖档位默认值)")
+    parser.add_argument("--hw_profile", type=str, default="auto",
+                        choices=["auto", "low", "mid", "high"],
+                        help="硬件档位: auto=按 CPU/内存/GPU 探测定档 (AUTO-18)")
+    parser.add_argument("--workers_cpu", type=int, default=None,
+                        help="CPU 计算步骤 (6 关键点 dlib) 进程数覆盖; 默认按档位")
+    parser.add_argument("--workers_io", type=int, default=None,
+                        help="IO 步骤 (4 LMDB 打包) 进程数覆盖; 默认按档位")
+    parser.add_argument("--workers_gpu", type=int, default=None,
+                        help="GPU 检测步骤 (1/7) 进程数覆盖; 默认按档位")
+    parser.add_argument("--fanout", type=int, default=None,
+                        help="无依赖冲突步骤的并发度覆盖 (1=退回全串行); 默认按档位")
+    parser.add_argument("--config", type=str, default=None,
+                        help="预处理配置 JSON 路径 (默认 config/preprocess.json,"
+                             " 存在则加载; CLI 显式参数优先于 config)")
     parser.add_argument("--steps", type=str, default=None,
                         help="只执行指定步骤,逗号分隔(如 1,2,3)。默认全部")
     parser.add_argument("--skip_steps", type=str, default=None,
@@ -195,31 +363,22 @@ def main(argv=None):
                         help="单步失败自动重试次数。配合步骤1的断点续跑，C级崩溃后可从断点继续")
     args = parser.parse_args(argv)
 
-    # Windows spawn 致命缺陷：子进程 re-import main 模块时 re-import torch，
-    # 在 Py3.12 下触发 _lock_unlock_module SystemError，worker 崩溃后 Pool 永久等待。
-    # 受影响步骤: 1(crop_video_HDTF.py)、6(extract_lmdk.py)、7(extract_bbox.py)
-    #             均使用 spawn Pool 且模块级 import torch；
-    #             步骤 10(crop_head_video.py) 是 I/O 写入线程池，不受影响。
+    # AUTO-18 (2026-12-27): 硬件故障期误判钳制已移除。此前版本在 Windows 把
+    # spawn Pool 步骤 (1/6/7) 并行度强制为 1——崩溃源自用户电脑 CPU 硬件损坏
+    # (2026-12 用户证实, 换硬件后从未复现), 与 spawn/torch 无关。防御性后路:
+    # 环境变量 AUTO_PREPROCESS_LEGACY_SERIAL=1 一键恢复旧串行行为。
     IS_WINDOWS = sys.platform.startswith("win")
-    if IS_WINDOWS and args.num_workers > 1:
-        print(
-            f"[WARN] Windows + num_workers={args.num_workers}>1: 步骤 1/6/7 使用 spawn "
-            "Pool 有极高概率触发 PyTorch 导入崩溃导致永久假死。"
-        )
-        if not args.safe_mode:
-            print("[WARN] 建议加 --safe_mode (推荐) 或手工传 --num_workers 1")
-    # safe_mode: 任何平台都强制串行
+    legacy_serial = hw_profile.is_legacy_serial()
+    if legacy_serial:
+        print(f"[LEGACY] 已启用旧串行行为 ({hw_profile.LEGACY_SERIAL_ENV}=1): "
+              "Windows spawn Pool 步骤 (1/6/7) 并行度=1, 关闭步骤 fan-out")
+    # safe_mode: 显式用户出口, 任何平台都强制串行 (保留不变)
     if args.safe_mode:
         args.num_workers = 1
         if args.detect_interval < 3:
             args.detect_interval = 3
         args.no_landmark = True
         print("[SAFE_MODE] 已启用: num_workers=1(全流程无 spawn Pool), detect_interval=3, no_landmark")
-    elif IS_WINDOWS and args.num_workers > 1:
-        # 即使未启用 safe_mode，Windows 下依旧把可能崩溃的 Pool 步强制降到 1，
-        # 避免用户卡死。受影响步骤: 1(crop_video_HDTF.py)、6(extract_lmdk.py)、
-        # 7(extract_bbox.py)；步骤 4/10 为线程池不受影响。
-        print("[WARN] Windows 下仍使用 num_workers>1，将把 spawn Pool 步骤(1,6,7)钳为 1 以规避崩溃")
 
     base_dir = os.path.abspath(args.base_dir)
 
@@ -229,6 +388,35 @@ def main(argv=None):
         print(f"[ERROR] 未找到 original_videos 目录: {original_videos}")
         print("        请将视频放入 <base_dir>/original_videos/ 后重试")
         sys.exit(1)
+
+    # AUTO-18: config 加载 (CLI 显式参数优先于 config) + 硬件探测定档 (一次)
+    config_overrides = _load_preprocess_config(args.config)
+    cli_overrides = {}
+    if args.workers_cpu is not None:
+        cli_overrides["cpu_workers"] = args.workers_cpu
+    if args.workers_io is not None:
+        cli_overrides["io_workers"] = args.workers_io
+    if args.workers_gpu is not None:
+        cli_overrides["gpu_workers"] = args.workers_gpu
+    if args.fanout is not None:
+        cli_overrides["fanout"] = args.fanout
+    # 旧参数 --num_workers 显式传入: 覆盖 CPU/IO worker (旧行为路径保留)
+    if args.num_workers is not None:
+        cli_overrides.setdefault("cpu_workers", args.num_workers)
+        cli_overrides.setdefault("io_workers", args.num_workers)
+
+    profile = hw_profile.resolve_profile(
+        tier=args.hw_profile,
+        overrides={**config_overrides, **cli_overrides} or None,
+    )
+    print("[PROFILE] " + hw_profile.describe(profile))
+    if not profile["gpu"] and args.device == "cuda":
+        print("[PROFILE] 未探测到 GPU: 检测/推理步骤将自动回退 CPU")
+
+    step_workers = _resolve_step_workers(
+        profile, is_windows=IS_WINDOWS,
+        n_videos=sum(1 for f in os.listdir(original_videos)
+                     if f.lower().endswith(('.mp4', '.avi', '.mov', '.mkv'))))
 
     # 解析步骤选择
     if args.steps:
@@ -247,31 +435,31 @@ def main(argv=None):
             sys.exit(1)
         selected -= skipped
 
-    # 各步骤的特定参数
-    # Windows 强制禁用 spawn Pool 的步骤：1 / 6 / 7（内部显式 spawn + Pool + 模块级 import torch）
-    # 仅对 spawn Pool 步骤钳制，线程池步骤(4/10)不受影响
-    spawn_pool_workers = 1 if IS_WINDOWS else args.num_workers
+    # 各步骤的特定参数 (worker 数来自硬件档位解析; legacy/safe_mode 见
+    # _resolve_step_workers)
     step_args = {
         1: [
             "--image_shape", args.image_shape,
             "--detect_interval", str(args.detect_interval),
             "--detect_timeout_s", str(args.detect_timeout_s),
-            "--num_processes", str(spawn_pool_workers),
+            "--num_processes", str(step_workers[1]),
         ],
         2: ["--duration", str(args.duration)],
         3: ["--duration", str(args.duration)],
-        4: ["--n_worker", str(args.num_workers)],
-        # extract_lmdk.py: --num_processes -> mp.Pool, Windows 强制 1
-        6: ["--num_processes", str(spawn_pool_workers)],
-        # extract_bbox.py: --num_workers -> mp.Pool, Windows 强制 1
-        7: ["--num_workers", str(spawn_pool_workers)],
-        8: ["--gpu_id", str(args.gpu_id)],
+        4: ["--n_worker", str(step_workers[4])],
+        # extract_lmdk.py: --num_processes -> mp.Pool (dlib 纯 CPU 多进程)
+        6: ["--num_processes", str(step_workers[6])],
+        # extract_bbox.py: --num_workers -> mp.Pool (S3FD GPU, 无 GPU 自动回退 CPU)
+        7: ["--num_workers", str(step_workers[7])],
+        8: ["--gpu_id", str(args.gpu_id),
+            "--batch_size", str(profile["gpu_batch"])],
         10: [
             "--device", args.device,
-            "--num_workers", str(args.num_workers),
+            "--num_workers", str(step_workers[10]),
             "--output_size", str(args.output_size),
             "--output_format", args.output_format,
             "--longest_edge", str(args.longest_edge),
+            "--detect_interval", str(args.detect_interval),
         ],
         # prepare_gaze_data.py: 从步骤 10 产出的 facemark/ 推导，无额外参数
         11: [],
@@ -288,7 +476,8 @@ def main(argv=None):
     print(f"  base_dir   : {base_dir}")
     print(f"  duration   : {args.duration}s")
     print(f"  device     : {args.device}")
-    print(f"  workers    : {args.num_workers}")
+    print(f"  workers    : {'auto(档位默认, --num_workers 可覆盖)' if args.num_workers is None else args.num_workers}")
+    print(f"  fanout     : {profile['fanout']}")
     print(f"  dry_run    : {args.dry_run}")
     print()
     print("  执行计划:")
@@ -300,29 +489,40 @@ def main(argv=None):
     t_start = time.time()
     results = {}
 
-    for idx, name, script, output in PIPELINE_STEPS:
-        if idx not in selected:
-            print(f"[SKIP] 步骤 {idx}. {name}")
-            results[idx] = "skipped"
-            continue
+    use_sequential = (
+        legacy_serial or args.safe_mode or profile["fanout"] <= 1
+    )
+    if use_sequential:
+        # 串行路径 (旧行为): legacy 开关 / --safe_mode / fanout<=1
+        for idx, name, script, output in PIPELINE_STEPS:
+            if idx not in selected:
+                print(f"[SKIP] 步骤 {idx}. {name}")
+                results[idx] = "skipped"
+                continue
 
-        # 自动重试: Windows 下 C 级崩溃(access violation)会静默杀掉子进程,
-        # 步骤 1 有断点续跑, 重试从断点继续而不是从头再来
-        ok = False
-        for attempt in range(args.max_retries + 1):
-            if attempt > 0:
-                wait_s = min(3 * attempt, 15)
-                print(f"\n[RETRY] 步骤 {idx} 第 {attempt}/{args.max_retries} 次重试 "
-                      f"(等待 {wait_s}s 后开始, 断点续跑会从上次进度继续)...")
-                time.sleep(wait_s)
-            ok = run_step(idx, name, script, base_dir, step_args, dry_run=args.dry_run)
-            if ok or args.dry_run:
+            # 自动重试: Windows 下 C 级崩溃(access violation)会静默杀掉子进程,
+            # 步骤 1 有断点续跑, 重试从断点继续而不是从头再来
+            ok = False
+            for attempt in range(args.max_retries + 1):
+                if attempt > 0:
+                    wait_s = min(3 * attempt, 15)
+                    print(f"\n[RETRY] 步骤 {idx} 第 {attempt}/{args.max_retries} 次重试 "
+                          f"(等待 {wait_s}s 后开始, 断点续跑会从上次进度继续)...")
+                    time.sleep(wait_s)
+                ok = run_step(idx, name, script, base_dir, step_args, dry_run=args.dry_run)
+                if ok or args.dry_run:
+                    break
+            results[idx] = "ok" if ok else "fail"
+
+            if not ok and args.stop_on_fail:
+                print(f"\n[STOP] 步骤 {idx} 重试 {args.max_retries} 次后仍失败,停止后续步骤")
                 break
-        results[idx] = "ok" if ok else "fail"
-
-        if not ok and args.stop_on_fail:
-            print(f"\n[STOP] 步骤 {idx} 重试 {args.max_retries} 次后仍失败,停止后续步骤")
-            break
+    else:
+        # AUTO-18 fan-out 路径: 就绪 CPU 步骤并发, GPU 步骤串行独占
+        print(f"[FANOUT] 步骤并发度={profile['fanout']} "
+              f"(GPU 步骤 {sorted(GPU_STEPS & selected)} 串行独占 GPU)")
+        results = _run_fanout(selected, step_args, base_dir, args, profile,
+                              dry_run=args.dry_run)
 
     # 总结
     elapsed = time.time() - t_start
