@@ -14,6 +14,7 @@ onefile 编译为单文件安装器 exe，随分卷一起分发（体积 ~20-50M
 默认带 requireAdministrator manifest（安装器常规 UAC 行为：C 盘根建目录
 与全局快捷方式需要）；构建机自动化冒烟用 --no-uac 关闭以免弹 UAC。
 """
+import os
 import shutil
 import subprocess
 import sys
