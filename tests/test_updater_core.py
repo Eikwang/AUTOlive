@@ -1,9 +1,11 @@
 # -*- coding: UTF-8 -*-
 """增量更新应用器核心守卫（发行线第二批 4d，2026-12-23）。
 
-覆盖面（队长实施口径第 5 条的三类负向用例先红后绿 + 全链正路）：
-- 版本不匹配拒绝（target version ∉ from_versions / 缺 BUILD_MANIFEST /
-  已是 to_version 的幂等拒绝）；
+覆盖面（AUTO-23 门槛根修先红后绿 + 全链正路）：
+- 版本门槛（2026-12-29 用户裁决「任意旧版可更新」）：当前 < 目标一律放行
+  （含 from_versions 名单外的更老版次；数值比较，1.2.10/1.2.2 类陷阱）；
+  已是 to_version 幂等拒绝；高于 to_version 拒绝降级并明示；缺
+  BUILD_MANIFEST 的 1.0 前老装机拒绝指引全量重装；
 - 在服拒绝（端口探活，与 webui _resolve_webui_port 同口径）；
 - 应用成功全链：覆盖/新增/删除三态 + BUILD_MANIFEST 版本换代 + 备份留存；
 - 哈希校验失败 → 自动回滚到更新前状态；
@@ -85,30 +87,88 @@ def make_install_and_pack(tmp_path: Path, from_version="1.2.0",
 
 # ------------------------------------------------------------- 版本校验 --
 
-def test_check_target_accepts_matching_version(tmp_path):
-    target, _, manifest = make_install_and_pack(tmp_path)
-    assert updater_core.check_target(target, manifest) == "1.2.0"
+def _gate_manifest(to_version="1.3.0", from_versions=("1.2.1",)) -> dict:
+    """门槛矩阵用清单（from_versions 名单与放行无关——展示/追溯口径）。"""
+    return {"format": "autolive-update-manifest/1", "kind": "update",
+            "from_versions": list(from_versions), "to_version": to_version,
+            "zip": "x.zip", "zip_bytes": 1, "zip_sha256": "0" * 64,
+            "volumes": None, "files": {}, "deletions": [],
+            "file_count": 0, "total_bytes": 0, "deleted_count": 0}
 
 
-def test_check_target_refuses_version_mismatch(tmp_path):
-    target, _, manifest = make_install_and_pack(tmp_path)
-    _write_build_manifest(target, "1.1.0")
-    with pytest.raises(updater_core.UpdateError, match="适用于"):
-        updater_core.check_target(target, manifest)
+@pytest.mark.parametrize("installed,to_version", [
+    # （当前安装版本, 更新包目标）——低于目标一律放行（任意旧版可更新）
+    ("1.0.0", "1.3.0"), ("1.2.1", "1.3.0"), ("1.2.2", "1.3.0"),
+    ("1.2.10", "1.3.0"),           # 数值 > "1.2.2"：字符串比较陷阱的对例
+    ("1.2.2", "1.2.10"),           # 同上反向：字符串序会误判 1.2.10 < 1.2.2
+    ("1.2.0", "1.2.1"),            # 既有正路（from_versions 命中）
+])
+def test_check_target_accepts_any_older_version(tmp_path, installed, to_version):
+    target, _, _ = make_install_and_pack(tmp_path)
+    _write_build_manifest(target, installed)
+    m = _gate_manifest(to_version, from_versions=("1.2.1",))
+    assert updater_core.check_target(target, m) == installed
+
+
+def test_version_tuple_numeric_order():
+    """元组数值比较：1.2.10 > 1.2.2（字符串序相反）；缺段/非数字段容错。"""
+    vt, vc = updater_core.version_tuple, updater_core.version_cmp
+    assert vt("1.2.10") > vt("1.2.2")
+    assert vt("1.2.2") < vt("1.2.10")
+    assert vt("1.2.2") < vt("1.3.0")
+    assert vt("1.0.0") < vt("1.2.1")
+    assert vt("2.0.0") > vt("1.9.10")
+    assert vc("1.2", "1.2.0") == 0   # 短元组补零对齐（'1.2' 与 '1.2.0' 等价）
+    assert vc("1.2.1-beta", "1.2.1") == 0   # 非数字段记 0，不炸
+    assert vc("1.2.2", "1.2.10") == -1 and vc("1.2.10", "1.2.2") == 1
+
+
+def test_check_target_already_latest(tmp_path):
+    target, _, _ = make_install_and_pack(tmp_path)
+    _write_build_manifest(target, "1.2.1")
+    with pytest.raises(updater_core.UpdateError, match="无需重复应用"):
+        updater_core.check_target(target, _gate_manifest("1.2.1"))
+
+
+@pytest.mark.parametrize("installed,to_version", [
+    ("2.0.0", "1.3.0"), ("1.2.10", "1.2.2"),
+])
+def test_check_target_refuses_downgrade(tmp_path, installed, to_version):
+    target, _, _ = make_install_and_pack(tmp_path)
+    _write_build_manifest(target, installed)
+    with pytest.raises(updater_core.UpdateError, match="降级"):
+        updater_core.check_target(target, _gate_manifest(to_version))
 
 
 def test_check_target_refuses_missing_manifest(tmp_path):
-    target, _, manifest = make_install_and_pack(tmp_path)
+    target, _, _ = make_install_and_pack(tmp_path)
     (target / "BUILD_MANIFEST.json").unlink()
     with pytest.raises(updater_core.UpdateError, match="全量"):
-        updater_core.check_target(target, manifest)
+        updater_core.check_target(target, _gate_manifest("1.2.1"))
 
 
-def test_check_target_refuses_already_updated(tmp_path):
-    target, _, manifest = make_install_and_pack(tmp_path)
-    _write_build_manifest(target, "1.2.1")
-    with pytest.raises(updater_core.UpdateError, match="无需重复应用"):
-        updater_core.check_target(target, manifest)
+def test_apply_older_install_skipping_versions_end_to_end(tmp_path):
+    """跨版次直跳（用户真机口径）：装 1.2.2 + from_versions=[1.2.1] 的
+    1.2.1→1.3.0 包 → 放行、全链应用、版本换代到 1.3.0。"""
+    target, out, _ = make_install_and_pack(tmp_path, from_version="1.2.1",
+                                           to_version="1.3.0")
+    bm = json.loads((target / "BUILD_MANIFEST.json").read_text(
+        encoding="utf-8"))
+    bm["version"] = "1.2.2"
+    (target / "BUILD_MANIFEST.json").write_text(
+        json.dumps(bm, ensure_ascii=False), encoding="utf-8")
+    result = updater_core.apply(out, target, allow_running=True)
+    assert result["ok"] and result["from_version"] == "1.2.2"
+    assert result["to_version"] == "1.3.0"
+    assert json.loads((target / "BUILD_MANIFEST.json").read_text(
+        encoding="utf-8"))["version"] == "1.3.0"
+
+
+def test_apply_refuses_downgrade(tmp_path):
+    target, out, _ = make_install_and_pack(tmp_path)
+    _write_build_manifest(target, "2.0.0")
+    with pytest.raises(updater_core.UpdateError, match="降级"):
+        updater_core.apply(out, target, allow_running=True)
 
 
 # ------------------------------------------------------------- 停服探测 --

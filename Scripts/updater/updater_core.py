@@ -8,9 +8,12 @@ reader（VolumeSpanReader）直接复用；本模块只新增更新链路语义�
 
 - 停服探测：目标安装的 webui 端口探活（config.json webui.port，fallback
   8086）+ AUTOlive.exe 进程名（tasklist）——在服拒绝应用；
-- 版本校验：目标安装根 BUILD_MANIFEST.json 存在且 version ∈ from_versions
-  （无 manifest 的 1.0 前老装机拒绝并指引全量重装；已到 to_version 时给
-  「无需重复应用」的明确拒绝——重跑幂等）；
+- 版本校验（2026-12-29 用户裁决：任意旧版可更新）：目标安装根
+  BUILD_MANIFEST.json 存在且 version < to_version（数值元组比较，
+  1.2.2/1.2.10 类版本不作字符串比较）即放行——不再限制 from_versions
+  名单（该字段降级为展示/追溯元数据）；无 manifest 的 1.0 前老装机拒绝
+  并指引全量重装；已到 to_version 时给「无需重复应用」的明确拒绝（重跑
+  幂等）；高于 to_version 拒绝降级并明示（不静默）；
 - 备份：被覆盖/删除的文件进安装根 update_backup_<ts>/（BACKUP_MANIFEST.json
   记录 created/overwritten/deleted 三类清单供回滚）；
 - 落盘 → 删除清单 → 逐文件 SHA-256 读回校验；失败/中断自动回滚还原。
@@ -219,11 +222,34 @@ def server_running(cfg_path: Path, port: int | None = None,
     return "；".join(reasons) if reasons else None
 
 
+def version_tuple(v: str) -> tuple:
+    """版本字符串 → 可比较数值元组（'1.2.10' 与 '1.2.2' 绝不作字符串比较）。
+
+    逐段取连续数字（非数字后缀如 '1.2.1-beta' 记 0）。比较请用
+    version_cmp（短元组补零对齐，'1.2' 与 '1.2.0' 等价）。"""
+    parts = []
+    for seg in str(v).strip().split("."):
+        digits = "".join(ch for ch in seg if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple(parts)
+
+
+def version_cmp(a: str, b: str) -> int:
+    """数值版本比较：返回 -1 / 0 / 1（短元组补零对齐后逐段比较）。"""
+    ta, tb = version_tuple(a), version_tuple(b)
+    n = max(len(ta), len(tb))
+    ta += (0,) * (n - len(ta))
+    tb += (0,) * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
 def target_state(target: Path, manifest: dict) -> tuple[str, bool]:
     """读取目标版本锚。返回 (当前版本, 是否已到 to_version)。
 
-    缺 manifest / 版本不匹配即抛 UpdateError；已到 to_version 不在此抛——
-    由 apply 区分「完整应用过」（幂等拒绝）与「中途被打断的半成品」（修复模式）。
+    版本接受条件（2026-12-29 用户裁决「任意旧版可更新」）：当前 < to_version
+    （数值元组比较）即放行，不再限制 from_versions 名单；当前 == to_version
+    不在此抛——由 apply 区分「完整应用过」（幂等拒绝）与「中途被打断的
+    半成品」（修复模式）；当前 > to_version 拒绝降级并明示（不静默）。
     """
     bm = Path(target) / BUILD_MANIFEST
     if not bm.is_file():
@@ -237,14 +263,15 @@ def target_state(target: Path, manifest: dict) -> tuple[str, bool]:
         raise UpdateError(f"{BUILD_MANIFEST} 读取失败：{e}——请走全量安装包重装") from e
     if not current:
         raise UpdateError(f"{BUILD_MANIFEST} 缺少 version 字段——请走全量安装包重装")
-    if current not in [str(v) for v in manifest["from_versions"]]:
-        if current == str(manifest["to_version"]):
-            return current, True
-        raise UpdateError(
-            f"本更新包适用于 AUTOlive "
-            f"{' / '.join(str(v) for v in manifest['from_versions'])}，"
-            f"当前安装为 {current}——请下载对应版次的更新包，或直接使用全量安装包。")
-    return current, False
+    to_version = str(manifest["to_version"])
+    if current == to_version:
+        return current, True
+    if version_cmp(current, to_version) < 0:
+        return current, False
+    raise UpdateError(
+        f"当前安装为 AUTOlive {current}，高于更新包目标 {to_version}——"
+        "更新器不执行降级；如需回退旧版本，请使用对应旧版的全量安装包重装"
+        "（用户数据 config/data/log 不受影响）。")
 
 
 def check_target(target: Path, manifest: dict) -> str:
@@ -489,8 +516,9 @@ def apply(src_dir: Path, target: Path, on_log=None, on_volume=None,
 
     src_dir, target = Path(src_dir), Path(target)
     manifest = load_manifest(find_pack(src_dir))
-    log(f"更新包：AUTOlive {manifest['from_versions'][0]} → {manifest['to_version']}"
-        f"（{len(manifest['files'])} 个变更文件，{manifest['total_bytes'] / 1e9:.2f} GB）")
+    log(f"更新包：AUTOlive → {manifest['to_version']}"
+        f"（{len(manifest['files'])} 个变更文件，{manifest['total_bytes'] / 1e9:.2f} GB；"
+        "任意旧版安装可应用）")
 
     log("第 1/5 步：停服探测…")
     if not allow_running:
