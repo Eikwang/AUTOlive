@@ -180,8 +180,8 @@ def test_no_anchors_refused(fake_repo, bc, monkeypatch):
 
 
 def test_from_versions_window(fake_repo, bc):
-    """from_versions = 最近 RELEASE_WINDOW 个已发行版本（升序）——超龄自动
-    拒绝的依据（应用器既有校验零改动）。"""
+    """from_versions = 最近 RELEASE_WINDOW 个已发行版本（升序）——AUTO-23
+    起为展示/追溯元数据（应用器门槛改为「当前 < 目标」数值比较）。"""
     window = bc.resolve_from_versions()
     assert window == sorted(window) and len(window) <= bc.RELEASE_WINDOW
     assert "1.2.2" not in window   # 未发行版本不入窗

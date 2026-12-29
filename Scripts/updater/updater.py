@@ -83,9 +83,9 @@ def run_cli(args) -> int:
     target = Path(args.target).resolve() if args.target else None
     try:
         manifest = core.load_manifest(core.find_pack(src))
-        print(f"[update] AUTOlive {manifest['from_versions'][0]} → "
-              f"{manifest['to_version']}（{len(manifest['files'])} 个变更文件，"
-              f"{manifest['total_bytes'] / 1e9:.2f} GB）")
+        print(f"[update] AUTOlive → {manifest['to_version']}"
+              f"（{len(manifest['files'])} 个变更文件，"
+              f"{manifest['total_bytes'] / 1e9:.2f} GB；任意旧版安装可应用）")
         if args.verify_only:
             bad = core.verify_pack(src, manifest, on_volume=lambda i, n, name, st:
                                    print(f"  [{i + 1}/{n}] {name}: {st}"))
@@ -163,8 +163,8 @@ class UpdaterApp:
         if self.src_dir is not None:
             try:
                 m = core.load_manifest(core.find_pack(self.src_dir))
-                version_txt = (f"AUTOlive {m['from_versions'][0]} → {m['to_version']} 增量更新"
-                               f"（{len(m['files'])} 个变更文件）")
+                version_txt = (f"AUTOlive → {m['to_version']} 增量更新"
+                               f"（{len(m['files'])} 个变更文件；任意旧版可更新）")
             except core.UpdateError:
                 pass
         tk.Label(self.page, text=version_txt,

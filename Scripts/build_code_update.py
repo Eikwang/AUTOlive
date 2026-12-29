@@ -24,9 +24,10 @@
   的版本校验必失败）
 
 版本锚（最简语义）：release_anchors.json（repo 根）记录已发行版本——
-from_versions = 最近 RELEASE_WINDOW 个发行版本（应用器既有「当前版本 ∈
-from_versions」校验零改动即得"最近几版可应用"，超龄自动拒绝走全量）。
-随每次发行跑 --record-anchor 落锚（并建议打 release/<V> tag）。
+from_versions = 最近 RELEASE_WINDOW 个发行版本，为展示/追溯元数据（应用器自
+AUTO-23 起按「当前版本 < 目标版本」数值比较放行，任意旧版安装可更新；
+from_versions 不再作为门槛）。随每次发行跑 --record-anchor 落锚（并建议
+打 release/<V> tag）。
 
 边界（如实告知）：
 - 代码层更新**不能**升级模型/运行时/GSV-RVC——载荷变更走全量发行（两态分界）；
@@ -226,7 +227,7 @@ def build_code_pack(args) -> dict:
     if not args.dry_run and (version in from_versions
                              or version in (read_anchors().get("releases") or {})):
         raise InstallError(
-            f"VERSION（{version}）已是已发行版本——升号是增量更新版本校验的锚，"
+            f"VERSION（{version}）已是已发行版本——升号是增量更新的版本锚，"
             "请先升 VERSION 再打包。")
     rels, warnings = collect_files()
     exe = check_exe(args.allow_stale_exe, rels)

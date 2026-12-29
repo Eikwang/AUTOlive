@@ -14,7 +14,7 @@ BUILD_MANIFEST 的小文件聚合口径——更新包必须知道每个字节�
 - 更新范围 = 代码/配置层；变更触及 runtime312/ 或 models/ → 直接拒绝，
   明示「请走全量包」（该类变更需全量重装语义）；
 - 变更总量超 --size-cap-gb（默认 15GB）→ 拒绝并明示该版次改走全量包；
-- from_version == to_version → 拒绝（升号是版本校验的锚）。
+- from_version == to_version → 拒绝（升号是更新版本锚）。
 
 用法（在仓库根）：
     runtime312\\python.exe Scripts\\build_update_pack.py --from <旧 dist 树>
@@ -162,7 +162,7 @@ def build_pack(from_dir: Path, to_dir: Path, out_dir: Path,
     from_version, to_version = str(old_bm["version"]), str(new_bm["version"])
     if from_version == to_version:
         raise InstallError(
-            f"两棵树版本相同（{to_version}）——升号是增量更新版本校验的锚，"
+            f"两棵树版本相同（{to_version}）——升号是增量更新的版本锚，"
             "请先更新 to 树的 VERSION/BUILD_MANIFEST。")
 
     if on_scan:
