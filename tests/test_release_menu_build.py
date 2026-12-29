@@ -9,6 +9,7 @@
 增量语义随菜单退役——pack-builder 保留为高级 CLI，不再有菜单接线守卫。）
 """
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -91,12 +92,12 @@ class _Recorder:
         self.calls.append("build_smoke1")
         return True
 
-    def code_pack(self, args, run_dir):
-        self.calls.append("code_pack")
+    def package_smoke2(self, run_dir, skip_smoke=False):
+        self.calls.append("package_smoke2")
         return True
 
-    def package_smoke2(self, run_dir):
-        self.calls.append("package_smoke2")
+    def code_pack(self, args, run_dir):
+        self.calls.append("code_pack")
         return True
 
     def full(self, args, run_dir):
@@ -373,7 +374,8 @@ def test_menu_interactive_asks_and_maps_to_build(rm, monkeypatch, tmp_path):
         seen["skip"] = args.skip_build
         return True
     monkeypatch.setattr(rm, "do_build_and_smoke1", fake_build)
-    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda run_dir: True)
+    monkeypatch.setattr(rm, "do_package_and_smoke2",
+                        lambda run_dir, skip_smoke=False: True)
     monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
 
     prompts = []
@@ -399,7 +401,7 @@ def test_menu_3_interactive_asks_option2_never(rm, monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(rm, "do_build_and_smoke1", lambda *a, **k:
                         calls.append("build_smoke1") or True)
-    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda run_dir:
+    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda run_dir, skip_smoke=False:
                         calls.append("package_smoke2") or True)
     monkeypatch.setattr(rm, "do_code_pack", lambda *a, **k:
                         calls.append("code_pack") or True)
@@ -440,7 +442,8 @@ def test_menu_unattended_never_asks_reuse(rm, monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(rm, "do_build_and_smoke1",
                         lambda args, run_dir: seen.setdefault("skip", args.skip_build) or True)
-    monkeypatch.setattr(rm, "do_package_and_smoke2", lambda run_dir: True)
+    monkeypatch.setattr(rm, "do_package_and_smoke2",
+                        lambda run_dir, skip_smoke=False: True)
     monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
     monkeypatch.setattr("builtins.input",
                         lambda *a, **k: (_ for _ in ()).throw(
@@ -450,13 +453,221 @@ def test_menu_unattended_never_asks_reuse(rm, monkeypatch, tmp_path):
 
 
 def test_reuse_ask_source_wiring():
-    """源码接线守卫：问句只挂在交互路径（not one_shot）且仅选项 1/3。"""
+    """源码接线守卫：问句只挂在交互路径（not one_shot）且仅选项 1/3。
+
+    （AUTO-22 冒烟开关批注：one_shot 分支改走 resolve_skip_smoke 裁决——
+    无人值守不发问，冒烟开关独立于复用问句。）"""
     text = MENU_PY.read_text(encoding="utf-8")
     idx = text.find("def menu_loop")
     seg = text[idx:text.find("def parse_args", idx)]
-    assert 'choice in ("1", "3") and not one_shot' in seg
+    assert 'choice in ("1", "3")' in seg
     assert "ask_skip_build(run_args)" in seg
     assert seg.count("ask_skip_build(run_args)") == 1, "问句注入点唯一（menu_loop）"
     assert "def ask_skip_build(args)" in text
     assert "argparse.Namespace(**vars(args))" in seg, \
         "本轮答案必须走 args 副本（不粘性外溢，R1 审查实证）"
+
+
+# ================================================= AUTO-22：发版菜单冒烟开关 ==
+
+def test_parse_args_smoke_flags(rm):
+    args = rm.parse_args([])
+    assert args.skip_smoke is False and args.run_smoke is False
+    args = rm.parse_args(["--skip-smoke"])
+    assert args.skip_smoke is True and args.run_smoke is False
+    args = rm.parse_args(["--run-smoke"])
+    assert args.run_smoke is True and args.skip_smoke is False
+
+
+def test_resolve_skip_smoke_default_and_memory(rm, monkeypatch, tmp_path):
+    """开关裁决：缺省=跳过（用户裁决 2026-12-29：多次实施未出问题，两轮太耗时）；
+    记忆上次选择；损坏记忆文件回缺省不崩。"""
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    args = rm.parse_args([])
+    assert rm.resolve_skip_smoke(args) is True, "无旗标无记忆：缺省=跳过"
+    rm.save_smoke_pref(False)
+    assert rm.resolve_skip_smoke(args) is False, "记忆=运行必须沿用"
+    rm.save_smoke_pref(True)
+    assert rm.resolve_skip_smoke(args) is True, "记忆=跳过必须沿用"
+    (tmp_path / "logs" / "smoke_pref.json").write_text("{bad", encoding="utf-8")
+    assert rm.resolve_skip_smoke(args) is True
+
+
+def test_resolve_skip_smoke_cli_flags_override(rm, monkeypatch, tmp_path):
+    """CLI 显式旗标优先于记忆（一次性覆盖，不改写记忆）。"""
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    rm.save_smoke_pref(False)   # 记忆=运行
+    assert rm.resolve_skip_smoke(rm.parse_args(["--skip-smoke"])) is True, \
+        "--skip-smoke 显式优先"
+    assert rm.resolve_skip_smoke(rm.parse_args(["--run-smoke"])) is False
+    assert rm.load_smoke_pref() is False, "CLI 旗标是一次性覆盖，不得改写记忆"
+    rm.save_smoke_pref(True)    # 记忆=跳过
+    assert rm.resolve_skip_smoke(rm.parse_args(["--run-smoke"])) is False, \
+        "--run-smoke 可把缺省跳过翻转为运行"
+    assert rm.load_smoke_pref() is True
+
+
+def test_ask_smoke_interactive_persists(rm, monkeypatch, tmp_path):
+    """交互问句：答案落记忆文件供下一轮沿用；空输入=沿用缺省。"""
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    args = rm.parse_args([])
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "y")
+    assert rm.ask_smoke(args) is True
+    assert rm.load_smoke_pref() is True
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+    assert rm.ask_smoke(args) is True, "空输入沿用缺省（跳过）"
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "n")
+    assert rm.ask_smoke(args) is False
+    assert rm.load_smoke_pref() is False
+    monkeypatch.setattr("builtins.input", lambda *a, **k: "")
+    assert rm.ask_smoke(args) is False, "默认跳过：空输入沿用缺省"
+
+
+def test_ask_smoke_default_skip_prompt(rm, monkeypatch, tmp_path, capsys):
+    """问句文案：说明覆盖范围（一轮含人工确认+二轮），缺省=跳过。"""
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    prompts = []
+
+    def _inp(prompt="", **k):
+        prompts.append(str(prompt))
+        return ""
+    monkeypatch.setattr("builtins.input", _inp)
+    rm.ask_smoke(rm.parse_args([]))
+    assert "冒烟" in prompts[0] and "跳过" in prompts[0]
+
+
+def test_smoke_toggle_wiring_sources(rm, monkeypatch):
+    """源码接线守卫：开关贯穿选项 1/3 两轮；交互问句注入点唯一。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    idx = text.find("def menu_loop")
+    seg = text[idx:text.find("def parse_args", idx)]
+    assert "ask_smoke(run_args)" in seg, "交互 1/3 必须发冒烟问句"
+    assert "resolve_skip_smoke(run_args)" in seg, "无人值守用裁决函数（不问）"
+    assert seg.count("ask_smoke(run_args)") == 1, "冒烟问句注入点唯一（menu_loop）"
+    assert "def ask_smoke(args)" in text
+    assert "def resolve_skip_smoke(args)" in text
+
+
+def test_skip_smoke_skips_both_rounds_without_side_effects(rm, monkeypatch, tmp_path):
+    """流程断言（跳过态）：smoke1 与冒烟二轮零散件动作——不拉起 exe、
+    不复制组装树、不跑校验子进程、不等人工输入。"""
+    def _boom(*a, **k):
+        raise AssertionError("跳过态不得拉起子进程/等待输入")
+    monkeypatch.setattr(rm.subprocess, "run", _boom)
+    monkeypatch.setattr(rm.subprocess, "Popen", _boom)
+    monkeypatch.setattr("builtins.input", _boom)
+    assert rm.step_smoke_round1(tmp_path, skip_smoke=True) is True
+    assert rm.step_smoke_round2(tmp_path, skip_smoke=True) is True
+
+
+def test_do_package_and_smoke2_passes_toggle(rm, monkeypatch, tmp_path):
+    """一个开关同时控制两处：do_package_and_smoke2 把 skip 传给冒烟二轮。"""
+    monkeypatch.setattr(rm, "step_package", lambda run_dir: True)
+    seen = []
+    monkeypatch.setattr(rm, "step_smoke_round2",
+                        lambda run_dir, skip_smoke=False:
+                        seen.append(skip_smoke) or True)
+    assert rm.do_package_and_smoke2(tmp_path, skip_smoke=True) is True
+    assert seen == [True]
+    assert rm.do_package_and_smoke2(tmp_path, skip_smoke=False) is True
+    assert seen == [True, False]
+
+
+def test_unattended_uses_smoke_pref_without_asking(rm, monkeypatch, tmp_path):
+    """--menu 无人值守：冒烟不发问（防挂起），口径=CLI 旗标优先→记忆→缺省跳过。"""
+    monkeypatch.setattr(rm, "LOG_ROOT", tmp_path / "logs")
+    seen = []
+    monkeypatch.setattr(rm, "do_build_and_smoke1",
+                        lambda args, run_dir: seen.append(("s1", args.skip_smoke)) or True)
+    monkeypatch.setattr(rm, "do_package_and_smoke2",
+                        lambda run_dir, skip_smoke=False:
+                        seen.append(("s2", skip_smoke)) or True)
+    monkeypatch.setattr("builtins.input",
+                        lambda *a, **k: pytest.fail("无人值守不得因冒烟发问"))
+    code = rm.menu_loop(rm.parse_args(["--menu", "1"]))
+    assert code == 0
+    assert seen == [("s1", True), ("s2", True)], "无记忆：缺省=跳过两轮"
+    rm.save_smoke_pref(False)
+    seen.clear()
+    code = rm.menu_loop(rm.parse_args(["--menu", "1"]))
+    assert code == 0
+    assert seen == [("s1", False), ("s2", False)], "记忆=运行必须沿用"
+
+
+def test_enabled_smoke_keeps_round2_pipeline():
+    """开启态维持现行为：冒烟二轮仍先真分卷校验链再跨卷抽样解包（接线守卫）。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    idx = text.find("def step_smoke_round2")
+    seg = text[idx:text.find("def do_build_and_smoke1", idx)]
+    assert seg.index("if skip_smoke:") < seg.index('"--verify-only"'), \
+        "跳过门必须在两轮管线之前"
+    assert '"--verify-only"' in seg and '"--cli"' in seg, "真分卷校验链保留"
+    assert "抽样" in seg, "跨卷抽样解包保留"
+
+
+# =========================================== AUTO-22：单文件 Update.exe 守卫 ==
+
+def _fake_pack(out):
+    """伪造菜单 2 构建收口前的 dist 散件（清单+zip）+ 更新器 exe。"""
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "UPDATE_MANIFEST.json").write_text(
+        json.dumps({"to_version": "1.3.0",
+                    "zip": "AUTOlive-1.3.0-update.zip"}), encoding="utf-8")
+    (out / "AUTOlive-1.3.0-update.zip").write_bytes(b"ZIPDATA")
+    (out / "AUTOlive-1.3.0-Update.exe").write_bytes(b"MZ" * 64)
+
+
+def test_retire_update_loose_files_leaves_single_exe(rm, monkeypatch, tmp_path):
+    """构建收口：zip/manifest 散件移出 dist 归档——dist 升级产物只剩单文件 exe。"""
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    out = tmp_path / "out"
+    _fake_pack(out)
+    run_dir = tmp_path / "logs" / "run"
+    moved = rm._retire_update_loose_files(out, run_dir, "1.3.0")
+    assert moved, "应有散件被移出"
+    leftovers = sorted(p.name for p in Path(out).iterdir())
+    assert leftovers == ["AUTOlive-1.3.0-Update.exe"], \
+        f"dist 升级产物必须只剩单文件 Update.exe，实得 {leftovers}"
+    pd = Path(run_dir) / "update_payload"
+    assert sorted(p.name for p in pd.iterdir()) == [
+        "AUTOlive-1.3.0-update.zip",
+        "UPDATE_MANIFEST.json"], \
+        f"归档目录必须收齐清单+zip，实得 {sorted(p.name for p in pd.iterdir())}"
+
+
+def test_retire_cleans_repo_dist_manifest_copy(rm, monkeypatch, tmp_path):
+    """自定义 --out 时同步进仓库 dist 的清单副本（更新器版本命名输入）
+    在收口轮一并移除——dist 内不得残留 UPDATE_MANIFEST 散件。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "UPDATE_MANIFEST.json").write_text("dup", encoding="utf-8")
+    (dist / "AUTOlive-1.3.0-Update.exe").write_bytes(b"MZ")
+    out = tmp_path / "elsewhere"
+    _fake_pack(out)
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    rm._retire_update_loose_files(out, tmp_path / "logs" / "run", "1.3.0")
+    assert not (dist / "UPDATE_MANIFEST.json").exists(), \
+        "仓库 dist 清单副本必须一并清理（终态单文件）"
+    assert (dist / "AUTOlive-1.3.0-Update.exe").exists()
+
+
+def test_retire_idempotent_when_no_loose_files(rm, monkeypatch, tmp_path):
+    """幂等：dist 无散件时重跑不报错，返回空清单。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(rm, "REPO", tmp_path)
+    assert rm._retire_update_loose_files(out, tmp_path / "logs" / "run", "1.3.0") == []
+
+
+def test_single_file_terminal_wiring():
+    """源码接线守卫：verify 通过后才收口；菜单文案改单文件口径（不得再报三件）。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    start = text.find("def _update_exe_and_verify")
+    seg = text[start:text.find("\ndef ", start + 10)]
+    assert '"07-update-verify"' in seg
+    retire_at = seg.find("_retire_update_loose_files(")
+    verify_at = seg.find('"07-update-verify"')
+    assert retire_at > verify_at > 0, "verify-only 通过后才能收口散件"
+    assert "三件" not in seg, "终态=单文件，菜单文案不得再报三件"
+    assert "单文件" in seg

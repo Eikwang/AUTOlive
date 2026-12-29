@@ -6,10 +6,13 @@
 给未装机用户提供完整安装。**不做版本间 diff**：每次打包固定代码层文件集
 （与组装树复制清单同源推导，见 _code_layer_plan），覆盖式更新。
 
-包内容：
+包内容（构建中间件；菜单链收口后 dist 只留单文件 Update.exe）：
     dist/AUTOlive-<toV>-update.zip        STORE 模式，条目为安装根相对路径
     dist/UPDATE_MANIFEST.json             更新清单（应用器零改动兼容）
-    dist/AUTOlive-<toV>-Update.exe        更新器（构建脚本读 dist 清单产出）
+    dist/AUTOlive-<toV>-Update.exe        更新器（构建脚本读 dist 清单产出；
+                                          经 build_updater --embed-payload 把
+                                          上两件嵌入 exe——终态分发=单文件，
+                                          散件由菜单链移入运行日志归档）
 
 代码层文件集（与 build_dist.py COPY_ITEMS/ROOT_FILES/ROOT_DIRS 同源——
 排除面单点在大载荷名单，防两处清单漂移）：

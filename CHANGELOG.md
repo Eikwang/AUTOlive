@@ -5,6 +5,25 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-29（发行管线收口批——AUTO-22：更新包单文件终态 + 发版菜单冒烟开关）
+
+- **更新包单文件终态**（用户裁决 2026-12-29，对齐 #28/a3ceb065 单文件自包含
+  设计）：菜单链构建收口后把 dist 内 UPDATE_MANIFEST.json/update.zip 散件移出
+  归档至 build_release_logs/<run>/update_payload/——升级产物只剩单文件
+  `AUTOlive-<版本>-Update.exe`（载荷内嵌，用户只下载一个程序即可升级）；
+  verify-only 与嵌入核验链路不变。
+- **发版菜单冒烟开关**：一个开关同时控制冒烟一轮（含人工确认）与打包后
+  冒烟二轮；缺省=跳过（用户偏好），交互菜单选项 1/3 运行时询问并把答案
+  记忆到 build_release_logs/smoke_pref.json 供下轮缺省沿用；CLI
+  `--skip-smoke` / `--run-smoke` 显式优先（一次性覆盖，不改写记忆）；
+  无人值守（--menu）不发问按记忆裁决。跳过时清洁度门+validate+manifest
+  等非冒烟断言照跑。
+- **守卫**：tests/test_release_menu_build.py 新增 14 项（开关缺省/记忆/CLI
+  双向优先/记忆不改写、跳过态零子进程零输入、开启态二轮管线保留、
+  单文件收口散件移出+仓库 dist 副本清理+幂等、收口接线与文案口径），
+  先红后绿；.gitignore 收编 build_release_logs/；发行文档（发版流程/
+  装机指南）单文件口径与冒烟开关同步。VERSION 不动。
+
 ### 2026-12-27（realface 预处理 LMDB 1TB 预分配修复批——AUTO-17）
 
 - **根因修复**：prepare_lmdb.py 写出端 `lmdb.open(map_size=1024**4)` 固定 1TB——
