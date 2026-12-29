@@ -25,6 +25,15 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
   组装树，选项 3 先完整后代码层无时序耦合。
 - 冒烟一轮需要把组装树复制到非仓库路径（模拟机构装机环境，~80G）——菜单
   内可跳过（跳过须自行承担发版流程阶段 2 的缺口，操作员裁量）。
+- 冒烟开关（用户裁决 2026-12-29）：一个开关同时控制冒烟一轮（含人工确认）
+  与打包后冒烟二轮——缺省=跳过（多次实施未出问题），交互菜单选项 1/3 会问、
+  答案记忆到 build_release_logs/（详见 smoke_pref_file()）供下轮缺省沿用；
+  CLI --skip-smoke / --run-smoke 显式优先（一次性覆盖，不改写记忆）。跳过时
+  dist 仍须过清洁度门+validate+manifest（非冒烟断言保留，只免启动主程序
+  与人工确认）。
+- 更新包终态（用户裁决 2026-12-29：单文件）：载荷（清单+zip）嵌入
+  Update.exe 后，dist 内散件移入 build_release_logs/<run>/update_payload/
+  归档——升级产物只剩单文件 Update.exe（用户只下载一个程序即可升级）。
 """
 from __future__ import annotations
 
@@ -49,6 +58,55 @@ LOG_ROOT = REPO / "build_release_logs"
 
 SMOKE_HOST = "127.0.0.1"
 SMOKE_PORT = 8086
+
+
+# ------------------------------------------------- 冒烟开关（两轮同控） --
+
+def smoke_pref_file() -> Path:
+    """冒烟开关记忆文件（随日志根——运行态状态，不入库）。"""
+    return Path(LOG_ROOT) / "smoke_pref.json"
+
+
+def load_smoke_pref() -> bool:
+    """记忆的上次选择：True=跳过冒烟。文件缺失/损坏回缺省（跳过）。"""
+    try:
+        data = json.loads(smoke_pref_file().read_text(encoding="utf-8"))
+        return bool(data.get("skip_smoke", True))
+    except (OSError, ValueError):
+        return True
+
+
+def save_smoke_pref(skip_smoke: bool) -> None:
+    try:
+        Path(LOG_ROOT).mkdir(parents=True, exist_ok=True)
+        smoke_pref_file().write_text(
+            json.dumps({"skip_smoke": bool(skip_smoke)}, ensure_ascii=False),
+            encoding="utf-8")
+    except OSError:
+        pass   # 记忆落盘失败不拦流程——本轮答案已在 args 生效
+
+
+def resolve_skip_smoke(args) -> bool:
+    """冒烟开关裁决（不发问）：CLI 显式旗标优先（一次性覆盖），否则记忆的
+    上次选择；缺省=跳过（用户裁决 2026-12-29：多次实施未出问题，两轮太耗时）。"""
+    if getattr(args, "run_smoke", False):
+        return False
+    if args.skip_smoke:
+        return True
+    return load_smoke_pref()
+
+
+def ask_smoke(args) -> bool:
+    """交互路径问句（选项 1/3）：是否跳过冒烟测试。答案写进记忆文件供下一轮
+    缺省沿用（config 记忆上次选择口径）；空输入=沿用当前缺省不改记忆。"""
+    default_skip = resolve_skip_smoke(args)
+    tag = "[Y/n]" if default_skip else "[y/N]"
+    raw = input(f"是否跳过冒烟测试（冒烟一轮含人工确认 + 打包后冒烟二轮）？{tag}：")
+    raw = raw.strip().lower()
+    skip = (raw not in ("n", "no", "否")) if default_skip \
+        else (raw not in ("", "y", "yes", "是"))
+    save_smoke_pref(skip)
+    return skip
 
 
 # ------------------------------------------------------------- 工具 --
@@ -262,8 +320,14 @@ def step_package(run_dir: Path) -> bool:
     return ok
 
 
-def step_smoke_round2(run_dir: Path) -> bool:
-    """冒烟二轮：真分卷校验链 + 跨卷抽样解包 ≥24 条目（阶段 3.5/4 自动化部分）。"""
+def step_smoke_round2(run_dir: Path, skip_smoke: bool = False) -> bool:
+    """冒烟二轮：真分卷校验链 + 跨卷抽样解包 ≥24 条目（阶段 3.5/4 自动化部分）。
+
+    受冒烟开关控制（与冒烟一轮同一开关）：跳过时不跑校验/抽样子进程——
+    非冒烟断言（清洁度门+validate+manifest，build_dist 内建）不受影响。"""
+    if skip_smoke:
+        print("\n=== [smoke2] 冒烟二轮：操作员选择跳过（发版流程阶段 4 缺口，责任自负）")
+        return True
     dist = REPO / "dist"
     version = read_version()
     print("\n=== [smoke2] 真分卷校验链（installer --verify-only）")
@@ -324,18 +388,18 @@ def do_build_and_smoke1(args, run_dir: Path) -> bool:
     return step_smoke_round1(run_dir, skip_smoke=args.skip_smoke)
 
 
-def do_package_and_smoke2(run_dir: Path) -> bool:
+def do_package_and_smoke2(run_dir: Path, skip_smoke: bool = False) -> bool:
     """选项 1 后段：打包 + 冒烟二轮（会删除组装树——增量必须在它之前）。"""
     if not step_package(run_dir):
         return False
-    return step_smoke_round2(run_dir)
+    return step_smoke_round2(run_dir, skip_smoke=skip_smoke)
 
 
 def do_full_release(args, run_dir: Path) -> bool:
     """选项 1 主体：组装→冒烟一轮→打包→冒烟二轮。"""
     if not do_build_and_smoke1(args, run_dir):
         return False
-    return do_package_and_smoke2(run_dir)
+    return do_package_and_smoke2(run_dir, skip_smoke=args.skip_smoke)
 
 
 # --------------------------------------------- 选项 2：增量更新包 --
@@ -361,6 +425,41 @@ def do_code_pack(args, run_dir: Path) -> bool:
     return ok
 
 
+def _retire_update_loose_files(out_dir: Path, run_dir: Path, to_version: str) -> list:
+    """单文件终态收口（用户裁决 2026-12-29）：载荷（清单+zip）已嵌入
+    Update.exe——dist 内散件移入本次运行日志目录 update_payload/ 归档，
+    升级产物只剩单文件 Update.exe。verify-only（07 步）通过后调用。"""
+    payload_dir = Path(run_dir) / "update_payload"
+    names = ["UPDATE_MANIFEST.json"]
+    manifest = Path(out_dir) / "UPDATE_MANIFEST.json"
+    if manifest.is_file():
+        try:
+            zip_name = json.loads(
+                manifest.read_text(encoding="utf-8")).get("zip")
+            if zip_name:
+                names.append(zip_name)
+        except (OSError, ValueError):
+            pass   # 清单不可读时只按名单收（zip 名从清单来）
+    vols = Path(out_dir) / f"AUTOlive-{to_version}-update.volumes.json"
+    if vols.is_file():
+        names.append(vols.name)
+    payload_dir.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for name in names:
+        src = Path(out_dir) / name
+        if not src.is_file():
+            continue
+        shutil.move(str(src), str(payload_dir / name))
+        moved.append(name)
+    # 自定义 --out 时同步进仓库 dist 的清单副本（更新器版本命名输入）——
+    # 同字节的构建中间件，随收口一并移除（默认 out=dist 时同一文件，已移）。
+    repo_dist_manifest = REPO / "dist" / "UPDATE_MANIFEST.json"
+    if repo_dist_manifest.is_file() \
+            and repo_dist_manifest.resolve() != manifest.resolve():
+        repo_dist_manifest.unlink()
+    return moved
+
+
 def _update_exe_and_verify(run_dir: Path, out_dir: Path,
                            pack_log: str = "05-code-pack.log") -> bool:
     """更新包收尾三步（构建路径共用）：清单同步→更新器 exe→verify-only。"""
@@ -373,7 +472,7 @@ def _update_exe_and_verify(run_dir: Path, out_dir: Path,
     if manifest.resolve() != repo_dist_manifest.resolve():
         shutil.copyfile(manifest, repo_dist_manifest)   # 默认 out=dist 时为同一文件，跳过
     # 单文件自包含形态（用户裁决）：载荷（清单+zip）嵌入 Update.exe——
-    # 用户下载一个 exe 即可更新；同目录 zip 三件保留为 CLI 可选形态。
+    # 用户只下载一个 exe 即可更新；dist 散件收口见 _retire_update_loose_files。
     if not run_step(run_dir, "06-update-exe", "更新器单文件构建（载荷嵌入 AUTOlive-<toV>-Update.exe，requireAdministrator）",
                     [str(PYTHON), str(SCRIPTS / "build_updater.py"),
                      "--embed-payload", str(out_dir)]):
@@ -386,13 +485,18 @@ def _update_exe_and_verify(run_dir: Path, out_dir: Path,
     exe_dst = out_dir / f"AUTOlive-{to_v}-Update.exe"
     if exe_src.resolve() != exe_dst.resolve():
         shutil.copyfile(exe_src, exe_dst)   # 默认 out=dist 时为同一文件，跳过
-    print(f"    更新器三件齐备于 {out_dir}：update.zip + UPDATE_MANIFEST.json + {exe_dst.name}")
+    print(f"    更新器单文件产物：{exe_dst.name}（载荷内嵌，用户只下载一个程序即可升级）")
     if not run_step(run_dir, "07-update-verify", "更新器 verify-only 校验（包体 SHA-256+清单结构）",
                     [str(PYTHON), str(SCRIPTS / "updater" / "updater.py"),
                      "--cli", "--src", str(out_dir), "--verify-only"]):
         return False
-    print(f"\n[OK] 更新包就绪：{manifest}")
-    print(f"     分发三件：update.zip + UPDATE_MANIFEST.json + AUTOlive-{to_v}-Update.exe")
+    # 单文件终态收口（用户裁决）：载荷已嵌入 exe——verify 通过后把 dist 内
+    # 清单/zip 散件移出归档，升级产物只剩单文件 Update.exe。
+    moved = _retire_update_loose_files(out_dir, run_dir, to_v)
+    print(f"    [OK] 升级产物=单文件 {exe_dst.name}（dist 只留这一个分发件）")
+    if moved:
+        print(f"    构建中间件（清单+zip，已嵌入 exe）归档："
+              f"{Path(run_dir) / 'update_payload'}")
     return True
 
 
@@ -442,10 +546,11 @@ def ask_skip_build(args) -> bool:
 MENU_TEXT = """
 ==================== AUTOlive 发版菜单 ====================
   1) 完整发行版（组装→冒烟一轮→打包分卷+安装器→冒烟二轮）
-  2) 代码层更新包（固定代码层文件集+新 exe→Update.exe——分钟级，免组装）
+  2) 代码层更新包（固定代码层文件集+新 exe→单文件 Update.exe——分钟级，免组装）
   3) 完整发行版+代码层更新包（先 1 后 2——完整给新装机，更新包给已装机）
   Q) 退出
 当前 VERSION：{version}
+冒烟测试（选项 1/3 运行时可改，记忆上次选择）：{smoke}
 上次发行版：{last}
 日志目录：{logs}
 =========================================================="""
@@ -456,6 +561,7 @@ def menu_loop(args) -> int:
     run_dir.mkdir(parents=True, exist_ok=True)
     while True:
         print(MENU_TEXT.format(version=read_version(),
+                               smoke="跳过（缺省）" if load_smoke_pref() else "运行",
                                last=last_release_info(), logs=run_dir))
         one_shot = bool(args.menu)
         if one_shot:
@@ -466,16 +572,22 @@ def menu_loop(args) -> int:
             print("退出。")
             return 0
         run_args = args
-        if choice in ("1", "3") and not one_shot:
-            # 交互路径构建前问「是否复用上次编译产物」：CLI --skip-build 已给
-            # 则直接生效不问；--menu 无人值守不问（防挂起）；选项 2 无编译不问。
+        if choice in ("1", "3"):
+            # 交互路径构建前问「是否复用上次编译产物」与「是否跳过冒烟」：
+            # CLI 旗标已给则直接生效不问；--menu 无人值守不问（防挂起——冒烟
+            # 口径=CLI 旗标优先→记忆→缺省跳过）；选项 2 无编译/冒烟不问。
             # 答案只作用于本轮构建（写进 run_args 副本、不改写 args）——菜单
             # 下一轮发行必须重新问（R1 审查实证：粘性复用静默跳过编译）。
             run_args = argparse.Namespace(**vars(args))
-            run_args.skip_build = ask_skip_build(run_args)
+            if one_shot:
+                run_args.skip_smoke = resolve_skip_smoke(run_args)
+            else:
+                run_args.skip_build = ask_skip_build(run_args)
+                run_args.skip_smoke = ask_smoke(run_args)
         if choice == "1":
             ok = (do_build_and_smoke1(run_args, run_dir)
-                  and do_package_and_smoke2(run_dir))
+                  and do_package_and_smoke2(run_dir,
+                                            skip_smoke=run_args.skip_smoke))
         elif choice == "2":
             ok = do_code_pack(run_args, run_dir)
         elif choice == "3":
@@ -501,7 +613,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--skip-build", action="store_true",
                         help="选项 1 复用已有 webui.dist（跳过 20-40min 编译）")
     parser.add_argument("--skip-smoke", action="store_true",
-                        help="跳过冒烟一轮的组装树复制（缺口自负，默认不跳）")
+                        help="跳过冒烟（一轮含人工确认+冒烟二轮；与 --run-smoke 互斥，"
+                             "本旗标显式优先于记忆）")
+    parser.add_argument("--run-smoke", action="store_true",
+                        help="强制运行冒烟（覆盖缺省跳过与记忆；不改写记忆）")
     parser.add_argument("--out", help="更新包输出目录（默认仓库 dist）")
     return parser.parse_args(argv)
 

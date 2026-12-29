@@ -34,6 +34,8 @@ MANIFEST
 
 # Installer logs
 pip-log.txt
+# 发版菜单日志与冒烟开关记忆（运行态，不入库）
+build_release_logs/
 pip-delete-this-directory.txt
 
 # Unit test / coverage reports
