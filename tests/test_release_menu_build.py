@@ -671,3 +671,21 @@ def test_single_file_terminal_wiring():
     assert retire_at > verify_at > 0, "verify-only 通过后才能收口散件"
     assert "三件" not in seg, "终态=单文件，菜单文案不得再报三件"
     assert "单文件" in seg
+
+
+# -------------------------------- 选项 2 重编译引导（2026-12-30 用户裁决） --
+
+def test_pre_ask_rebuild_wiring():
+    """选项 2 先红后绿接线：交互路径 stale 问询在菜单层发出（run_step 重定向
+    形态脚本内问询不可见），Y→ 04-frontend-rebuild 日志惯例跑 build_frontend；
+    --menu 无人值守不问；n→ 05 守卫按原口径拒绝（指引不变）。"""
+    text = MENU_PY.read_text(encoding="utf-8")
+    assert "def pre_ask_rebuild" in text, "选项 2 必须有先红后绿引导函数"
+    seg = text[text.find("def do_code_pack"):
+               text.find("def _retire_update_loose_files")]
+    ask_at = seg.find("pre_ask_rebuild(args, run_dir)")
+    step_at = seg.find("run_step(")
+    assert -1 < ask_at < step_at, "先问询/按需重编译，再进 05-code-pack"
+    assert '"04-frontend-rebuild"' in text, "重编译走日志惯例（04 步号）"
+    assert "stale_mtime" in text, "检测单点在 build_code_update（守卫不复制）"
+    assert 'getattr(args, "menu", None)' in text, "--menu 无人值守不问"

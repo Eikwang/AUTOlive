@@ -16,6 +16,8 @@ build_updater.py / installer.py），本文件只做编排、日志落盘与失�
 
 交互口径：选项 1/3 构建前会问「是否复用上次编译产物」（--skip-build 的交互
 形态；产物不存在不问，--menu 无人值守不问，CLI 给旗标则直接生效）。
+选项 2 交互路径在打包前会问「是否现在重编译 AUTOlive.exe」（stale exe
+先红后绿，默认 Y；--menu 无人值守不问，守卫维持原拒绝口径）。
 
 注意（发版流程口径）：
 - 代码层更新包（选项 2/3 后半）= 固定代码层文件集 + 新 AUTOlive.exe——
@@ -404,13 +406,46 @@ def do_full_release(args, run_dir: Path) -> bool:
 
 # --------------------------------------------- 选项 2：增量更新包 --
 
+def pre_ask_rebuild(args, run_dir: Path) -> bool:
+    """选项 2 交互问句：stale exe 先红后绿（2026-12-30 用户裁决）。
+
+    code-pack 守卫在 run_step 重定向形态下不可交互——菜单层先问「是否
+    现在重编译」：Y→ 按日志惯例跑 build_frontend（04-frontend-rebuild，
+    输出落盘，约 20-40 分钟）后继续 05；n→ 放行（05 守卫维持原拒绝
+    口径，--allow-stale-exe 指引不变）。检测单点=
+    build_code_update.stale_mtime（与守卫同口径，不各判一套）。"""
+    if getattr(args, "menu", None):
+        return True   # --menu 无人值守：不问，守卫按原口径拒绝
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        import build_code_update as bcu
+    except Exception as e:
+        print(f"[code-pack][WARN] 引导模块导入失败（{e}）——直接走 05 守卫。")
+        return True
+    try:
+        rels, _warn = bcu.collect_files()
+        exe = bcu._exe_src()
+        stale = exe.is_file() and bcu.stale_mtime(exe, rels) is not None
+    except bcu.InstallError:
+        return True   # 工作树/产物问题由 05 守卫原口径报告
+    if not (stale and bcu.ask_rebuild()):
+        return True
+    return run_step(run_dir, "04-frontend-rebuild",
+                    "重编译前端 AUTOlive.exe（覆盖本次代码，约 20-40 分钟）",
+                    [str(PYTHON), str(SCRIPTS / "build_frontend.py")])
+
+
 def do_code_pack(args, run_dir: Path) -> bool:
     """选项 2 主体：代码层固定集（免组装树）→ 更新器构建 → verify-only。
 
     包内容=代码层文件集（build_dist 复制清单同源推导，剔大载荷）+ 新
     AUTOlive.exe + BUILD_MANIFEST 版本锚刷新——应用器/备份/回滚零改动兼容。
     嵌入代码变更会要求 webui.dist 编译产物在场（缺则先跑 build_frontend.py）。
+    交互路径 stale exe 先红后绿：pre_ask_rebuild 先问询/按需重编译
+    （--menu 无人值守不问，05 守卫维持原判定口径）。
     """
+    if not pre_ask_rebuild(args, run_dir):
+        return False   # 重编译中止/失败——run_step 已给日志指引
     cmd = [str(PYTHON), str(SCRIPTS / "build_code_update.py")]
     out_dir = Path(args.out) if args.out else (REPO / "dist")
     if args.out:
