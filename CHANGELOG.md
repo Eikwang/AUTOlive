@@ -5,6 +5,33 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-30（诊断模式引导补全 + my_tts 空路径崩溃根修——AUTO-24）
+
+- **现象②根修（真机崩溃）**：全新安装「诊断模式」启动即报
+  `my_tts.py TypeError ... NoneType`——诊断模式=源码链
+  `runtime312\python.exe webui.py`，而 webui.py 的引导块（首启零配置
+  example→config.json 等）此前 frozen-only，源码链首启全部跳过 → 前端
+  _ensure_defaults 只写出 6 节残缺配置（play_audio/webui.function_groups
+  等整节缺失）。三层收敛：① webui.py 抽出 `bootstrap_shared`（零配置复制/
+  NiceGUI 存储/junction/文件日志 sink），源码链 `__main__` 同跑（幂等，
+  script-mode 页面重连 runpy 重执行安全）；② `my_tts.py` play_audio.out_path
+  读取边界安全缺省（对齐 builtin 播放器 "out" 先例 + INFO 说明 + 建目录），
+  显式配置原样使用；③ 前端 `_ensure_defaults` 残缺 config 愈合——缺失顶层节
+  按 config.example.json 补齐（用户既有值零触碰、已删退役键不复活），
+  webui 节缺 function_groups/config_items 结构键时单独补。
+- **现象①根修（前端不全，与②同根）**：前端导航/内容区唯一数据源
+  webui.function_groups——残缺 config 下渲染为空壳页。修复后诊断模式与
+  桌面入口同为完整系统；装机指南明确「诊断模式无需另开桌面程序，也不要
+  同时开（同占 8086）」，并把诊断模式的文件日志（log/webui.log）补齐。
+- **现象③（仅记录）**：退役键提示 realface_realtime.character_dir 属
+  「可删除」告知语义，不改代码；提示面噪音评估=发行 example 仍随包携带
+  该键（每次新装都会提示一次），收敛与否挂 TODOS 待裁决。
+- **守卫**：新增 tests/test_webui_source_bootstrap.py（源码链引导 6 例）、
+  tests/test_config_stub_heal.py（愈合 4 例）、
+  tests/test_my_tts_out_path_boundary.py（out_path 边界 8 例）——18 例
+  先红后绿（其中暴露愈合写者对无路径桩形态的自伤，已改 getattr 防御跳过）；
+  全量回归对账 junction 前置（3866 过 0 失败）。VERSION 未动。
+
 ### 2026-12-29（更新器版本门槛根修批——AUTO-23：任意旧版均可更新至最新）
 
 - **根修**（用户裁决 2026-12-29：升级更新不得限制已有版本）：真机 1.2.2
