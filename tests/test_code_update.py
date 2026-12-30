@@ -210,3 +210,96 @@ def test_builder_source_wiring():
     assert "RELEASE_WINDOW" in text
     uc_text = UPDATER_CORE.read_text(encoding="utf-8")
     assert '"from_versions"' in uc_text
+
+
+# ------------------------------------- exe 门：先红后绿（2026-12-30 批） --
+
+def _stale_exe(fake_repo):
+    import os
+    exe = fake_repo / "build_nuitka" / "webui.dist" / "AUTOlive.exe"
+    st = exe.stat()
+    os.utime(exe, (st.st_atime - 10_000, st.st_mtime - 10_000))
+    return exe
+
+
+def test_stale_mtime_detects_and_clears(fake_repo, bc):
+    """陈旧检测单点（守卫与交互引导共用口径）：旧 exe 报变更时刻，新 exe
+    返回 None；非嵌入代码路径不触发。"""
+    exe = _stale_exe(fake_repo)
+    assert bc.stale_mtime(exe, ["frontend/ui/a.py"]) is not None
+    import os
+    st = exe.stat()
+    os.utime(exe, (st.st_atime + 20_000, st.st_mtime + 20_000))
+    assert bc.stale_mtime(exe, ["frontend/ui/a.py"]) is None
+    assert bc.stale_mtime(exe, ["models/big.bin"]) is None, "非嵌入代码不触发"
+
+
+def test_stale_interactive_yes_rebuilds_then_green(fake_repo, bc, monkeypatch):
+    """Y 分支（默认）：问询 → 触发重编译 stub → exe 转绿 → 继续打包（不拒绝）。"""
+    exe = _stale_exe(fake_repo)
+    calls = []
+    monkeypatch.setattr(bc, "ask_rebuild", lambda: calls.append("ask") or True)
+
+    def fake_rebuild(exe, newest):
+        import os
+        calls.append("rebuild")
+        st = exe.stat()
+        os.utime(exe, (st.st_atime, newest + 60))   # 模拟编译产物落盘变新
+        return True
+
+    monkeypatch.setattr(bc, "run_frontend_build", fake_rebuild)
+    got = bc.check_exe(allow_stale=False, watch_rels=["frontend/ui/a.py"],
+                       interactive=True)
+    assert got == exe and calls == ["ask", "rebuild"], "Y=重编译后继续打包"
+
+
+def test_stale_interactive_no_keeps_red(fake_repo, bc, monkeypatch):
+    """n 分支：拒绝重编译 → 维持原 FAIL 文案（--allow-stale-exe 指引不变）。"""
+    _stale_exe(fake_repo)
+
+    def boom(*a, **k):
+        raise AssertionError("n 分支不得触发重编译")
+
+    monkeypatch.setattr(bc, "ask_rebuild", lambda: False)
+    monkeypatch.setattr(bc, "run_frontend_build", boom)
+    with pytest.raises(bc.InstallError, match="早于最新嵌入代码变更"):
+        bc.check_exe(allow_stale=False, watch_rels=["frontend/ui/a.py"],
+                     interactive=True)
+
+
+def test_stale_unattended_never_asks(fake_repo, bc, monkeypatch):
+    """无人值守/CI（非 TTY→interactive=False）：不问不重编，原口径 FAIL；
+    --allow-stale-exe 覆盖语义不变。"""
+    exe = _stale_exe(fake_repo)
+
+    def boom(*a, **k):
+        raise AssertionError("无人值守不得问询/重编译")
+
+    monkeypatch.setattr(bc, "ask_rebuild", boom)
+    monkeypatch.setattr(bc, "run_frontend_build", boom)
+    with pytest.raises(bc.InstallError, match="早于最新嵌入代码变更"):
+        bc.check_exe(allow_stale=False, watch_rels=["frontend/ui/a.py"])
+    assert bc.check_exe(allow_stale=True,
+                        watch_rels=["frontend/ui/a.py"]) == exe
+
+
+def test_rebuild_interactive_gate(bc, monkeypatch):
+    """交互问询门：仅 standalone 控制台（stdin/stdout 均 TTY）且非 --dry-run。"""
+    import argparse
+    assert bc._rebuild_interactive(
+        argparse.Namespace(dry_run=True)) is False, "--dry-run 不问询"
+
+    class _TTY:
+        def isatty(self):
+            return True
+
+    class _PIPE:
+        def isatty(self):
+            return False
+
+    ns = argparse.Namespace(dry_run=False)
+    monkeypatch.setattr(bc.sys, "stdin", _TTY())
+    monkeypatch.setattr(bc.sys, "stdout", _TTY())
+    assert bc._rebuild_interactive(ns) is True
+    monkeypatch.setattr(bc.sys, "stdout", _PIPE())
+    assert bc._rebuild_interactive(ns) is False, "stdout 重定向（--menu/CI）→ 无人值守"

@@ -42,6 +42,10 @@ from_versions 不再作为门槛）。随每次发行跑 --record-anchor 落锚�
 生效载体是 exe——构建前确认 build_nuitka\\webui.dist\\AUTOlive.exe 在场且
 不早于最新代码变更（缺/陈旧先跑 Scripts\\build_frontend.py，约 20-40 分钟；
 免掉的是 56G 组装+分卷链）。
+交互形态（2026-12-30 用户裁决）：检测到 exe 陈旧不再直接拒绝——控制台直跑
+（stdin/stdout 均 TTY）先问询「是否现在重编译」，默认 Y=现场调
+Scripts\\build_frontend.py（输出直传，约 20-40 分钟）后继续打包；
+无人值守（--menu 重定向/CI）不问询维持拒绝，--allow-stale-exe 口径不变。
 """
 import argparse
 import json
@@ -181,27 +185,86 @@ def resolve_from_versions() -> tuple:
     return window
 
 
+
+# 先红后绿（2026-12-30）：命中不再直接拒绝——交互形态先问询，默认 Y
+# 现场重编译后继续打包；n/无人值守落回原 FAIL 文案（口径不变）。
+
+REBUILD_ASK = ("是否现在重编译 (Scripts\\build_frontend.py, ~20-40 分钟)？"
+               "[Y/n]：")
+
+
+def _watch_sources(watch_rels: list) -> list:
+    """嵌入代码监测集（exe 陈旧口径单点——守卫与菜单层引导共用）。"""
+    return [REPO / r for r in watch_rels
+            if r.startswith(("frontend/", "utils/", "danmaku_listener/"))
+            or r in ("webui.py", "main.py")]
+
+
+def stale_mtime(exe: Path, watch_rels: list):
+    """exe 早于最新嵌入代码变更时返回该变更时刻，否则 None（检测单点，
+    check_exe 守卫与交互引导共用——两处不得各判一套）。"""
+    sources = _watch_sources(watch_rels)
+    if not sources:
+        return None
+    newest = max(p.stat().st_mtime for p in sources)
+    return newest if exe.stat().st_mtime < newest else None
+
+
+def ask_rebuild() -> bool:
+    """stale 交互问询（默认 Y=现场重编译；n=维持原 FAIL 口径）。"""
+    print("[code-pack][提示] 检测到 AUTOlive.exe 早于最新代码变更——"
+          "更新包内嵌 exe 将不含本次代码（冻结用户拿不到）。")
+    try:
+        raw = input(REBUILD_ASK)
+    except EOFError:
+        return False
+    return raw.strip().lower() not in ("n", "no", "否")
+
+
+def run_frontend_build(exe: Path, newest: float) -> bool:
+    """现场调 Scripts\\build_frontend.py 重编译（复用其现有参数/输出
+    惯例：Nuitka 输出直传），完成且 exe 已新于代码变更才放行。"""
+    script = REPO / "Scripts" / "build_frontend.py"
+    print(f"[code-pack] 开始重编译前端：{sys.executable} {script}"
+          "（输出直传，约 20-40 分钟）")
+    rc = subprocess.run([sys.executable, str(script)], cwd=str(REPO)).returncode
+    if rc != 0:
+        print(f"[code-pack][FAIL] build_frontend.py 退出码 {rc}——exe 未更新，"
+              "不继续打包。")
+        return False
+    if exe.stat().st_mtime < newest:
+        print("[code-pack][FAIL] 重编译后 exe 仍早于最新代码变更——不继续打包。")
+        return False
+    print("[code-pack][OK] 前端重编译完成——exe 已覆盖本次代码，继续打包。")
+    return True
+
+
 # ------------------------------------------------------------ exe 规则 --
 
-def check_exe(allow_stale: bool, watch_rels: list) -> tuple:
-    """嵌入代码的生效载体——exe 必须在场且不早于最新代码变更（尽力口径）。"""
+def check_exe(allow_stale: bool, watch_rels: list,
+              interactive: bool = False) -> tuple:
+    """嵌入代码的生效载体——exe 必须在场且不早于最新代码变更（尽力口径）。
+
+    interactive（standalone 控制台直跑，stdin/stdout 均 TTY 且非
+    --dry-run）：命中先交互问询——默认 Y=现场重编译 build_frontend 后
+    继续；n/无人值守（--menu 重定向/CI）与 --allow-stale-exe 维持原
+    口径不变。"""
     exe = _exe_src()
     if not exe.is_file():
         raise InstallError(
             f"编译产物缺失：{exe}\n"
             "       请先跑 Scripts\\build_frontend.py（约 20-40 分钟；"
             "代码层更新包免的是 56G 组装+分卷链，编译本身不可省）。")
-    sources = [REPO / r for r in watch_rels
-               if r.startswith(("frontend/", "utils/", "danmaku_listener/"))
-               or r in ("webui.py", "main.py")]
-    if sources:
-        newest = max(p.stat().st_mtime for p in sources)
-        if exe.stat().st_mtime < newest and not allow_stale:
-            raise InstallError(
-                "webui.dist/AUTOlive.exe 早于最新嵌入代码变更——exe 可能不含"
-                "本次代码（冻结用户拿不到；仅回退源码链生效）。\n"
-                "       请重跑 Scripts\\build_frontend.py；确要沿用旧 exe 用 "
-                "--allow-stale-exe（自负）。")
+    newest = stale_mtime(exe, watch_rels)
+    if newest is None or allow_stale:
+        return exe
+    if interactive and ask_rebuild() and run_frontend_build(exe, newest):
+        return exe
+    raise InstallError(
+        "webui.dist/AUTOlive.exe 早于最新嵌入代码变更——exe 可能不含"
+        "本次代码（冻结用户拿不到；仅回退源码链生效）。\n"
+        "       请重跑 Scripts\\build_frontend.py；确要沿用旧 exe 用 "
+        "--allow-stale-exe（自负）。")
     return exe
 
 
@@ -221,6 +284,18 @@ def write_build_manifest_entry(to_version: str, commit: str) -> bytes:
 
 # ------------------------------------------------------------ 打包主流程 --
 
+def _rebuild_interactive(args) -> bool:
+    """交互重编译问询仅开在 standalone 控制台直跑（stdin/stdout 均 TTY 且
+    非 --dry-run）：--menu/CI 输出重定向（非 TTY）不问询——防挂起，守卫
+    保持原拒绝口径。"""
+    if args.dry_run:
+        return False
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (ValueError, OSError):  # 流已关闭/被替换的极端形态
+        return False
+
+
 def build_code_pack(args) -> dict:
     version = _version()
     from_versions = resolve_from_versions()
@@ -230,7 +305,7 @@ def build_code_pack(args) -> dict:
             f"VERSION（{version}）已是已发行版本——升号是增量更新的版本锚，"
             "请先升 VERSION 再打包。")
     rels, warnings = collect_files()
-    exe = check_exe(args.allow_stale_exe, rels)
+    exe = check_exe(args.allow_stale_exe, rels, interactive=_rebuild_interactive(args))
     for w in warnings:
         print(f"[code-pack][WARN] {w}")
 
