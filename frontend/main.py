@@ -253,9 +253,10 @@ class _NativeWindowProcessCapture(_nicegui_native_mod.SPAWN_CONTEXT.Process):
         closing 处理器——`window.native.Hide()` 直调 + return False 否决关闭。
         **禁用 pywebview 包装的 hide 调用**：FormClosing（UI 线程）内嵌套
         Control.Invoke 死锁（尖刀 v1 实证挂死）。隐藏后窗口进程存活，父进程
-        check_shutdown 轮询不触发——服务继续运行，托盘「退出」走 WindowProxy
-        .destroy（destroy 不触发 closing，尖刀实证 closing_fired 不增）→
-        既有 stop_and_exit 收尸链原样复用。
+        check_shutdown 轮询不触发——服务继续运行，托盘「退出」不 destroy 而是
+        直接 stop_and_exit（2026-12-30 修正：pywebview 5.x/6.x 的 destroy →
+        Form.Close() 同样触发 FormClosing/closing，veto 会把 destroy 一并取消
+        ——走 destroy 链=子进程不退、父进程不停的双进程残留）。
         """
         try:
             from nicegui.native import native_mode as _nm
@@ -511,8 +512,16 @@ def _start_tray_manager(icon_path: str | None) -> bool:
             logger.warning("[tray] main_window 不存在——退出走兜底停服")
             _nicegui_core.app.shutdown()
             return
-        logger.info("[tray] 托盘退出确认——销毁主窗口走收尸链")
-        mw.destroy()
+        # 2026-12-30 退出残留修复：不再走 WindowProxy.destroy → closed 链。
+        # 实证（pywebview 5.x/6.x winforms 源码）：destroy → Form.Close() 会触发
+        # FormClosing → closing 事件 → 本进程安装的托盘否决（_install_closing_veto
+        # 恒 return False）把 Close 同步取消并只隐藏窗口 → closed 永不触发 →
+        # 窗口子进程不退出 → 父进程 check_shutdown 不触发 → 收尸链不执行
+        # （用户实测：托盘退出后 webui+窗口两个进程残留、8086 端口占用无法重开）。
+        # 直接跑 stop_and_exit（app.stop() 含 on_shutdown 收尸 → tear_down →
+        # atexit → os._exit(0)），守护态窗口子进程随父进程一并终结。
+        logger.info("[tray] 托盘退出确认——直接 stop_and_exit 收尸链（绕过 veto 的 destroy 死路）")
+        _nicegui_core.stop_and_exit()
 
     try:
         from frontend import tray as _tray

@@ -11,9 +11,15 @@ GPU 使用优先级策略（P2-3/P3-3 共用，E-2：单一模块，消费方只
 - 显存余量：nvidia-smi 查询（torch.cuda 在消费方进程内未必可用）
 """
 import socket
+import subprocess
 from typing import Tuple
 
 from utils.my_log import logger
+
+# Windows 桌面版（GUI 进程无控制台）防子进程闪窗：nvidia-smi 是控制台程序，
+# 不带 CREATE_NO_WINDOW 时每次查询都新分配一个控制台（用户实测=训练声音页
+# 每 5s 一闪而过的 CMD 窗，2026-12-30）。
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _realface_port = 8000
 _live_flag_fn = None  # main.py 注入的可调用
@@ -53,6 +59,7 @@ def _vram_free_gb() -> float:
             out = subprocess.run(
                 ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                 capture_output=True, text=True, timeout=5,
+                creationflags=_NO_WINDOW,
             ).stdout.strip().splitlines()
             if out:
                 return float(out[0]) / 1024.0
@@ -76,6 +83,7 @@ def gpu_snapshot() -> dict:
             ["nvidia-smi", "--query-gpu=memory.free,utilization.gpu",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=5,
+            creationflags=_NO_WINDOW,
         ).stdout.strip().splitlines()
         if not out:
             return {"error": "nvidia-smi no output"}

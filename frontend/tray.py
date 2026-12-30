@@ -5,8 +5,8 @@ pythonnet WinForms NotifyIcon（零新增依赖，AUTO-8 §2.1 方案 B）：专
 Application.Run 消息泵，主进程不阻塞。菜单「显示 AUTOlive」→ WindowProxy.show
 （method_queue 跨进程），「退出 AUTOlive…」→ 中文确认弹窗（关窗确认英文弹窗
 挂账按托盘语义闭环：托盘模式关窗=隐藏无确认，确认仅在显式退出时出现且为中文）
-→ WindowProxy.destroy → closed 事件 → 既有 stop_and_exit 收尸链原样复用
-（无新停服路径，webui 服务生命周期语义：托盘退出才真正停服）。
+→ 直接 stop_and_exit 收尸链（2026-12-30 修正：WindowProxy.destroy 会
+被子进程 closing 否决同步取消，destroy 链走不通——见 frontend/main._on_exit）。
 
 尖刀实证（2026-12-23，AUTO-8 §2.3 两不确定点）：
 - Scripts/spike_tray_close.py：WebView2 closing 否决——`window.native.Hide()`

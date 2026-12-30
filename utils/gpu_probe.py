@@ -23,6 +23,11 @@ import subprocess
 import time
 from typing import List, Optional, Tuple
 
+# 防 GUI 进程子进程闪窗（同 utils/gpu_policy._NO_WINDOW 口径，2026-12-30）：
+# powershell/nvidia-smi 均为控制台程序，GUI 主进程（无控制台）裸拉起时
+# Windows 每次为其新分配控制台——用户实测=资源快照/翻诊时一闪而过的窗口。
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 
 def _pdh_command() -> str:
     """PowerShell 聚合命令：GPU 专用显存（Local Usage=dedicated）按 pid 求和，
@@ -76,7 +81,8 @@ def pdh_memory_pids() -> Optional[List[Tuple[int, int]]]:
     try:
         r = subprocess.run(
             ["powershell", "-NoProfile", "-Command", _pdh_command()],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=40)
+            capture_output=True, encoding="utf-8", errors="replace", timeout=40,
+            creationflags=_NO_WINDOW)
     except Exception:
         return None
     return _parse_pdh_output(r.stdout or "")
@@ -105,7 +111,8 @@ def nvidia_smi_lines() -> List[str]:
     try:
         r = subprocess.run(
             ["nvidia-smi", "--query-compute-apps=pid,used_memory,process_name",
-             "--format=csv,noheader"], capture_output=True, text=True, timeout=10)
+             "--format=csv,noheader"], capture_output=True, text=True, timeout=10,
+            creationflags=_NO_WINDOW)
         out = (r.stdout or "").strip()
         if not out:
             return ["  （无 compute 进程）"]
@@ -128,7 +135,8 @@ def gpu_temperature() -> Optional[float]:
     try:
         r = subprocess.run(
             ["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=10)
+            capture_output=True, text=True, timeout=10,
+            creationflags=_NO_WINDOW)
         line = (r.stdout or "").strip().splitlines()
         if not line:
             return None

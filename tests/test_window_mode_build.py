@@ -422,14 +422,17 @@ def test_tray_menu_chinese_and_exit_confirm():
 
 
 def test_tray_exit_reuses_destroy_chain():
-    """托盘「退出」必须走 WindowProxy.destroy → closed → stop_and_exit 既有
-    收尸链——不得自建停服路径（AUTO-8 §2.2 硬口径）。"""
+    """托盘「退出」必须直调 stop_and_exit 收尸链——不得走 WindowProxy.destroy。
+
+    2026-12-30 修正（AUTO-8 §2.2 口径作废）：pywebview 5.x/6.x 的 destroy →
+    Form.Close() 会触发 FormClosing/closing，子进程托盘 veto 恒 return False
+    把 Close 同步取消 → closed 永不触发 → destroy 链=双进程残留+端口占用
+    （装机实测 2026-12-30）。destroy 路径为死路，禁用。"""
     text = (REPO / "frontend" / "main.py").read_text(encoding="utf-8")
     idx = text.find("def _on_exit")
     seg = text[idx:text.find("def _tray_worker", idx) if text.find("def _tray_worker", idx) != -1 else text.find("class AutoliveApp", idx)]
-    assert "mw.destroy()" in seg, "托盘退出必须销毁主窗口（destroy 走收尸链）"
-    assert "stop_and_exit" not in seg and "stop_programs" not in seg, \
-        "托盘退出不得直调收尸/停服——收尸由 closed 事件触发的既有退出链承载"
+    assert "mw.destroy()" not in seg, "destroy 被子进程 closing veto 取消（残留实证）——托盘退出禁走 destroy"
+    assert "stop_and_exit" in seg, "托盘退出必须直调 stop_and_exit（app.stop 收尸 → os._exit）"
 
 
 def test_tray_fallback_no_orphan_hidden_window():
