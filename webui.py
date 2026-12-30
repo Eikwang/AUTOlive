@@ -95,12 +95,58 @@ def _resolve_webui_port(cfg_path: Path) -> int:
         return 8086
 
 
-def bootstrap_frozen():
-    """frozen（Nuitka standalone）引导块——源码模式直接返回。
+def _is_frozen() -> bool:
+    return "__compiled__" in globals() or getattr(sys, "frozen", False)
 
-    全部动作在 import frontend.main 之前完成（避免 NiceGUI/前端初始化
-    读到漂移的 cwd 或未就绪的 config）。"""
-    if not ("__compiled__" in globals() or getattr(sys, "frozen", False)):
+
+def bootstrap_shared(base: Path) -> None:
+    """frozen 与源码链共用引导（幂等；NiceGUI script-mode 重入安全）。
+
+    2026-12-30（AUTO-24 现象②取证根因）：此前这些步骤全在 bootstrap_frozen
+    里——「诊断模式」源码链 `runtime312\\python.exe webui.py` 首启**全部跳过**：
+    无 config.json 时不复制 example → 前端 _ensure_defaults 只生成 6 节残缺
+    config（webui.function_groups/play_audio 等全缺）→ 前端导航空渲染
+    （「浏览器没有完整前端」）+ my_tts out_path None 崩溃。源码链（诊断模式）
+    与 frozen 链从引导起同权。"""
+
+    # 1) 首启零配置：无 config.json 时以 example 复制（存在即不动——重入/二次
+    #    启动零写入，用户值绝不覆盖）
+    cfg, example = base / "config.json", base / "config.example.json"
+    if not cfg.exists() and example.exists():
+        shutil.copyfile(example, cfg)
+        print(f"[bootstrap] 首启零配置: example 复制 → config.json ({cfg})",
+              file=sys.stderr)
+
+    # 2) NiceGUI 存储目录（ui storage 显式锚定，防用户目录漂移）
+    os.environ.setdefault("NICEGUI_STORAGE_PATH", str(base / ".nicegui"))
+
+    # 3) 首启 junction 重建（zip 不携带链接，见 _ensure_junctions）
+    _ensure_junctions(base)
+
+    # 4) 文件日志 sink（双击启动崩溃可见；源码链原有控制台日志不受影响）。
+    #    loguru 同进程单例——script-mode 页面重连 runpy 重执行本文件时
+    #    以 logger 宿主标记防重复 add（每重入翻倍即日志风暴）。
+    try:
+        from loguru import logger as _loguru
+        if not getattr(_loguru, "_autolive_file_sink_installed", False):
+            log_dir = base / "log"
+            log_dir.mkdir(exist_ok=True)
+            _loguru.add(str(log_dir / "webui.log"),
+                        rotation="10 MB", retention=10, encoding="utf-8",
+                        enqueue=True, backtrace=True, diagnose=False)
+            _loguru._autolive_file_sink_installed = True
+    except Exception:
+        pass
+
+
+def bootstrap_frozen():
+    """frozen（Nuitka standalone）专属引导块——源码模式直接返回。
+
+    共用步骤（零配置复制/存储锚定/junction/文件日志）已提取至
+    bootstrap_shared，frozen 与源码链都执行；本块只保留 frozen 专属
+    机制。全部动作在 import frontend.main 之前完成（避免 NiceGUI/前端
+    初始化读到漂移的 cwd 或未就绪的 config）。"""
+    if not _is_frozen():
         return
     base = Path(sys.executable).parent.resolve()
 
@@ -139,36 +185,22 @@ def bootstrap_frozen():
     if Path.cwd() != base:
         os.chdir(base)
 
-    # 2) NiceGUI 存储目录（ui storage 显式锚定，防用户目录漂移）
-    os.environ.setdefault("NICEGUI_STORAGE_PATH", str(base / ".nicegui"))
-
-    # 3) PATH 前插 runtime312 子目录（对齐 start_autolive.bat 21-22 行）
+    # 2) PATH 前插 runtime312 子目录（对齐 start_autolive.bat 21-22 行）
     rt = base / "runtime312"
     for sub in ("", "Scripts", "Library\\bin", "ffmpeg\\bin"):
         p = rt / sub
         if p.is_dir():
             os.environ["PATH"] = str(p) + os.pathsep + os.environ.get("PATH", "")
 
-    # 4) 文件日志 sink（双击启动崩溃可见；源码链原有控制台日志不受影响）
-    log_dir = base / "log"
-    log_dir.mkdir(exist_ok=True)
-    try:
-        from loguru import logger as _loguru
-        _loguru.add(str(log_dir / "webui.log"),
-                    rotation="10 MB", retention=10, encoding="utf-8",
-                    enqueue=True, backtrace=True, diagnose=False)
-    except Exception:
-        pass
+    # 2.5) 共用引导（零配置复制/NiceGUI 存储/junction/文件日志）——
+    #      AUTO-24 起源码链（诊断模式）同跑；frozen 链行为不变
+    bootstrap_shared(base)
 
-    # 5) 首启零配置：无 config.json 时以 example 复制
-    cfg, example = base / "config.json", base / "config.example.json"
-    if not cfg.exists() and example.exists():
-        shutil.copyfile(example, cfg)
-
-    # 6) 端口预检（2026-11-27 审查修复 #10）：读 config.json 的 webui.port
+    # 3) 端口预检（2026-11-27 审查修复 #10）：读 config.json 的 webui.port
     #    再预检——原硬编码 8086 与用户改配置后的实际监听端口脱节（预检白过/
     #    误报）。置于零配置复制之后，首启也能读到 example 携带的端口。
     global WEBUI_PORT
+    cfg = base / "config.json"  # 零配置复制已在 bootstrap_shared 完成
     WEBUI_PORT = _resolve_webui_port(cfg)
     # 宽限重试（Eng F1）：重启路径新实例与旧实例 1.0s os._exit 定时存在竞态，端口
     # 短暂占用属预期——约 3s 宽限后再判 fatal（双击与重启两条路径共用此防线）。
@@ -179,10 +211,7 @@ def bootstrap_frozen():
     else:
         _fatal_port(base)
 
-    # 7) 首启 junction 重建（zip 不携带链接，见 _ensure_junctions）
-    _ensure_junctions(base)
-
-    # 8) NiceGUI script mode 重执行入口重定向（2026-11-23 T1 冒烟修复）：
+    # 4) NiceGUI script mode 重执行入口重定向（2026-11-23 T1 冒烟修复）：
     #    ui.run 未传 root 时 NiceGUI 每次页面连接 runpy.run_path(sys.argv[0])
     #    重建全局 UI——frozen 下 sys.argv[0]=exe（二进制）必炸 null bytes。
     #    dist 内附带无 bootstrap 的纯入口源文件，重定向后与源码模式同构。
@@ -196,6 +225,11 @@ if __name__ == "__main__":
     # 必须跳过 bootstrap——否则端口预检撞父进程已占端口 → _fatal_port 弹窗拉死窗口。
     # 源码态 import webui（门禁/测试）同样跳过（bootstrap 源码态本就直通，行为等价）。
     bootstrap_frozen()
+    # AUTO-24：源码链（诊断模式 runtime312\python.exe webui.py）此前完全无引导
+    # （零配置复制/文件日志/存储锚定全缺）；frozen 链的共用步骤已在其
+    # bootstrap_frozen 内执行，此处仅补源码链。
+    if not _is_frozen():
+        bootstrap_shared(Path(__file__).parent.resolve())
 
 # 确保项目根目录在 Python 路径中（源码模式；frozen 下包已内嵌）
 project_root = Path(__file__).parent

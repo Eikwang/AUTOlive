@@ -672,6 +672,42 @@ def _ensure_defaults(config: "Settings") -> None:
     # 分发+E-2 限流取代定时回放，config 不再有 thanks.<type>.periodic_trigger
     # 子节，存量节由 _RETIRED_CONFIG_KEYS 告知后可删
 
+    # ================================================================
+    # 残缺 config 愈合（AUTO-24 现象②取证根因，2026-12-30）：
+    # 本函数只补自己认识的节；config.json 若由「前端先写出」（诊断模式源码链
+    # 首启跳过 example 复制）则只有 6 节——webui.function_groups（前端导航/
+    # 内容区唯一数据源，缺=空壳页「没有完整前端」）与 play_audio.out_path
+    # （my_tts 消费点，缺=TypeError）等 example 全量节静默缺失。此处按
+    # config.example.json 补齐缺失的顶层节（只补缺失，用户既有值零触碰；
+    # 节内键不深合并——已删退役键不复活）。webui 结构键（function_groups/
+    # config_items）属前端硬依赖，stub 的 webui 节缺它们时单独补。
+    # ================================================================
+    _config_path = getattr(config, "config_path", None)  # 存根形态（测试）无路径→跳过
+    if _config_path:
+        _example_path = Path(_config_path).parent / "config.example.json"
+        if _example_path.is_file():
+            try:
+                _example = json.loads(_example_path.read_text(encoding="utf-8"))
+            except Exception as _ex_err:
+                _example = None
+                try:
+                    from utils.my_log import logger as _ex_logger
+                    _ex_logger.warning(f"config.example.json 读取失败（缺省补全跳过）：{_ex_err}")
+                except Exception:
+                    pass
+            if isinstance(_example, dict):
+                for _section, _defaults in _example.items():
+                    if not isinstance(_defaults, dict) or _section in cfg:
+                        continue
+                    cfg[_section] = json.loads(json.dumps(_defaults))  # 深拷贝
+                _webui_cfg = cfg.get("webui")
+                if isinstance(_webui_cfg, dict):
+                    _example_webui = _example.get("webui") or {}
+                    for _struct_key in ("function_groups", "config_items"):
+                        if _struct_key not in _webui_cfg and _struct_key in _example_webui:
+                            _webui_cfg[_struct_key] = json.loads(
+                                json.dumps(_example_webui[_struct_key]))
+
     if changed:
         try:
             config.save()

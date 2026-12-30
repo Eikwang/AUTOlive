@@ -57,12 +57,25 @@ class MY_TTS:
         # 备份一下配置
         self.class_config = copy.copy(self.config)
 
+        # AUTO-24 现象②根修（2026-12-30）：play_audio.out_path 读取边界收敛。
+        # 残缺 config（诊断模式/前端先写出的 6 节残缺档）无该键 → 旧实现
+        # os.path.isabs(None) TypeError（栈里 "my_tts.py:63 ... NoneType"）。
+        # 对齐 utils/audio/builtin_play_center.py:251 先例——out_path 按 UC2a
+        # 已是系统内部透明目录，缺省 "out"（安装根相对，随包发行）+ INFO 说明。
         try:
-            self.audio_out_path = self.config.get("play_audio", "out_path")
+            raw_out_path = self.config.get("play_audio", "out_path")
+            if not isinstance(raw_out_path, str) or not raw_out_path.strip():
+                raw_out_path = "out"
+                logger.info("[my_tts] play_audio.out_path 未配置（全新安装/配置"
+                            "未保存）——音频输出目录使用缺省 ./out（安装根内，"
+                            "可随时在 config.json 显式配置）")
+            self.audio_out_path = raw_out_path
 
             if not os.path.isabs(self.audio_out_path):
                 if not self.audio_out_path.startswith('./'):
                     self.audio_out_path = './' + self.audio_out_path
+            # 落盘前建目录（首次安装 ./out 不存在时下载/合成产物写入不炸）
+            os.makedirs(os.path.abspath(self.audio_out_path), exist_ok=True)
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("请检查播放音频的音频输出路径配置！！！这将影响程序使用！")
