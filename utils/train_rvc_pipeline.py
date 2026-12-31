@@ -338,6 +338,16 @@ class TrainRvcPipeline:
     def _exp_dir(self) -> str:
         return os.path.join(self.rvc_root, "logs", self.params["exp_name"])
 
+    def _ensure_write_dirs(self):
+        """训练/导出落点目录前置补建（assets/weights、assets/indices）。
+
+        上游 train.py/process_ckpt.py 按 cwd 相对路径写 assets/weights——
+        zip 打包不携带空目录，发行包骨架缺失即保存模型失败（1.3.3 装机
+        2026-12-31 两连实报）；运行时补建与打包骨架互为双保险。"""
+        for sub in ("assets", os.path.join("assets", "weights"),
+                    os.path.join("assets", "indices")):
+            os.makedirs(os.path.join(self.rvc_root, sub), exist_ok=True)
+
     # ---------- 六步骤 ----------
 
     def _st_mdx(self) -> bool:
@@ -397,6 +407,10 @@ class TrainRvcPipeline:
         （四目录交集+转义+spk_id+mute×2+shuffle）+ train.py（rc=2333333 完成信号）。"""
         exp = self._exp_dir()
         os.makedirs(exp, exist_ok=True)
+        # train.py 终态 torch.save 按 cwd 相对路径写 assets/weights（process_ckpt.py:45
+        # savee）——发行包/干净环境目录缺失即"Parent directory does not exist"
+        # （1.3.3 装机两连实报，zip 不携带空目录），训练前置主动补建。
+        self._ensure_write_dirs()
         # ① config.json 特判复刻（infer-web.py:575-589：v2+40k 共用 v1/40k.json）
         cfg_dst = os.path.join(exp, "config.json")
         if not os.path.isfile(cfg_dst):  # 已存在不覆盖（上游约定）
@@ -466,6 +480,7 @@ class TrainRvcPipeline:
         基线落盘。"""
         exp_name = self.params["exp_name"]
         exp = self._exp_dir()
+        self._ensure_write_dirs()
         final_pth = os.path.join(self.rvc_root, "assets", "weights", f"{exp_name}.pth")
         if not os.path.isfile(final_pth):
             self.log_lines.append(f"[export] 终态模型缺失: {final_pth}（train -sw 1 应产出）")

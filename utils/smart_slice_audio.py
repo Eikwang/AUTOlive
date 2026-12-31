@@ -54,7 +54,11 @@ def slice(inp, opt_root, threshold, min_length, min_interval, hop_size,
     if os.path.isfile(inp):
         inputs = [inp]
     elif os.path.isdir(inp):
-        inputs = [os.path.join(inp, name) for name in sorted(os.listdir(inp))]
+        # 只取文件：切分产物目录（如 D:\sound\DW\sliced）按约定建在输入目录
+        # 内，重跑时把产物目录当音频扫描会 ffmpeg Permission denied 噪声
+        # （1.3.3 装机实报，2026-12-31）
+        inputs = [os.path.join(inp, name) for name in sorted(os.listdir(inp))
+                  if not os.path.isdir(os.path.join(inp, name))]
     else:
         return "输入路径存在但既不是文件也不是文件夹"
     slicer = Slicer(

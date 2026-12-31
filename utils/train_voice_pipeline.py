@@ -394,15 +394,22 @@ class TrainVoicePipeline:
         return ok
 
     def _slice_stats(self, sliced_dir: str) -> tuple:
-        """产物计数+超上限计数（防 OOM 断言：全部片段须 <=8s）。"""
-        import librosa
+        """产物计数+超上限计数（防 OOM 断言：全部片段须 <=8s）。
+
+        2026-12-31 装机修复：原实现进程内 `import librosa`——librosa 在发行
+        构建 NOFOLLOW 排除名单，冻结主程序内 import 必败（1.3.3 装机实报
+        "步骤 slice 异常"，子进程切分本身 rc=0 也被连坐）。改用标准库 wave
+        读帧数计算时长（切分产物=32k int16 PCM wav，上游写出口径）。"""
+        import wave
         produced, over = 0, 0
         for fn in os.listdir(sliced_dir):
             if not fn.endswith(".wav"):
                 continue
             produced += 1
             try:
-                if librosa.get_duration(path=os.path.join(sliced_dir, fn)) > 8.0:
+                with wave.open(os.path.join(sliced_dir, fn), "rb") as w:
+                    duration = w.getnframes() / float(w.getframerate() or 1)
+                if duration > 8.0:
                     over += 1
             except Exception:
                 pass

@@ -871,9 +871,18 @@ def make_zip() -> Path:
     print(f"[zip] {zpath}（STORE 模式）")
     with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_STORED,
                          allowZip64=True) as zf:
-        for root, _, fns in os.walk(DIST_ROOT):
+        for root, dirs, fns in os.walk(DIST_ROOT):
+            # 目录条目显式写入（2026-12-31 装机修复）：zipfile 只写文件时空目录
+            # 全部丢失——apps/rvc/assets/weights 骨架进包即蒸发，装机保存模型
+            # "Parent directory does not exist"（1.3.3 实报）。目录条目=
+            # 尾部带 "/" 的 ZipInfo，解压即重建空目录。
+            dpath = Path(root)
+            rel_dir = dpath.relative_to(DIST_ROOT.parent)
+            if str(rel_dir) != ".":
+                zi = zipfile.ZipInfo(str(rel_dir).replace("\\", "/") + "/")
+                zf.writestr(zi, b"")
             for fn in fns:
-                p = Path(root) / fn
+                p = dpath / fn
                 zf.write(p, p.relative_to(DIST_ROOT.parent))
     print(f"[zip][OK] {zpath.stat().st_size / 1e9:.2f} GB")
     return zpath
