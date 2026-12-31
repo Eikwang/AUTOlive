@@ -8,13 +8,20 @@
     ├── ui/  config.example.json  config/  config_templates/
     ├── main.py  utils/  frontend/  danmaku_listener/  webui.py   # 主系统源码
     ├── models/            # 统一模型根（A2 新布局直拷，无 junction）
+    │   ├── rvc_assets/    # RVC 训练底模+mute 静音集（2026-12-30 统一模型批次）
+    │   └── rvc_cover/     # 翻唱声音模型（原 aicovergen/rvc_models 外部树）
     ├── runtime312/        # 全量解释器（排除 __pycache__）
-    ├── apps/              # gpt-sovits + rvc + aicovergen（/XJ 排除 junction）
+    ├── apps/              # gpt-sovits + rvc + aicovergen（/XJ 排除 junction；
+    │                      #   用户态 logs/自训权重由 prune_apps_user_state 排除）
     └── realface/            # 运行时子集（排除 test_data 1TB / 残留）
 
-关键设计：**发行包不含任何 junction**（zip 无法携带）——三个 junction
-（realface/ckpts、apps/gpt-sovits/pretrained_models、apps/gpt-sovits/runtime）
-由 webui.py frozen 引导块首启幂等重建；注册中心绝对路径解析为第二保障。
+关键设计：**发行包不含任何 junction**（zip 无法携带）——junction 清单
+（realface/ckpts、apps/gpt-sovits/GPT_SoVITS/pretrained_models、
+apps/rvc/assets/{hubert,rmvpe,pretrained,pretrained_v2}、apps/rvc/logs/mute、
+apps/aicovergen/rvc_models）由 webui.py frozen 引导块首启幂等重建；
+注册中心绝对路径解析为第二保障。2026-12-31 起两个历史 junction 退役不再重建
+（删除后保持删除）：apps/gpt-sovits/runtime（GSV 解释器链 runtime312 直选）、
+apps/aicovergen/mdxnet_models（main.py 直接解析 models/uvr5）。
 
 用法（仓库根）：
     runtime312\\python.exe Scripts\\build_dist.py               # 预检+构建+组装（不含打包）
@@ -442,6 +449,65 @@ def prune_unused_strict_packages() -> list:
     return sorted(pruned)
 
 
+def prune_apps_user_state(dist_root: Path = None) -> list:
+    """apps 用户态/开发态产物排除（2026-12-30 训练声音修复批次）。
+
+    背景：1.3.1 发行包实测混入开发机训练数据（apps/gpt-sovits/logs 6.6GB、
+    apps/rvc/logs/rvc_e2e 等），同时 apps/rvc 训练底模（hubert/rmvpe/
+    pretrained*/）与 logs/mute 因 junction（robocopy /XJ 不跟随）整目录缺失
+    ——"该进的没进、该排的没排"。两类一并治理：
+    - 排除（用户态/开发态，训练产物与输出缓存）：apps 下各 logs（mute 除外
+      ——mute 已物理收敛到 models/rvc_assets/mute，随 models 走）、
+      gpt-sovits hf_download/tf_download 缓存、aicovergen song_output、
+      apps/rvc/assets/{weights,indices} 自训模型文件（保留空目录骨架，
+      首训/变声进程按 .env 相对路径写入）。
+    - rvc_assets 底模实体在 models/rvc_assets（随 COPY_ITEMS models 整目录
+      进包），发行包内经首启 junction 重建回指（webui._ensure_junctions）。
+    """
+    root = dist_root or DIST_ROOT
+    removed = []
+
+    def rmtree(rel):
+        p = root / rel
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p, ignore_errors=True)
+            removed.append(rel)
+
+    def clear_keep_dir(rel):
+        """清空内容、保留目录骨架（运行时按相对路径写入的目录）。"""
+        p = root / rel
+        if not p.is_dir() or p.is_symlink():
+            return
+        for child in p.iterdir():
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+        removed.append(rel + "/*（保留目录）")
+
+    rmtree("apps/rvc/logs")            # mute 不在 apps（junction /XJ 未复制）；其余=开发训练数据
+    rmtree("apps/gpt-sovits/logs")     # GSV 训练中间产物（1.3.1 实测混入 6.6GB）
+    rmtree("apps/gpt-sovits/hf_download")
+    rmtree("apps/gpt-sovits/tf_download")
+    rmtree("apps/aicovergen/song_output")
+    clear_keep_dir("apps/rvc/assets/weights")   # 自训变声权重（用户态，ENG-native H2 同口径）
+    clear_keep_dir("apps/rvc/assets/indices")   # 自训特征索引
+    rmtree("apps/rvc/opt")
+    # 翻唱共享目录内运行时硬链副本（cover_worker autolive_*，用户态）
+    cover = root / "models" / "rvc_cover"
+    if cover.is_dir():
+        for child in list(cover.iterdir()):
+            if child.name.startswith("autolive_"):
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child, ignore_errors=True)
+                else:
+                    child.unlink(missing_ok=True)
+                removed.append(f"models/rvc_cover/{child.name}")
+    if removed:
+        print(f"[prune-apps] 用户态/开发态产物排除 x{len(removed)}: " + ", ".join(removed))
+    return removed
+
+
 def assemble() -> None:
     if DIST_ROOT.exists():
         print(f"[assemble] 目标已存在，清空重建: {DIST_ROOT}")
@@ -470,6 +536,9 @@ def assemble() -> None:
         if rc > 7:
             print(f"[assemble][FAIL] {src} 复制失败 rc={rc}")
             sys.exit(rc)
+
+    # 2.1) apps 用户态/开发态产物排除（2026-12-30 训练声音修复批次）
+    prune_apps_user_state()
 
     # 2.5) 代码保护编译（2026-12-25 C 项：用户裁决目标=代码保护）——
     # 暂存副本 realface 代码 Nuitka 编译+删源码；开发环境不动
@@ -559,11 +628,31 @@ def validate() -> list:
             if leaked:
                 problems.append(f"编译保护面源码残留: {', '.join(leaked[:8])}")
     # models 统一根（A2 布局；tuber 允许空——M2 裁剪分支合法，manifest 标注 trimmed）
-    for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "realface", "tuber"):
+    for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "realface", "tuber",
+                "rvc_assets", "rvc_cover"):
         need(f"models/{sub}")
+    # RVC 训练底模 + 静音训练集（2026-12-30 训练声音修复批次：junction 外链
+    # 曾致 1.3.1 发行包整目录缺失——训练预检"缺失资产"根因；实体在 models/ 随包）
+    need("models/rvc_assets/hubert", "hubert_base.pt")
+    need("models/rvc_assets/rmvpe", "rmvpe.pt")
+    need("models/rvc_assets/pretrained", "D40k.pth")
+    need("models/rvc_assets/pretrained_v2", "f0G40k.pth")
+    need("models/rvc_assets/pretrained_v2", "f0D40k.pth")
+    need("models/rvc_assets/mute/0_gt_wavs", "*.wav")
+    need("models/rvc_assets/mute/1_16k_wavs", "*.wav")
+    need("models/rvc_assets/mute/3_feature768", "*")
+    need("models/rvc_assets/mute/3_feature256", "*")
     # junction 目标物理存在（首启重建依赖）
     need("models/realface/Audio2Lip.pt")
     need("models/gpt_sovits/s1v3.ckpt")
+    # apps 用户态反向断言（2026-12-30）：开发训练数据不得混入发行包
+    for rel in ("apps/rvc/logs", "apps/gpt-sovits/logs", "apps/aicovergen/song_output"):
+        if (d / rel).exists():
+            problems.append(f"用户态训练数据混入: {rel}")
+    for rel in ("apps/rvc/assets/weights", "apps/rvc/assets/indices"):
+        p = d / rel
+        if p.is_dir() and any(p.iterdir()):
+            problems.append(f"自训模型泄漏: {rel}")
     # config/ 运行时目录（ENG-native H1）：启动加载 + GSV 托管 yaml
     need("config/base.json")
     need("config/tts_infer_probe.yaml")
@@ -637,7 +726,12 @@ def write_manifest(tuber_trimmed: bool = False, pruned_runtime_packages: list | 
         "junctions_first_run": [
             "realface/ckpts -> models/realface",
             "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
-            "apps/gpt-sovits/runtime -> runtime312",
+            "apps/rvc/assets/hubert -> models/rvc_assets/hubert",
+            "apps/rvc/assets/rmvpe -> models/rvc_assets/rmvpe",
+            "apps/rvc/assets/pretrained -> models/rvc_assets/pretrained",
+            "apps/rvc/assets/pretrained_v2 -> models/rvc_assets/pretrained_v2",
+            "apps/rvc/logs/mute -> models/rvc_assets/mute",
+            "apps/aicovergen/rvc_models -> models/rvc_cover",
         ],
         "tuber_trimmed": tuber_trimmed,
         "pruned_runtime_packages": pruned_runtime_packages or [],

@@ -91,7 +91,12 @@ manifest = {
     "junctions_first_run": [
         "realface/ckpts -> models/realface",
         "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
-        "apps/gpt-sovits/runtime -> runtime312",
+        "apps/rvc/assets/hubert -> models/rvc_assets/hubert",
+        "apps/rvc/assets/rmvpe -> models/rvc_assets/rmvpe",
+        "apps/rvc/assets/pretrained -> models/rvc_assets/pretrained",
+        "apps/rvc/assets/pretrained_v2 -> models/rvc_assets/pretrained_v2",
+        "apps/rvc/logs/mute -> models/rvc_assets/mute",
+        "apps/aicovergen/rvc_models -> models/rvc_cover",
     ],
     "tuber_trimmed": tuber_empty,
     "total_files": len(all_files),

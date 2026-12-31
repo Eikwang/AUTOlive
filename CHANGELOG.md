@@ -5,6 +5,44 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-31（历史 junction 退役与遗留产物清理——统一调用逻辑收尾）
+
+- **apps/gpt-sovits/runtime（junction→runtime312）删除**：GSV 解释器候选链
+  2026-12-30 起已 runtime312 直选，该 junction 与主环境同物、无消费方——
+  已从链与 webui 首启重建清单中移除（删除后不再自动重建），测试断言同步更新。
+- **apps/aicovergen/mdxnet_models（junction→models/uvr5）删除**：
+  aicovergen/src/main.py 模块加载时直接解析统一目录 models/uvr5
+  （含 model_data.json 探测，BASE_DIR/mdxnet_models 仅作独立运行兜底），
+  junction 从重建清单移除。
+- **1.18GB 遗留临时文件清理**：apps/gpt-sovits/1791895001.8266754.pth 为
+  GSV save 链（utils.py:70 `my_save`：`torch.save(fea, f"{ttime()}.pth")` 后
+  shutil.move 目标路径）在训练中断时遗留在 cwd 的临时 checkpoint
+  （文件名时间戳=文件 mtime=2026-10-13 20:36:41，pickle 内为 SoVITS G 权重）。
+  权威导出（SoVITS_weights_v2ProPlus/{wy,dw}_e10_s*.pth）在场，孤儿删除，
+  回收 1.18GB。
+
+### 2026-12-30（训练声音发行版修复 + GSV 统一主环境 + 语音模型目录统一）
+
+- **发行版 RVC 训练资产缺失根修**：1.3.1 分卷包实测确认 `apps/rvc/assets/{hubert,rmvpe,pretrained_v2}`
+  与 `apps/rvc/logs/mute` 整目录缺失（指向 `D:\AI\RVC20240604Nvidia` 的 junction，
+  组装 `robocopy /XJ` 不跟随）——训练预检"缺失资产"与 mute 缺失的直接根因；
+  `apps/aicovergen/{rvc_models,mdxnet_models}` 外链 junction 同批缺失（断链）。
+  根治：官方底模与 mute 物理收敛到 `models/rvc_assets/`（hubert/rmvpe/pretrained/
+  pretrained_v2/mute），翻唱声音模型收敛到 `models/rvc_cover/`（原外部 AICoverGen
+  树）；`apps/rvc/assets/*`、`apps/rvc/logs/mute`、`apps/aicovergen/rvc_models|
+  mdxnet_models` 改 junction 回指 models/（发行包首启 `webui._ensure_junctions`
+  幂等重建，清单扩至 10 条）；aicovergen hubert_base.pt/rmvpe.pt 改从统一目录
+  取（去重，rvc_models 内副本兜底）。build_dist 新增 `prune_apps_user_state`：
+  排除 1.3.1 误混入的开发训练数据（apps/gpt-sovits/logs 6.6GB、apps/rvc/logs/
+  rvc_e2e 等）与自训 weights/indices（保留目录骨架）、models/rvc_cover/autolive_*
+  硬链副本；validate 新增 rvc_assets/mute/rvc_cover 存在性断言 + 用户态反向断言。
+- **GSV 统一主环境**：`resource_paths.gpt_sovits_python` 候选链改为
+  runtime312 直选（原 apps/gpt-sovits/runtime 优先——发行包内 junction 同环境
+  但语义分叉）；config.json 钉死的失效 `D:\AI\runtime312-clone\python.exe` 覆盖键
+  已清空。GSV 训练/推理/托管服务统一走主环境 runtime312。
+- **守卫**：test_interpreter_resolution / test_frozen_semantics 候选链与
+  junction 重建用例同步更新（26+75 用例全绿）；发版流程排除项台账同步。
+
 ### 2026-12-30（诊断模式引导补全 + my_tts 空路径崩溃根修——AUTO-24）
 
 - **现象②根修（真机崩溃）**：全新安装「诊断模式」启动即报

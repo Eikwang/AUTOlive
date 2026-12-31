@@ -107,6 +107,24 @@ def rvc_models_dir() -> Path:
     return _resolve_dir("rvc_models", models_root() / "rvc")
 
 
+def rvc_assets_dir(sub: Optional[str] = None) -> Path:
+    """RVC 官方底模+静音训练集根：models/rvc_assets/（2026-12-30 统一模型批次）。
+
+    hubert/rmvpe/pretrained/pretrained_v2/mute 物理实体在本目录；
+    apps/rvc/assets/{同名}与 apps/rvc/logs/mute 为 junction 回指（发行包首启
+    重建）——RVC 训练/变声与 aicovergen 推理共用，不再各自持副本。"""
+    root = _resolve_dir("rvc_assets", models_root() / "rvc_assets")
+    return root / str(sub) if sub else root
+
+
+def rvc_cover_models_dir() -> Path:
+    """翻唱声音模型目录：models/rvc_cover/（原外部 AICoverGen/rvc_models 树）。
+
+    apps/aicovergen/rvc_models 为 junction 回指；cover_worker 运行时硬链
+    autolive_* 子目录落本目录（用户态，发行组装时排除）。"""
+    return _resolve_dir("rvc_cover_models", models_root() / "rvc_cover")
+
+
 def asr_models_dir() -> Path:
     """ASR 模型目录：models/asr/（SenseVoice + VAD，原 models/iic）。"""
     return _resolve_dir("asr_models", models_root() / "asr")
@@ -255,21 +273,20 @@ def runtime_python(config=None) -> str:
 
 
 def gpt_sovits_python(config=None) -> str:
-    """GPT-SoVITS 解释器链：config paths.gpt_sovits_python →
-    data/interpreter_memory.json[gpt_sovits_python] →
-    <home>/apps/gpt-sovits/runtime/python.exe（发行包内为首启 junction →
-    runtime312）→ <home>/runtime312/python.exe（2026-11-22 新增终级回退：
-    runtime312 已补齐 GSV 全部依赖 opencc/py-key-value-aio，实测等价
-    runtime312-clone）→ runtime312-clone 外部兜底（过渡期）。"""
+    """GPT-SoVITS 解释器链（2026-12-30 统一主环境批次；2026-12-31 收紧）：
+    config paths.gpt_sovits_python → data/interpreter_memory.json[gpt_sovits_python] →
+    <home>/runtime312/python.exe（唯一环境：GSV 训练/推理统一用主环境，
+    runtime312 已补齐 GSV 全部依赖）→ runtime312-clone 外部兜底（过渡期）。
+    apps/gpt-sovits/runtime（历史 junction→runtime312）已从候选链移除——
+    与主环境同物，无独立价值；目录可删（首启不再重建）。"""
     candidates = []
     ov = _config_get(config, "paths", "gpt_sovits_python")
     if ov and str(ov).strip():
         candidates.append(("config.paths.gpt_sovits_python", str(ov).strip()))
     mem = read_interpreter_memory().get("gpt_sovits_python")
-    if mem and str(mem).strip():
+    if mem:
         candidates.append(("memory[gpt_sovits_python]", str(mem).strip()))
-    candidates.append(("repo copy", str(apps_root("gpt-sovits") / "runtime" / "python.exe")))
-    candidates.append(("runtime312 fallback", str(home() / "runtime312" / "python.exe")))
+    candidates.append(("runtime312", str(home() / "runtime312" / "python.exe")))
     candidates.append(("external default", _EXTERNAL_RUNTIME312_CLONE))
     return _pick_first(candidates)
 

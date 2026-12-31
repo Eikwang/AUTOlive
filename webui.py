@@ -57,8 +57,13 @@ def _ensure_junctions(base: Path) -> None:
     zip 无法携带 junction——发行包不含链接，此处首启重建：
     - realface/ckpts → models/realface（RealFace 脚本相对路径约定）
     - apps/gpt-sovits/GPT_SoVITS/pretrained_models → models/gpt_sovits
-    - apps/gpt-sovits/runtime → runtime312（GSV 解释器，runtime312 已补齐
-      GSV 全部依赖；注册中心另有 runtime312 终级回退，双保险）
+    - apps/rvc/assets/{hubert,rmvpe,pretrained,pretrained_v2} → models/rvc_assets/*
+      （2026-12-30 统一模型批次：RVC 训练底模，1.3.1 曾因 junction /XJ 缺失）
+    - apps/rvc/logs/mute → models/rvc_assets/mute（RVC 训练必需静音集）
+    - apps/aicovergen/rvc_models → models/rvc_cover（翻唱声音模型统一目录）
+    不再重建（2026-12-31 统一主环境/统一模型批次后无消费方，用户删除后不会回来）：
+    - apps/gpt-sovits/runtime（GSV 解释器链 runtime312 直选）
+    - apps/aicovergen/mdxnet_models（main.py 直接解析 models/uvr5）
     失败仅告警不阻断（注册中心绝对路径解析为第二保障）。"""
     import _winapi
 
@@ -66,7 +71,12 @@ def _ensure_junctions(base: Path) -> None:
         (base / "realface" / "ckpts", base / "models" / "realface"),
         (base / "apps" / "gpt-sovits" / "GPT_SoVITS" / "pretrained_models",
          base / "models" / "gpt_sovits"),
-        (base / "apps" / "gpt-sovits" / "runtime", base / "runtime312"),
+        (base / "apps" / "rvc" / "assets" / "hubert", base / "models" / "rvc_assets" / "hubert"),
+        (base / "apps" / "rvc" / "assets" / "rmvpe", base / "models" / "rvc_assets" / "rmvpe"),
+        (base / "apps" / "rvc" / "assets" / "pretrained", base / "models" / "rvc_assets" / "pretrained"),
+        (base / "apps" / "rvc" / "assets" / "pretrained_v2", base / "models" / "rvc_assets" / "pretrained_v2"),
+        (base / "apps" / "rvc" / "logs" / "mute", base / "models" / "rvc_assets" / "mute"),
+        (base / "apps" / "aicovergen" / "rvc_models", base / "models" / "rvc_cover"),
     ]
     for link, target in links:
         if link.exists() or link.is_symlink():
@@ -75,6 +85,7 @@ def _ensure_junctions(base: Path) -> None:
             print(f"[bootstrap] junction 目标缺失，跳过: {target}", file=sys.stderr)
             continue
         try:
+            link.parent.mkdir(parents=True, exist_ok=True)  # apps/rvc/logs 等发行包内可能整目录被裁
             _winapi.CreateJunction(str(target), str(link))
             print(f"[bootstrap] 已重建 junction: {link.name} -> {target.name}")
         except OSError as e:

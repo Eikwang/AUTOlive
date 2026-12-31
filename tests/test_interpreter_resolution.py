@@ -81,15 +81,13 @@ def test_order_memory_then_repo_then_external(tmp_path, isolated, monkeypatch):
 
 
 def test_gpt_sovits_chain_order(tmp_path, isolated, monkeypatch):
-    """GSV 链同序：记忆 > apps/gpt-sovits/runtime > 外部 clone 兜底。"""
+    """GSV 链（2026-12-31 收紧）：记忆 > runtime312 主环境（唯一仓内环境）>
+    外部 clone 兜底。apps/gpt-sovits/runtime junction 已退役（与主环境同物）。"""
     _write_memory(tmp_path, "{}")
-    repo_rel = "apps/gpt-sovits/runtime/python.exe"
-    _patch_isfile(monkeypatch, tmp_path, repo_exists=True, external_exists=False,
-                  repo_rel=repo_rel)
-    assert rp.gpt_sovits_python({}) == os.path.abspath(str(tmp_path / repo_rel))
-
-    _patch_isfile(monkeypatch, tmp_path, repo_exists=False, external_exists=True,
-                  repo_rel=repo_rel)
+    _patch_isfile(monkeypatch, tmp_path, repo_exists=True, external_exists=False)
+    assert rp.gpt_sovits_python({}) == os.path.abspath(str(tmp_path / "runtime312" / "python.exe"))
+    # runtime312 缺失（不应发生）→ 外部 clone 兜底
+    _patch_isfile(monkeypatch, tmp_path, repo_exists=False, external_exists=True)
     assert rp.gpt_sovits_python({}) == os.path.abspath(r"D:\ext\python.exe")
 
 
