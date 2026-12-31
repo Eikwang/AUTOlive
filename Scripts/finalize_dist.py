@@ -91,6 +91,7 @@ manifest = {
     "junctions_first_run": [
         "realface/ckpts -> models/realface",
         "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
+        "apps/gpt-sovits/tools/asr/models -> models/asr_train",
         "apps/rvc/assets/hubert -> models/rvc_assets/hubert",
         "apps/rvc/assets/rmvpe -> models/rvc_assets/rmvpe",
         "apps/rvc/assets/pretrained -> models/rvc_assets/pretrained",

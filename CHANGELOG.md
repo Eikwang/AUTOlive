@@ -5,6 +5,33 @@ AUTOlive 变更日志（Keep a Changelog 格式，随批次更新）。
 
 ## [Unreleased]
 
+### 2026-12-31（装机三连修：ASR 标注模型随包 + 环境裁剪三包保留 + GSV 训练产物排除）
+
+- **装机训练失败（ASR 标注"资产缺失"）根修**：`apps/gpt-sovits/tools/asr/models`
+  是指向外部 GSV 安装树（`D:\AI\GPT-SoVITS\...`）的 junction——发行包 /XJ 不
+  跟随，装机上 ASR 标注链（tools/asr/funasr_asr.py、fasterwhisper_asr.py 的
+  相对路径）必炸（1.3.2 装机实测，手动拷贝目录才通）。实体收敛统一根
+  `models/asr_train/`（paraformer-large-zh + faster-whisper-large-v3-turbo-ct2
+  + punc_ct + fsmn-vad 共 ~2.8GB；junction 重指），首启 junction 重建清单
+  与 validate 断言、build_dist manifest 同步；`docs/发行/发版流程.md` 台账更新。
+- **装机训练失败（librosa→soxr 惰性缺包）根修**：`soxr` 是 librosa.resample
+  默认重采样后端（librosa/core/audio.py:15 惰性 import），静态 import 审计
+  看不见，license 审计 strict=True（LGPL-2.1）被裁——装机 preprocess.py:72
+  实报 ModuleNotFoundError。同类探针再抓出两个：
+  `praat_parselmouth`（GPLv3，RVC f0 提取/融合链必经）、
+  `ffmpeg_python`（webui 变声 infer/modules/vc/modules.py 模块级 import；
+  审计 UNKNOWN、上游 kkroening/ffmpeg-python 声明 Apache-2.0——注释里
+  "不得裁剪"却从未入保留名单，本批兑现）。三者加入
+  `build_dist.prune_unused_strict_packages` 的 KEEP_PACKAGES（附证据注释）。
+- **随批根治项：dist 真环境探针** `build_dist.verify_dist_runtime()`——
+  prune 之后用 dist 自己的 runtime312 跑四条关键链
+  （librosa.resample 真调用 / RVC 依赖链 / funasr+faster_whisper /
+  aicovergen），失败即构建硬失败。此类"惰性传递依赖"问题以后在打包期即红，
+  不会再漏到装机现场。
+- **GSV 训练产物排除**（2026-12-31 用户裁决）：`apps/gpt-sovits/{GPT,SoVITS}_weights_v2ProPlus`
+  为训练输出目录（训练后自动创建），发行组装 `prune_apps_user_state` 排除、
+  validate 反向断言。
+
 ### 2026-12-31（历史 junction 退役与遗留产物清理——统一调用逻辑收尾）
 
 - **apps/gpt-sovits/runtime（junction→runtime312）删除**：GSV 解释器候选链

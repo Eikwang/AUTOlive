@@ -90,6 +90,7 @@ def test_ensure_junctions_recreates(tmp_path, monkeypatch):
     (tmp_path / "models" / "rvc_assets" / "mute").mkdir()
     (tmp_path / "models" / "rvc_cover").mkdir()
     (tmp_path / "models" / "uvr5").mkdir()
+    (tmp_path / "models" / "asr_train").mkdir()
     (tmp_path / "runtime312").mkdir()
     # runtime 占位（2026-11-27 审查修复 #8）：junction 断言的目标文件必须
     # 真实存在——原 `... or True` 恒真断言在链接重建失败时静默放过
@@ -108,7 +109,8 @@ def test_ensure_junctions_recreates(tmp_path, monkeypatch):
     assert not (tmp_path / "apps" / "gpt-sovits" / "runtime").exists()
     for rel in ("apps/rvc/assets/hubert", "apps/rvc/assets/rmvpe",
                 "apps/rvc/assets/pretrained", "apps/rvc/assets/pretrained_v2",
-                "apps/rvc/logs/mute", "apps/aicovergen/rvc_models"):
+                "apps/rvc/logs/mute", "apps/aicovergen/rvc_models",
+                "apps/gpt-sovits/tools/asr/models"):
         assert (tmp_path / rel).is_dir(), rel
     # 幂等：重跑不报错
     _ensure_junctions(tmp_path)

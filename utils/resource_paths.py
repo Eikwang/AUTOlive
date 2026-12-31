@@ -130,6 +130,18 @@ def asr_models_dir() -> Path:
     return _resolve_dir("asr_models", models_root() / "asr")
 
 
+def asr_train_models_dir(sub: Optional[str] = None) -> Path:
+    """训练标注 ASR 模型目录：models/asr_train/（2026-12-31 装机三连修随批）。
+
+    原为 apps/gpt-sovits/tools/asr/models → 外部 GSV 安装树的 junction，
+    1.3.2 发行包整目录缺失（装机 ASR 标注"资产缺失"根因之二）。
+    实体收敛统一根（paraformer-large-zh + faster-whisper-turbo + punc +
+    fsmn-vad，共 ~2.8GB）；发行包内首启 junction 重建回指，训练标注链
+    （tools/asr/funasr_asr.py、fasterwhisper_asr.py 的相对路径）不受影响。"""
+    root = _resolve_dir("asr_train_models", models_root() / "asr_train")
+    return root / str(sub) if sub else root
+
+
 def uvr5_models_dir() -> Path:
     """人声分离（MDXNet）模型目录：models/uvr5/（原 models/mdxnet）。"""
     return _resolve_dir("uvr5_models", models_root() / "uvr5")

@@ -57,6 +57,8 @@ def _ensure_junctions(base: Path) -> None:
     zip 无法携带 junction——发行包不含链接，此处首启重建：
     - realface/ckpts → models/realface（RealFace 脚本相对路径约定）
     - apps/gpt-sovits/GPT_SoVITS/pretrained_models → models/gpt_sovits
+    - apps/gpt-sovits/tools/asr/models → models/asr_train（2026-12-31：
+      训练标注 ASR 模型——1.3.2 外链 junction 断链致装机"资产缺失"）
     - apps/rvc/assets/{hubert,rmvpe,pretrained,pretrained_v2} → models/rvc_assets/*
       （2026-12-30 统一模型批次：RVC 训练底模，1.3.1 曾因 junction /XJ 缺失）
     - apps/rvc/logs/mute → models/rvc_assets/mute（RVC 训练必需静音集）
@@ -71,6 +73,8 @@ def _ensure_junctions(base: Path) -> None:
         (base / "realface" / "ckpts", base / "models" / "realface"),
         (base / "apps" / "gpt-sovits" / "GPT_SoVITS" / "pretrained_models",
          base / "models" / "gpt_sovits"),
+        (base / "apps" / "gpt-sovits" / "tools" / "asr" / "models",
+         base / "models" / "asr_train"),
         (base / "apps" / "rvc" / "assets" / "hubert", base / "models" / "rvc_assets" / "hubert"),
         (base / "apps" / "rvc" / "assets" / "rmvpe", base / "models" / "rvc_assets" / "rmvpe"),
         (base / "apps" / "rvc" / "assets" / "pretrained", base / "models" / "rvc_assets" / "pretrained"),

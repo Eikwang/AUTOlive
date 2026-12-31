@@ -17,6 +17,7 @@
 
 关键设计：**发行包不含任何 junction**（zip 无法携带）——junction 清单
 （realface/ckpts、apps/gpt-sovits/GPT_SoVITS/pretrained_models、
+apps/gpt-sovits/tools/asr/models、
 apps/rvc/assets/{hubert,rmvpe,pretrained,pretrained_v2}、apps/rvc/logs/mute、
 apps/aicovergen/rvc_models）由 webui.py frozen 引导块首启幂等重建；
 注册中心绝对路径解析为第二保障。2026-12-31 起两个历史 junction 退役不再重建
@@ -403,8 +404,25 @@ def prune_unused_strict_packages() -> list:
     # 语言包的机器裁掉即离线翻译直接 import 失败。argostranslate 实际 MIT
     # （audit UNKNOWN 系元数据缺失）。裁剪清单=许可分类 − 本保留名单，新增运行期
     # 分发依赖时必须先在此登记。
-    keep_packages = frozenset({"argostranslate"})
-    names = [n for n in names if n not in keep_packages]
+    #
+    # 2026-12-31 装机三连修：apps/ 内工程（rvc/gpt-sovits/aicovergen）在本
+    # runtime 托管运行，其依赖不经 frontend/utils 的 import 面审计（本次审计
+    # 盲区即源于此），惰性/传递依赖裁掉后装机直接崩。以下三条均有 traceback
+    # 或 import 探针实证：
+    # - soxr（LGPL-2.1）：librosa.resample 默认重采样后端，librosa/core/audio.py:15
+    #   惰性 import——RVC preprocess.py:72 在 1.3.x 装机实报 ModuleNotFoundError。
+    # - praat_parselmouth（GPLv3，模块名 parselmouth）：RVC f0 提取与
+    #   infer/modules/vc 相关链、aicovergen main/vc_infer_pipeline 均 import。
+    # - ffmpeg_python（audit UNKNOWN；上游 kkroening/ffmpeg-python 声明 Apache-2.0）：
+    #   apps/gpt-sovits（my_utils 等）与 apps/rvc infer/modules/vc/modules.py
+    #   模块级 `import ffmpeg`——变声入口必经（注释久有"不得裁剪"却从未入
+    #   keep 名单，本条为兑现）。
+    # 另：strict 裁剪后必须跑 verify_dist_runtime()（dist 真环境探针）——
+    # 静态审计对惰性加载永远是漏网之眼。
+    KEEP_PACKAGES = frozenset({
+        "argostranslate", "soxr", "praat_parselmouth", "ffmpeg_python",
+    })
+    names = [n for n in names if n not in KEEP_PACKAGES]
     # 模块目录别名（pip 名 ≠ import 目录名的包，1.2.0 裁剪实测残留发现）：pip 安装
     # 目录名与 import 名不一致时，仅按 pip 名裁剪会留下裸模块目录。实测残留：
     # bilibili_api_python→bilibili_api、pymupdf→fitz、ultralytics_thop→thop。
@@ -487,6 +505,9 @@ def prune_apps_user_state(dist_root: Path = None) -> list:
 
     rmtree("apps/rvc/logs")            # mute 不在 apps（junction /XJ 未复制）；其余=开发训练数据
     rmtree("apps/gpt-sovits/logs")     # GSV 训练中间产物（1.3.1 实测混入 6.6GB）
+    # 训练产物目录（训练后自动创建，2026-12-31 用户裁决：不随分发打包）
+    rmtree("apps/gpt-sovits/GPT_weights_v2ProPlus")
+    rmtree("apps/gpt-sovits/SoVITS_weights_v2ProPlus")
     rmtree("apps/gpt-sovits/hf_download")
     rmtree("apps/gpt-sovits/tf_download")
     rmtree("apps/aicovergen/song_output")
@@ -506,6 +527,64 @@ def prune_apps_user_state(dist_root: Path = None) -> list:
     if removed:
         print(f"[prune-apps] 用户态/开发态产物排除 x{len(removed)}: " + ", ".join(removed))
     return removed
+
+
+def verify_dist_runtime(dist_root: Path = None) -> None:
+    """dist 真环境运行时探针（2026-12-31，装机三连修随批根治项）。
+
+    背景：strict/UNKNOWN 许可裁剪基于"import 计数审计"，对惰性/传递依赖
+    （librosa.resample→soxr 这类）永远看不见——dev 全量在位开发无感，装机
+    即 ModuleNotFoundError（1.3.x 实报三例：soxr/parselmouth/ffmpeg）。
+    本探针用 dist 自己的 runtime312 把关键链真跑一遍，任何失败构建即红：
+    - librosa.resample：soxr 惰性链（resample 真调用，非 import 面）
+    - RVC 三件套：preprocess/extract_f0_rmvpe（parselmouth）/vc.modules（ffmpeg）
+    - funasr AutoModel 注册链 + faster_whisper（zh/yue 与 en/ja/ko ASR）
+    - aicovergen：mdx + vc_infer_pipeline（parselmouth 链）
+    修复路径：把缺失包加入 prune_unused_strict_packages 的 KEEP_PACKAGES
+    （附证据注释）后重建。"""
+    py = (dist_root or DIST_ROOT) / "runtime312" / "python.exe"
+    if not py.is_file():
+        print("[verify-runtime][SKIP] dist 内无 runtime312（--skip-build 布局变更?）")
+        return
+    probes = [
+        ("librosa.resample（soxr 惰性链）",
+         None,
+         "import numpy, librosa\n"
+         "librosa.resample(numpy.zeros(16000, 'float32'), orig_sr=16000, target_sr=16000 * 5 // 2)"),
+        ("RVC 依赖链（parselmouth+ffmpeg+faiss）",
+         "apps/rvc",
+         "import parselmouth, ffmpeg, soundfile, faiss\n"
+         "import infer.lib.rmvpe"),
+        ("GSV ASR 标注链（funasr+faster_whisper）",
+         None,
+         "import funasr, funasr.auto.auto_model, faster_whisper"),
+        ("AICoverGen 翻唱链（parselmouth）",
+         "apps/aicovergen/src",
+         "import mdx, vc_infer_pipeline"),
+    ]
+    failures = []
+    for label, cwd_rel, code in probes:
+        cwd = (dist_root or DIST_ROOT) / cwd_rel if cwd_rel else None
+        r = subprocess.run(
+            [str(py), "-c", code], cwd=str(cwd) if cwd else None,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=600, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            failures.append((label, r.stderr or r.stdout or f"rc={r.returncode}"))
+            print(f"[verify-runtime][FAIL] {label}（rc={r.returncode}）")
+            for line in (r.stderr or r.stdout).splitlines():
+                if "ModuleNotFoundError" in line or "ImportError" in line:
+                    print("    " + line.strip())
+        else:
+            print(f"[verify-runtime][OK] {label}")
+    if failures:
+        print("\n[verify-runtime] dist 运行时依赖缺失，构建拒绝发行。")
+        print("[verify-runtime] 处置：将缺失包加入 prune_unused_strict_packages 的 "
+              "KEEP_PACKAGES（附 traceback 证据注释），重建。")
+        for label, _err in failures:
+            print(f"  ✗ {label}")
+        sys.exit(1)
+    print("[verify-runtime][OK] 训练/变声/翻唱/ASR 四链 dist 真环境导入全通")
 
 
 def assemble() -> None:
@@ -539,6 +618,12 @@ def assemble() -> None:
 
     # 2.1) apps 用户态/开发态产物排除（2026-12-30 训练声音修复批次）
     prune_apps_user_state()
+
+    # 2.2) dist 真环境运行时探针（2026-12-31 装机三连修随批）：strict/UNKNOWN
+    # 裁剪对惰性加载传递依赖（soxr 类）静态审计永远看不见——装机才炸。
+    # 这里用 dist 自己的 runtime312 跑训练/变声/翻唱/ASR 关键链 import+调用，
+    # 任一失败即构建硬失败（fail-closed）。
+    verify_dist_runtime()
 
     # 2.5) 代码保护编译（2026-12-25 C 项：用户裁决目标=代码保护）——
     # 暂存副本 realface 代码 Nuitka 编译+删源码；开发环境不动
@@ -629,7 +714,7 @@ def validate() -> list:
                 problems.append(f"编译保护面源码残留: {', '.join(leaked[:8])}")
     # models 统一根（A2 布局；tuber 允许空——M2 裁剪分支合法，manifest 标注 trimmed）
     for sub in ("gpt_sovits", "rvc", "asr", "uvr5", "realface", "tuber",
-                "rvc_assets", "rvc_cover"):
+                "rvc_assets", "rvc_cover", "asr_train"):
         need(f"models/{sub}")
     # RVC 训练底模 + 静音训练集（2026-12-30 训练声音修复批次：junction 外链
     # 曾致 1.3.1 发行包整目录缺失——训练预检"缺失资产"根因；实体在 models/ 随包）
@@ -642,6 +727,16 @@ def validate() -> list:
     need("models/rvc_assets/mute/1_16k_wavs", "*.wav")
     need("models/rvc_assets/mute/3_feature768", "*")
     need("models/rvc_assets/mute/3_feature256", "*")
+    # 训练标注 ASR 模型（2026-12-31：junction 外链曾致 1.3.2 发行包整目录缺失，
+    # 装机 ASR 标注直接"资产缺失"）——4 个子模型随包，实体在 models/asr_train。
+    # 子目录名按关键片段匹配（不带尾部版本数字，防口径漂移）。
+    asr_train = d / "models" / "asr_train"
+    for frag in ("*paraformer-large*pytorch",
+                 "*faster-whisper-large-v3-turbo-ct2*",
+                 "*ct-transformer_zh-cn-common-vocab*",
+                 "*fsmn_vad_zh-cn-16k-common*"):
+        if not (asr_train.is_dir() and any(asr_train.glob(frag))):
+            problems.append(f"缺失: models/asr_train/{frag}")
     # junction 目标物理存在（首启重建依赖）
     need("models/realface/Audio2Lip.pt")
     need("models/gpt_sovits/s1v3.ckpt")
@@ -726,6 +821,7 @@ def write_manifest(tuber_trimmed: bool = False, pruned_runtime_packages: list | 
         "junctions_first_run": [
             "realface/ckpts -> models/realface",
             "apps/gpt-sovits/GPT_SoVITS/pretrained_models -> models/gpt_sovits",
+            "apps/gpt-sovits/tools/asr/models -> models/asr_train",
             "apps/rvc/assets/hubert -> models/rvc_assets/hubert",
             "apps/rvc/assets/rmvpe -> models/rvc_assets/rmvpe",
             "apps/rvc/assets/pretrained -> models/rvc_assets/pretrained",
