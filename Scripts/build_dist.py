@@ -421,6 +421,12 @@ def prune_unused_strict_packages() -> list:
     # 静态审计对惰性加载永远是漏网之眼。
     KEEP_PACKAGES = frozenset({
         "argostranslate", "soxr", "praat_parselmouth", "ffmpeg_python",
+        # frozendict（LGPL-3.0，2026-12-31 训练声音修复批次）：einx 硬依赖——
+        # GSV v2ProPlus 语义提取链 3-get-semantic.py → f5_tts/model/backbones/
+        # dit.py → x_transformers → einx → frozendict；1.3.2 装机实报
+        # ModuleNotFoundError: frozendict（训练声音 GSV 管线必经，traceback
+        # 已在打包环境复现实证）。
+        "frozendict",
     })
     names = [n for n in names if n not in KEEP_PACKAGES]
     # 模块目录别名（pip 名 ≠ import 目录名的包，1.2.0 裁剪实测残留发现）：pip 安装
@@ -492,9 +498,17 @@ def prune_apps_user_state(dist_root: Path = None) -> list:
             removed.append(rel)
 
     def clear_keep_dir(rel):
-        """清空内容、保留目录骨架（运行时按相对路径写入的目录）。"""
+        """清空内容、保留目录骨架（运行时按相对路径写入的目录）。
+
+        2026-12-31 修复：目录在开发树不存在（.pth/.index 不进 git，git 不跟踪
+        空目录）时 robocopy 不会凭空创建，原实现"not is_dir: return"静默跳过
+        ——发行包内 apps/rvc/assets/weights 整目录缺失，RVC train.py 终态
+        torch.save("assets/weights/...") 装机实报"Parent directory does not
+        exist"。此处改为主动补建骨架目录。"""
         p = root / rel
-        if not p.is_dir() or p.is_symlink():
+        if not p.is_dir():
+            p.mkdir(parents=True, exist_ok=True)
+            removed.append(rel + "（补建骨架）")
             return
         for child in p.iterdir():
             if child.is_dir() and not child.is_symlink():
@@ -558,6 +572,9 @@ def verify_dist_runtime(dist_root: Path = None) -> None:
         ("GSV ASR 标注链（funasr+faster_whisper）",
          None,
          "import funasr, funasr.auto.auto_model, faster_whisper"),
+        ("GSV 语义提取链（f5_tts→x_transformers→einx→frozendict）",
+         None,
+         "import frozendict, einx, x_transformers"),
         ("AICoverGen 翻唱链（parselmouth）",
          "apps/aicovergen/src",
          "import mdx, vc_infer_pipeline"),

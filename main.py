@@ -209,7 +209,7 @@ class MainApplication:
                                 from utils.alarm_notifier import alarm_error, MODULE_VOICE_CHANGE
                                 alarm_error(MODULE_VOICE_CHANGE,
                                             "变声服务拉起失败（rvc_vc.enabled=true）",
-                                            fix_hint="查看 logs/services/rvc-vc.log；进入变声页可手动重试")
+                                            fix_hint="查看 log/services/rvc-vc.log；进入变声页可手动重试")
                                 return
                             _stream_with_alarm("服务拉起后")
                         threading.Thread(target=_boot_and_stream, name="svc-start-rvc-vc", daemon=True).start()

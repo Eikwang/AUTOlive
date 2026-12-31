@@ -39,6 +39,13 @@ _LONGEST_EDGE = 1920
 def _find_ffmpeg(explicit: str) -> str:
     if explicit and os.path.isfile(explicit):
         return explicit
+    # 统一规范位置：仓库根 runtime312/ffmpeg/bin/ffmpeg.exe（materials.py
+    # --ffmpeg 缺省即此；与 utils/ffmpeg_path.ffmpeg_exe 同一约定）
+    repo_root = os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+    cand = os.path.join(repo_root, 'runtime312', 'ffmpeg', 'bin', 'ffmpeg.exe')
+    if os.path.isfile(cand):
+        return cand
     py_dir = os.path.dirname(os.path.abspath(sys.executable))
     cand = os.path.normpath(os.path.join(py_dir, 'ffmpeg', 'bin', 'ffmpeg.exe'))
     if os.path.isfile(cand):

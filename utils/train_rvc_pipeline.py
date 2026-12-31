@@ -25,6 +25,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from utils.autolive_paths import AutolivePaths, config_get
+from utils.pipeline_run_log import StepRunLog, failure_tail
 from utils.my_log import logger
 from utils.train_process_utils import (
     cleanup_after_step,
@@ -98,6 +99,7 @@ class TrainRvcPipeline:
         self.log_lines: List[str] = []
         self.on_stage_change: Optional[Callable] = None
         self.params: Dict = {}
+        self._last_run_log_path = ""  # 最近步骤输出落盘文件（失败摘要引用）
         self.asset_issues: List[tuple] = []
         self._states: Dict[str, str] = {}
 
@@ -268,6 +270,8 @@ class TrainRvcPipeline:
                 self.log_lines.append(f"{'✔' if ok else '✖'} {st['name']}")
                 self._notify()
                 if not ok:
+                    logger.error(f"[train-rvc] 步骤 {sid} 失败，链路停止（失败态三要素见日志/页面）\n"
+                                 f"{failure_tail(self.log_lines, self._last_run_log_path)}")
                     return
             # 全链完成 notify（delight 1：新声音已就绪）
             self.log_lines.append("[完成] 新声音已就绪，可在变声页切换（AI对话-变声）")
@@ -301,6 +305,11 @@ class TrainRvcPipeline:
         env.setdefault("OPENBLAS_NUM_THREADS", "1")  # 上游 .env 约定
         env["PYTHONUTF8"] = "1"
         logger.info(f"[train-rvc] 执行: {' '.join(str(c) for c in cmd[:6])} ...")
+        logger.debug(f"[train-rvc] 完整命令: {' '.join(str(c) for c in cmd)}")
+        run_log = StepRunLog("rvc", self.params.get("exp_name", "exp"), cmd)
+        self._last_run_log_path = run_log.path
+        logger.info(f"[train-rvc] 步骤输出落盘: {run_log.path}" if run_log.path
+                    else "[train-rvc] 步骤输出落盘失败（不影响训练）")
         used_before = vram_used_gb()
         proc = None
         try:
@@ -312,14 +321,17 @@ class TrainRvcPipeline:
             )
             self.proc = proc
             for line in proc.stdout:
-                self.log_lines.append(line.rstrip())
+                line = line.rstrip()
+                self.log_lines.append(line)
                 self.log_lines = self.log_lines[-800:]
+                run_log.write_line(line)
             rc = proc.wait(timeout=timeout)
             return rc in rc_ok
         except Exception as e:
             logger.error(f"[train-rvc] 子进程异常: {e}")
             return False
         finally:
+            run_log.close()
             cleanup_after_step(proc, used_before, prefix="[train-rvc]")
             self.proc = None
 
@@ -432,60 +444,17 @@ class TrainRvcPipeline:
         return True
 
     def _st_index(self) -> bool:
-        """T-5：特征索引（进程内复刻 infer-web.py train_index:636-731）——
-        3_feature768 合并→>2e5 行 KMeans 降采样（sklearn 缺则截断，诚实降级）→
-        n_ivf=min(16√N, N//39)→faiss IVF,Flat→added_* 命名→os.link assets/indices
-        （推理端只认 added_ 前缀，事实 5）。"""
-        try:
-            import faiss
-            import numpy as np
-        except ImportError as e:
-            self.log_lines.append(f"[index] faiss/numpy 不可用: {e}")
+        """T-5：特征索引（2026-12-31 改为 rvc_python 子进程执行
+        utils/rvc_train_index.py——发行主程序为 Nuitka 冻结 exe，faiss 在
+        build_frontend.py NOFOLLOW 排除名单，进程内 `import faiss` 装机必败；
+        逻辑复刻 infer-web.py train_index:636-731，逐行迁移至脚本）。"""
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "rvc_train_index.py")
+        cmd = [self.python, script, self._exp_dir(), self.rvc_root,
+               self.params["exp_name"], self.params["version"]]
+        if not self._run(cmd, timeout=3600):
+            self.log_lines.append("[index] 特征索引子进程未正常完成（详见上方 [index] 行）")
             return False
-        exp = self._exp_dir()
-        feat_dir = os.path.join(exp, "3_feature768")
-        big = []
-        for fn in sorted(os.listdir(feat_dir)):
-            if fn.endswith(".npy"):
-                arr = np.load(os.path.join(feat_dir, fn))
-                big.append(arr.reshape(-1, arr.shape[-1]))
-        if not big:
-            self.log_lines.append("[index] 3_feature768 为空")
-            return False
-        big_npy = np.concatenate(big, axis=0)
-        n = big_npy.shape[0]
-        self.log_lines.append(f"[index] 特征 {n} 行 × {big_npy.shape[1]} 维")
-        if n > 2e5:
-            try:
-                from sklearn.cluster import MiniBatchKMeans
-                km = MiniBatchKMeans(n_clusters=10000, batch_size=256 * 8, n_init=3)
-                big_npy = km.cluster_centers_
-                self.log_lines.append("[index] KMeans 降采样至 10000 中心")
-            except ImportError:
-                big_npy = big_npy[:200000]
-                self.log_lines.append("[index] sklearn 缺失，截断降级至 200000 行（诚实降级）")
-        np.save(os.path.join(exp, "total_fea.npy"), big_npy)
-        n_ivf = min(int(16 * pow(n, 0.5)), n // 39)
-        if n_ivf < 1:
-            n_ivf = 1
-        index = faiss.index_factory(big_npy.shape[1], f"IVF{n_ivf},Flat")
-        index.train(big_npy)
-        ver = self.params["version"]
-        exp_name = self.params["exp_name"]
-        trained_name = f"trained_IVF{n_ivf}_Flat_nprobe_1_{exp_name}_{ver}.index"
-        added_name = f"added_IVF{n_ivf}_Flat_nprobe_1_{exp_name}_{ver}.index"
-        index.add(big_npy)
-        faiss.write_index(index, os.path.join(exp, added_name))
-        # os.link 硬链到 assets/indices（上游 outside_index_root；失败回退复制）
-        out_root = os.path.join(self.rvc_root, "assets", "indices")
-        os.makedirs(out_root, exist_ok=True)
-        dst = os.path.join(out_root, added_name)
-        if not os.path.exists(dst):
-            try:
-                os.link(os.path.join(exp, added_name), dst)
-            except OSError:
-                shutil.copy2(os.path.join(exp, added_name), dst)
-        self.log_lines.append(f"[index] {added_name}（n_ivf={n_ivf}）→ assets/indices")
         return True
 
     def _st_export(self) -> bool:

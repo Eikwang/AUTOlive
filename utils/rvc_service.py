@@ -185,7 +185,7 @@ def build_rvc_vc_service(
                 start_idle_monitor(svc, config)
                 _remember_interpreter(svc)
             else:
-                logger.error("[rvc-vc] 懒拉起失败——查看 logs/services/rvc-vc.log 定位")
+                logger.error("[rvc-vc] 懒拉起失败——查看 log/services/rvc-vc.log 定位")
         # 胶囊静默（2026-11-07 整合批次，用户预期 4）：懒实例不常显侧边栏胶囊，
         # svc.py _poll 按流状态翻转 show_in_statusbar（运行中显示/停止消失）
         svc.show_in_statusbar = False
@@ -237,7 +237,7 @@ def ensure_rvc_vc(config: Config, paths: AutolivePaths,
                 _remember_interpreter(svc)
                 logger.info("[rvc-vc] 置红实例恢复成功")
             else:
-                logger.error("[rvc-vc] 置红实例重启仍失败——查看 logs/services/rvc-vc.log 定位")
+                logger.error("[rvc-vc] 置红实例重启仍失败——查看 log/services/rvc-vc.log 定位")
         threading.Thread(target=_revive, name="rvc-vc-revive", daemon=True).start()
         return svc
     # 在途（starting/healthy/...）——build 分支已返回在册实例

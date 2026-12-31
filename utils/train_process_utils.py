@@ -18,6 +18,7 @@ import subprocess
 import time
 from typing import Callable, List, Optional
 
+from utils.ffmpeg_path import ffmpeg_exe
 from utils.my_log import logger
 
 MDXNET_DIR = os.path.join("models", "uvr5")  # 2026-11-22 统一布局（原 models/mdxnet）
@@ -209,7 +210,7 @@ def run_mdx_dry_vocals(dataset_dir: str, log_sink: List[str],
             log_sink.append(f"{prefix} 失败] 无法解码 {fn}: {e}")
             return None
         rc = subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", src,
+            [ffmpeg_exe(), "-y", "-loglevel", "error", "-i", src,
              "-ar", "44100", "-ac", "2", stereo],
             capture_output=True,
             creationflags=_noflag())

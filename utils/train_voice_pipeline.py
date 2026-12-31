@@ -27,6 +27,7 @@ from typing import Callable, Dict, List, Optional
 
 from utils.autolive_paths import AutolivePaths
 from utils.my_log import logger
+from utils.pipeline_run_log import StepRunLog, failure_tail
 
 # 待执行 / 执行中 / 成功 / 失败 / 跳过（D5 五态）
 PENDING, RUNNING, SUCCESS, FAILED, SKIPPED = "pending", "running", "success", "failed", "skipped"
@@ -104,6 +105,7 @@ class TrainVoicePipeline:
         self.log_lines: List[str] = []
         self.on_stage_change: Optional[Callable] = None
         self.params: Dict = {}  # set by prepare(): dataset_dir, exp_name, epochs...
+        self._last_run_log_path = ""  # 最近步骤输出落盘文件（失败摘要引用）
         self.asset_issues: List[tuple] = []  # set by prepare()（T-4 预检）
 
     # ---------- 状态 ----------
@@ -240,7 +242,8 @@ class TrainVoicePipeline:
                 self._states[sid] = SUCCESS if ok else FAILED
                 self._notify()
                 if not ok:
-                    logger.error(f"[train-voice] 步骤 {sid} 失败，链路停止（失败态三要素见日志/页面）")
+                    logger.error(f"[train-voice] 步骤 {sid} 失败，链路停止（失败态三要素见日志/页面）\n"
+                                 f"{failure_tail(self.log_lines, self._last_run_log_path)}")
                     break
             self.running_stage = None
 
@@ -281,10 +284,15 @@ class TrainVoicePipeline:
         _tpu_cleanup(proc, used_before_gb, prefix="[train-voice]")
 
     def _run(self, cmd: list, env_extra: Optional[dict] = None, timeout: int = 7200) -> bool:
-        """同步子进程：输出进日志缓冲；GPU 准入由调用方先行判定；
-        结束后执行步间清理（进程树终结+显存回落确认）。"""
+        """同步子进程：输出进日志缓冲 + 逐步落盘 log/train/；GPU 准入由调用方
+        先行判定；结束后执行步间清理（进程树终结+显存回落确认）。"""
         env = self.paths.subprocess_env(env_extra or {})
         logger.info(f"[train-voice] 执行: {' '.join(cmd[:6])} ...")
+        logger.debug(f"[train-voice] 完整命令: {' '.join(str(c) for c in cmd)}")
+        run_log = StepRunLog("voice", self.params.get("exp_name", "exp"), cmd)
+        self._last_run_log_path = run_log.path
+        logger.info(f"[train-voice] 步骤输出落盘: {run_log.path}" if run_log.path
+                    else "[train-voice] 步骤输出落盘失败（不影响训练）")
         used_before = self._vram_used_gb()
         proc = None
         try:
@@ -296,14 +304,17 @@ class TrainVoicePipeline:
             )
             self.proc = proc
             for line in proc.stdout:
-                self.log_lines.append(line.rstrip())
+                line = line.rstrip()
+                self.log_lines.append(line)
                 self.log_lines = self.log_lines[-800:]
+                run_log.write_line(line)
             rc = proc.wait(timeout=timeout)
             return rc == 0
         except Exception as e:
             logger.error(f"[train-voice] 子进程异常: {e}")
             return False
         finally:
+            run_log.close()
             self._cleanup_after_step(proc, used_before)
             self.proc = None
 

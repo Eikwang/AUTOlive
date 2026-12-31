@@ -60,14 +60,14 @@ def _format_vc_error(e: Exception) -> str:
     if "10061" in s or "connectionrefused" in lowered or "拒绝" in s:
         return ("问题=变声服务未运行（端口无监听）"
                 "｜原因=服务死亡后置红或尚未拉起（已自动触发后台重拉）"
-                "｜修复=等 10-60s 服务就绪后重试；持续失败看 logs/services/rvc-vc.log")
+                "｜修复=等 10-60s 服务就绪后重试；持续失败看 log/services/rvc-vc.log")
     if "timed out" in lowered or "timeout" in lowered:
         return ("问题=变声服务响应超时"
                 "｜原因=服务拉起中（首次加载模型需 10-60s）或已卡死"
-                "｜修复=稍候重试；反复超时看 logs/services/rvc-vc.log")
+                "｜修复=稍候重试；反复超时看 log/services/rvc-vc.log")
     if "HTTPError" in type(e).__name__:
         return f"问题=服务端处理出错｜原因={s[:100]}｜修复=按返回 detail 处理后重试"
-    return f"问题=请求失败｜原因={s[:120]}｜修复=检查服务状态后重试（logs/services/rvc-vc.log）"
+    return f"问题=请求失败｜原因={s[:120]}｜修复=检查服务状态后重试（log/services/rvc-vc.log）"
 
 _PARAM_KEYS_HOT = ("threhold", "rms_mix_rate", "f0method",
                    "I_noise_reduce", "O_noise_reduce", "use_pv")
@@ -401,7 +401,7 @@ def create_svc_tab(
                               on_state_change=_on_svc_state_change)  # 幂等：在线跳过
                 if not _wait_ready(90):
                     raise TimeoutError(
-                        "变声服务 90 秒未就绪（拉起失败）——看 logs/services/rvc-vc.log")
+                        "变声服务 90 秒未就绪（拉起失败）——看 log/services/rvc-vc.log")
                 # 服务端 /start 前置=模型已加载；首启自动预切默认模型
                 stream_btn.set_text("启动中...（准备模型）")
                 st = client.status()

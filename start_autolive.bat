@@ -19,7 +19,7 @@ if defined RT set "MAIN_PY=%RT%\python.exe"
 if not defined MAIN_PY set "MAIN_PY=%~dp0runtime312\python.exe"
 
 set FFMPEG_PATH=%RT%\ffmpeg\bin
-set PATH=%RT%;%RT%\Scripts;%RT%\Library\bin;%FFMPEG_PATH%;%PATH%
+set PATH=%RT%;%RT%\Scripts;%FFMPEG_PATH%;%RT%\Library\bin;%PATH%
 SET KMP_DUPLICATE_LIB_OK=TRUE
 SET HF_ENDPOINT=https://hf-mirror.com
 echo [1/3] 启动 AUTOlive webui（托管服务将随系统自动拉起）...

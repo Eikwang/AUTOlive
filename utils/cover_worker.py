@@ -322,7 +322,7 @@ class CoverQueue:
         # 主跑输出落盘（2026-11-02 实测批次：PIPE 不读=死锁风险+AICoverGen 真实
         # 报错全被丢弃——"未找到 RVC 中产物"却无一行原因）。写文件+尾部回灌日志。
         run_log = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                               "logs", "cover_aicovergen_last.log")
+                               "log", "cover_aicovergen_last.log")
         os.makedirs(os.path.dirname(run_log), exist_ok=True)
         try:
             with open(run_log, "w", encoding="utf-8", errors="replace") as logf:

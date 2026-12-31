@@ -150,6 +150,16 @@ def bootstrap_shared(base: Path) -> None:
                         rotation="10 MB", retention=10, encoding="utf-8",
                         enqueue=True, backtrace=True, diagnose=False)
             _loguru._autolive_file_sink_installed = True
+        # 4.1) 诊断模式详细 sink（2026-12-31 诊断日志批次）：诊断启动器
+        #      （diagnostic_mode.bat 源码链）置 AUTOLIVE_DIAGNOSTIC=1 时加装
+        #      DEBUG 全量、带 模块:函数:行号+线程/进程 定位的独立文件——
+        #      webui.log 简洁口径不动，排查 BUG 用诊断文件对照时间线。
+        #      训练管线步骤输出另落 log/train/（utils/pipeline_run_log）。
+        from utils.diagnostic_log import is_diagnostic_mode, install_diagnostic_sink
+        if is_diagnostic_mode():
+            diag_path = install_diagnostic_sink(base / "log")
+            if diag_path:
+                print(f"[bootstrap] 诊断模式：详细日志 → {diag_path}", file=sys.stderr)
     except Exception:
         pass
 
@@ -202,7 +212,8 @@ def bootstrap_frozen():
 
     # 2) PATH 前插 runtime312 子目录（对齐 start_autolive.bat 21-22 行）
     rt = base / "runtime312"
-    for sub in ("", "Scripts", "Library\\bin", "ffmpeg\\bin"):
+    # ffmpeg\bin 必须先于 Library\bin：ffmpeg 只保留 runtime312\ffmpeg\bin 一份
+    for sub in ("", "Scripts", "ffmpeg\\bin", "Library\\bin"):
         p = rt / sub
         if p.is_dir():
             os.environ["PATH"] = str(p) + os.pathsep + os.environ.get("PATH", "")

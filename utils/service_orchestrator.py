@@ -17,7 +17,7 @@ AUTOlive 托管服务编排模块（P1-1）
 - 连续 3 次失败停止自动重拉、置红（失控防护，CEO-P1-3）；手动重启成功清零
   回健康态（D10）。
 - 崩溃自动重拉由监控线程执行；健康轮询周期/超时均入 policies 键化（DX-3）。
-- 子进程 stdout/stderr 落 logs/services/<name>.log，日志尾可查询。
+- 子进程 stdout/stderr 落 log/services/<name>.log，日志尾可查询。
 - 托管服务必须显式绑定 127.0.0.1（E-1 硬条款），本模块在启动前校验。
 """
 import os
@@ -128,7 +128,7 @@ class ManagedProcess:
         self._monitor_thread: Optional[threading.Thread] = None
         self._state_lock = threading.Lock()
 
-        log_dir = os.path.join("logs", "services")
+        log_dir = os.path.join("log", "services")
         os.makedirs(log_dir, exist_ok=True)
         self.log_path = os.path.join(log_dir, f"{name}.log")
 

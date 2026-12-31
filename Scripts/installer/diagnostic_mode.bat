@@ -20,7 +20,10 @@ if not exist "%RT%\python.exe" (
     pause
     exit /b 1
 )
-set "PATH=%RT%;%RT%\Scripts;%RT%\Library\bin;%RT%\ffmpeg\bin;%PATH%"
+set "PATH=%RT%;%RT%\Scripts;%RT%\ffmpeg\bin;%RT%\Library\bin;%PATH%"
+rem 诊断模式标识：主程序据此加装 DEBUG 详细日志（log/diagnostic/autolive_full.log，
+rem 带模块:函数:行号+线程/进程），训练管线步骤输出另落 log/train/ —— webui.log 简洁口径不变
+set AUTOLIVE_DIAGNOSTIC=1
 SET KMP_DUPLICATE_LIB_OK=TRUE
 
 "%RT%\python.exe" webui.py

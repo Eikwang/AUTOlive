@@ -297,11 +297,11 @@ class TrainPipeline:
         return os.path.join(self.realface_dir, "train_progress", f".lock-{self.role_name}")
 
     def _log(self, line: str, stage=None):
-        """日志回显 + 落盘（logs/train_streamer/<日期>-<角色>.log）。"""
+        """日志回显 + 落盘（log/train_streamer/<日期>-<角色>.log）。"""
         self.on_log(line, stage if stage is not None else self.current_stage)
         try:
             if self._log_file is None:
-                log_dir = os.path.join(os.path.dirname(self.realface_dir), "logs", "train_streamer")
+                log_dir = os.path.join(os.path.dirname(self.realface_dir), "log", "train_streamer")
                 os.makedirs(log_dir, exist_ok=True)
                 self._log_file = open(
                     os.path.join(log_dir, f"{time.strftime('%Y%m%d')}-{self.role_name}.log"),

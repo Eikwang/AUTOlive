@@ -11,7 +11,7 @@ if not exist "%RT%\python.exe" (
   exit /b 1
 )
 set FFMPEG_PATH=%RT%\ffmpeg\bin
-set PATH=%RT%;%RT%\Scripts;%RT%\Library\bin;%FFMPEG_PATH%;%PATH%
+set PATH=%RT%;%RT%\Scripts;%FFMPEG_PATH%;%RT%\Library\bin;%PATH%
 SET KMP_DUPLICATE_LIB_OK=TRUE
 SET HF_ENDPOINT=https://hf-mirror.com
 cd /d %~dp0
