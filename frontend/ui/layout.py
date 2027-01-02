@@ -2089,15 +2089,15 @@ class DrawerLayout:
             height: calc(100vh - 60px);
             overflow: hidden;
         ''') as content_row:
-            # 二级菜单（功能列表）
+            # 二级菜单（功能列表）——240px（2027-01-02 缩 20%，为参数配置区让位）
             self.function_list = ui.column().classes('hide-scrollbar').style('''
                 background: var(--bg-card);
                 border-right: 1px solid var(--border-color);
                 overflow-y: auto;
                 overflow-x: hidden;
-                width: 300px;
-                min-width: 300px;
-                max-width: 300px;
+                width: 240px;
+                min-width: 240px;
+                max-width: 240px;
                 flex-shrink: 0;
                 height: 100%;
             ''')
