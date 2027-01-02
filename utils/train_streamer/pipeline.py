@@ -7,7 +7,8 @@
      含 prepare_gaze_data；继承其幂等/失败即停/--steps 步骤选择）
   2. 底模微调 —— train_fine_tune.py（--only_fine_tune_dec，默认 30000 iter）
   3. 评估 —— tools/eval_finetune.py（解析 eval_results.jsonl 机器可读输出；
-     不过门槛默认停止，UI 提供"仍要继续"显式确认）
+     全自动模式（2027-01-02 用户裁决）：不过门槛不再交互确认/停止，指标照常
+     归档并落日志，链路自动进入口型微调，结论附到完成通知）
   4. 口型微调 —— train/train_audio2mouth.py（Audio2Mouth 定稿配方参数）
 
 设计要点：
@@ -44,9 +45,10 @@ def notify_train_result(success: bool, message: str, *, stop_requested: bool = F
                         deploy_failed: bool = False) -> None:
     """训练主播结果推送（报警重构 2026-10-26；2026-10-31 审查批次扩展）。
 
-    完成=进度通知（非错误报警）；失败/评估未过门槛=报警；用户主动停止不发
-    （有意操作，训练页已有呈现）；部署失败=报警（训练本身完成，但产物未应用
-    到数字人服务，需手动兜底——审查目标②分级修复）。
+    完成=进度通知（非错误报警，评估门槛结论附注）；失败=报警；用户主动停止
+    不发（有意操作，训练页已有呈现）；部署失败=报警（训练本身完成，但产物
+    未应用到数字人服务，需手动兜底——审查目标②分级修复）。
+    2027-01-02 全自动裁决：评估不过门槛不再停止/报警，结论仅附完成通知。
     """
     if stop_requested:
         return
@@ -266,6 +268,7 @@ class TrainPipeline:
         self._vram_baseline_gb: float | None = None
         self._cleanup_timed_out = False
         self._final_message = ""
+        self._eval_verdict_note = ""  # 评估门槛结论（全自动模式：附完成通知，不再阻断）
         # 部署结果状态（UI 完成通知分级与推送分级消费，2026-10-31 审查修复 F4）
         self._deploy_ran = False
         self._deploy_ok = False
@@ -476,6 +479,9 @@ class TrainPipeline:
                 cmd, cwd=cwd or self.realface_dir, shell=False,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 bufsize=0, env=_env,
+                # 不弹控制台窗口（2027-01-02 用户实报：每阶段弹空窗干扰）——
+                # 输出已走管道逐行回显，窗口本就无内容可看
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             self._last_proc = self._process
 
@@ -758,21 +764,15 @@ class TrainPipeline:
                 self._last_eval_summary["verdict"] = verdict
                 self._cleanup_after_step(self._last_proc, 3)
                 if verdict is not None and 4 in self.stages:
-                    # 门槛不过：默认停止，UI 提供"仍要继续"显式确认（D12 义务：确认框带指标与两选项后果）
-                    # 仅当选了阶段 4（有"继续"的下一站）才弹确认；只评不调则直接停
-                    self.confirm_decision = None
-                    self.confirm_event.clear()
-                    try:
-                        self.on_confirm_needed()
-                    except Exception:
-                        pass
-                    confirmed = self.confirm_event.wait(timeout=300)
-                    if not confirmed or self.confirm_decision != "continue":
-                        self._log("[评估] 用户未确认继续——按计划默认停止（不进入口型微调）")
-                        message = f"评估未过门槛已停止：{verdict}"
-                        self._write_progress(3, "failed")
-                        return
-                    self._log("[评估] 用户确认继续——进入口型微调")
+                    # 全自动（2027-01-02 用户裁决）：评估不过门槛不再交互确认/
+                    # 默认停止——训练流程无人值守，用户不可能守在电脑前。指标
+                    # 照常归档 eval_results.jsonl 并落日志，链路自动进入口型
+                    # 微调；门槛结论记入 _eval_verdict_note 附到完成通知，由
+                    # 用户事后决定是否重训。确认框与 confirm_continue/stop API
+                    # 保留（兼容）但不再触发。
+                    self._log(f"[评估] 未过门槛（{verdict}）——全自动模式：继续口型微调"
+                              f"（指标已归档 tools/eval_results/eval_results.jsonl，完成通知附结论）")
+                    self._eval_verdict_note = f"评估未过门槛：{verdict}"
                 elif verdict is not None:
                     self._log(f"[评估] 未过门槛且所选阶段不含口型微调——直接停止：{verdict}")
                     message = f"评估未过门槛已停止：{verdict}"
@@ -853,6 +853,9 @@ class TrainPipeline:
                       f"部署{'成功' if deploy_ok else '失败（手动兜底可用）'}）===")
             message = (f"训练完成（总耗时 {elapsed/3600:.1f} 小时）。"
                        f"{'已自动部署，重启实时推理后生效。' if deploy_ok else deploy_msg}")
+            verdict_note = getattr(self, "_eval_verdict_note", "")
+            if verdict_note:
+                message += f"；{verdict_note}（指标详见训练日志与 tools/eval_results/eval_results.jsonl）"
             self._completed_ok = True
             self._final_message = message  # D2/D17：完成通知+状态卡尾部呈现
             success = True
