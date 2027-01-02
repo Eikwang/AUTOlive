@@ -972,6 +972,22 @@ class AutoliveApp:
                 logger.error(f"{reason}。problem=角色包权重缺失；cause=数据包 checkpoint 不完整"
                              f"（可能被手动清理/删除）；fix={fix_hint}")
                 return False, reason, fix_hint
+        # 素材段预检（2027-01-02 悖论根修，选择链已放开素材校验——本处为启动
+        # 校验）：orifra 无素材段时服务无法生成画面、拉起即败——提前拦截并给
+        # 可行动指引。选择链校验只管权重面（digital_human_models.validate_switch）。
+        pkg_root = str(resource_paths.tuber_root(character_name))
+        orifra = os.path.join(pkg_root, "orifra")
+        segments = ([d for d in os.listdir(orifra)
+                     if os.path.isdir(os.path.join(orifra, d))]
+                    if os.path.isdir(orifra) else [])
+        if os.path.isdir(pkg_root) and not segments:
+            reason = (f"启用角色 {character_name} 数据包 orifra 无素材段（{orifra}）"
+                      f"——服务无法生成画面")
+            fix_hint = ("在『动作编排』页为该角色添加画面素材后重启系统，"
+                        "或在『画面设置』选择已有素材的其它角色")
+            logger.error(f"{reason}。problem=启用角色素材段缺失；cause=orifra 无段目录；"
+                         f"fix={fix_hint}")
+            return False, reason, fix_hint
 
         port = int(ed_cfg.get("port", 8000)) if ed_cfg.get("port") else 8000
         # host/API Token 已退役（2026-10-26）：控制面为纯本机回环（全系统消费方

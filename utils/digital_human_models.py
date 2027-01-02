@@ -512,8 +512,13 @@ def evaluate_external_source(src_path: str) -> dict:
 def validate_switch(config, role: str, tuber_root_arg: str = None) -> str:
     """画面设置切换校验（空串=可切换；current 重复启用返回空串）。
 
-    服务消费面=tuber/{role} 角色包（推理帧 junction+checkpoint 权重），
-    校验与其构造需求对齐：orifra 有素材段+checkpoint/new.pt。"""
+    服务消费面=tuber/{role} 角色包（推理帧 junction+checkpoint 权重）。
+    2027-01-02 用户裁决（悖论根修）：**orifra 素材段检查迁出选择链**——
+    原实现"orifra 无素材段→无法启用"与新角色形成死锁（新训练角色没有
+    素材段无法启用，而添加素材又要求角色包在位）。选择时只校验权重面
+    （checkpoint/new.pt）；素材段校验迁到启动链
+    （frontend.main._start_realface_realtime 拉起前预检，缺段给可行动
+    指引：先动作编排添加素材或换角色）。"""
     err = validate_role_name(role)
     if err:
         return err
@@ -521,19 +526,11 @@ def validate_switch(config, role: str, tuber_root_arg: str = None) -> str:
     if str(role).casefold() == current_name.casefold():
         return ""
     pkg = _resolve_data_pkg(str(role), tuber_root_arg)
-    orifra = os.path.join(pkg, "orifra") if pkg else ""
-    if not orifra or not os.path.isdir(orifra):
-        return (f"角色 {role} 尚未部署推理数据（角色库缺 {role} 包或其 orifra）——"
+    if not pkg or not os.path.isdir(pkg):
+        return (f"角色 {role} 尚未部署推理数据（角色库缺 {role} 包）——"
                 "请先完成该角色的训练部署，或在『画面设置』选择其它角色")
-    try:
-        segments = [d for d in os.listdir(orifra)
-                    if os.path.isdir(os.path.join(orifra, d))]
-    except OSError:
-        segments = []
-    if not segments:
-        return f"角色 {role} 数据包 orifra 无素材段——无法启用"
     if not os.path.isfile(os.path.join(pkg, "checkpoint", "new.pt")):
-        return f"角色 {role} 数据包缺 checkpoint/new.pt（口型生成权重）——无法启用"
+        return f"角色 {role} 数据包缺 checkpoint/new.pt（底模权重）——无法启用"
     return ""
 
 
