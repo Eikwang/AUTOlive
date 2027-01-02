@@ -208,9 +208,34 @@ def _character_dir_name(config) -> str:
     return str(ed.get("character_dir") or "wy")
 
 
+# 部署步 junction 的推理数据子目录名（train_streamer._ensure_serve_data 同源）
+_SERVE_DATA_DIR_NAMES = ("orifra", "count", "metadata", "facemark", "gaze_data")
+
+
+def _heal_dangling_serve_dirs(char_dir: str) -> None:
+    """悬空 junction 自愈（2027-01-02 用户裁决口径：角色包数据自包含）。
+
+    发行包 tuber/{角色} 的 orifra/count/... 是部署步建的训练产物 junction
+    （零拷贝复用 + 重跑预处理自动跟进）——但训练工作区 data/realface_train
+    不随发行包走，联接悬空时读=空、写=失败、跨机复制即断链（装机实报：
+    发行版复制角色到开发端，启用报"orifra 无素材段"）。悬空联接重建为
+    **实体空目录**：素材经动作编排添加后全部落角色包内，包自包含可复制；
+    活联接（训练工作区在位）与真目录不动。幂等，每次解析 cheap（5 次 stat）。"""
+    for name in _SERVE_DATA_DIR_NAMES:
+        link = os.path.join(char_dir, name)
+        if os.path.isjunction(link) and not os.path.exists(link):
+            try:
+                os.rmdir(link)  # 只删联接本身（目标本就不存在）
+                os.makedirs(link, exist_ok=True)
+            except OSError:
+                pass
+
+
 def resolve_active_character_dir(config, tuber_root_arg: str = None) -> str:
-    """当前启用角色的数据包目录：tuber/{启用角色}。"""
-    return os.path.join(tuber_root(tuber_root_arg), _character_dir_name(config))
+    """当前启用角色的数据包目录：tuber/{启用角色}（解析时顺带悬空自愈）。"""
+    path = os.path.join(tuber_root(tuber_root_arg), _character_dir_name(config))
+    _heal_dangling_serve_dirs(path)
+    return path
 
 
 def _realface_root() -> str:
