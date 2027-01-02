@@ -548,11 +548,16 @@ def create_svc_tab(
                          "模型删除请在【数字人-声音训练-声音模型管理】操作"
                          ).style("color:var(--text-secondary)")
             else:
-                with ui.column().style("width:100%;gap:4px"):
+                # 2027-01-02 用户裁决：当前使用模型显式区分（● 前缀+「当前 ✓」
+                # 正色禁用钮），两列网格与 TTS 声音模型选择器一致
+                cur_pth = _current_model_pth()
+                with ui.grid(columns=2):
                     for m in prof_models + scan_models:
                         has_index = bool(m["index"])
-                        # D-8：缺 index 行内后缀+tooltip（A-2：不隐藏）
-                        name_text = m["display"] + ("" if has_index else "（缺 .index）")
+                        is_cur = bool(m.get("pth")) and (
+                            os.path.normcase(m["pth"]) == os.path.normcase(cur_pth))
+                        name_text = ("● " if is_cur else "") + m["display"] + (
+                            "" if has_index else "（缺 .index）")
                         with ui.row().style(
                             "width:100%;align-items:center;border:1px solid var(--border-color);"
                             "border-radius:var(--radius-md);padding:6px 10px;"
@@ -565,11 +570,28 @@ def create_svc_tab(
                             ui.label(f"{m['source']} · " +
                                      (".pth + .index ✔" if has_index else "缺 index ⚠")
                                      ).style("font-size:11px;color:var(--text-secondary)")
-                            ui.button(
-                                "切换",
-                                on_click=lambda m=m: _do_switch(m),
-                            ).props("dense unelevated no-caps")
+                            if is_cur:
+                                ui.button("当前 ✓", color="positive").props(
+                                    "dense unelevated no-caps disable").tooltip(
+                                    "变声服务当前加载的模型")
+                            else:
+                                ui.button(
+                                    "切换",
+                                    on_click=lambda m=m: _do_switch(m),
+                                ).props("dense unelevated no-caps")
                             # E-12：按钮态并入单 timer 轮询（不再每行一个 ui.timer）
+
+    def _current_model_pth() -> str:
+        """当前模型真值：服务在线取运行态 status.model.pth；离线回落记忆键
+        rvc_vc.last_model（上次切换成功值，D-6 经 set_config_callback 持久化）。"""
+        try:
+            st = _client_for(config).status(timeout=2)
+            pth = (st.get("model") or {}).get("pth") or ""
+            if pth:
+                return pth
+        except Exception:
+            pass
+        return get_nested_value(config, "rvc_vc", "last_model") or ""
 
     _render_model_section()
 
@@ -587,6 +609,7 @@ def create_svc_tab(
                     c.switch_model(model["pth"], model["index"],
                                    _as_float(get_nested_value(
                                        config, "rvc_vc", "index_rate") or 0.75))
+                    _switch_state["switched_pth"] = model.get("pth") or ""
                 except Exception as e:
                     _switch_state["error"] = str(e)
                 finally:
@@ -606,10 +629,18 @@ def create_svc_tab(
                 if _switch_state["error"]:
                     _show_error(f"切换失败（旧模型继续服务）：{_switch_state['error'][:120]}")
                 else:
+                    # 记忆当前模型（离线态"当前 ✓"标记的回落真值）+ 重绘列表刷新按钮态
+                    pth = _switch_state.get("switched_pth") or ""
+                    if pth:
+                        try:
+                            set_config_callback("rvc_vc", "last_model", value=pth)
+                        except Exception:
+                            pass
                     # 客户端已断开则静默跳过（错误面本就走 _show_error 状态行）
                     try:
                         with _switch_client:
                             ui.notify(position="top", type="positive", message="切换成功")
+                            _render_model_section()
                     except Exception:
                         pass
             background_tasks.create(_notify_done())

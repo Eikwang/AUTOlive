@@ -390,8 +390,14 @@ def _render_voice_profile_selector(config: Dict[str, Any], card_css: str):
 
     with _ui.card().style(card_css):
         _ui.label("声音模型（GPT-SoVITS）")
-        with _ui.grid(columns=2):
-            current_gpt = get_nested_value(config, "gpt_sovits", "gpt_model_path") or ""
+        grid = _ui.grid(columns=2)
+
+    def _render_rows():
+        """行渲染抽成可重入函数：选用成功后立即重绘，当前声音按钮态随之翻转
+        （2027-01-02 用户裁决：选用后原按钮无变化，多模型时无法判断当前用哪个）。"""
+        grid.clear()
+        current_gpt = get_nested_value(config, "gpt_sovits", "gpt_model_path") or ""
+        with grid:
             for pid, prof in profiles.items():
                 is_current = prof.get("gpt_model") and (
                     os.path.normcase(prof["gpt_model"]) == os.path.normcase(current_gpt))
@@ -404,10 +410,20 @@ def _render_voice_profile_selector(config: Dict[str, Any], card_css: str):
                     if prof.get("note"):
                         _ui.label(prof["note"]).style(
                             "font-size:11px;color:var(--text-secondary)")
-                    _ui.button("选用" if not is_current else "当前",
-                               on_click=lambda pid=pid, prof=prof: _apply_profile(
-                                   config, pid, prof),
-                               ).props("dense unelevated no-caps")
+                    if is_current:
+                        _ui.button("当前 ✓", color="positive").props(
+                            "dense unelevated no-caps disable").tooltip("TTS 当前启用的声音")
+                    else:
+                        _ui.button("选用",
+                                   on_click=lambda pid=pid, prof=prof: _select(pid, prof),
+                                   ).props("dense unelevated no-caps")
+
+    def _select(pid: str, prof: dict):
+        _apply_profile(config, pid, prof)
+        # _apply_profile 已同步写盘 + Config.reload——此处重绘即翻转按钮态
+        _render_rows()
+
+    _render_rows()
 
 
 def _apply_profile(config: Dict[str, Any], pid: str, prof: dict):
