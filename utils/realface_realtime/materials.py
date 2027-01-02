@@ -526,7 +526,10 @@ def publish_material(config: dict, video_path: str, segment: str,
     if not os.path.isdir(char_dir):
         raise MaterialError(
             "problem=角色素材目录不存在；cause=" + char_dir +
-            "；fix=先在训练主播页完成一次角色训练（生成角色数据包）")
+            f"（当前启用角色={os.path.basename(char_dir)}——来源 画面设置-数字人角色，"
+            "键 realface_realtime.character_dir，未选择时默认 wy）；"
+            "fix=画面设置确认已选择目标角色并保存，且该角色已训练主播成功部署"
+            "（角色包 models/tuber/<角色>/ 由部署步自动创建）")
     if _piece_complete(char_dir, segment):
         raise MaterialError(
             f"problem=已存在同名素材；cause=character_dir 已含段 '{segment}' 四件套；"
