@@ -820,8 +820,9 @@ class TrainPipeline:
                     # 部署=角色包创建（2026-11-10 tuber 角色库改造）：按角色名
                     # 建 tuber/{role} 包（checkpoint+推理帧 junction），多角色
                     # 并存——启用哪个角色由画面设置的 character_dir 决定。
-                    deploy_msg = self.apply_to_digital_human(self.role_name, iter_count=self.iter_count,
-                                                             ckpt_rel=self._ckpt_rel)
+                    # 2027-01-02 装机修复：改走 runtime312 子进程（实现原样
+                    # 复用）——进程内 import torch 校验 gen 键在冻结主程序必败。
+                    deploy_msg = self._deploy_via_subprocess()
                     deploy_ok = True
                     self._log(f"[部署] {deploy_msg}", 4)
                     # 统一保存语义（2026-11-09 用户设计）：最终模型落位后自动
@@ -1133,6 +1134,33 @@ class TrainPipeline:
             return torch.load(cand_path, map_location="cpu", weights_only=False)
         raise ValueError(
             f"Checkpoint 含非常规对象且不在自产白名单（ckpt_models）内，拒绝部署：{cand_path}")
+
+    def _deploy_via_subprocess(self) -> str:
+        """部署=runtime312 子进程（2027-01-02 装机修复，与 RVC 特征索引同模式）。
+
+        apply_to_digital_human 进程内 `import torch` 做 gen 键 fail-closed
+        校验——torch 在 build_frontend.py NOFOLLOW 重依赖排除名单，冻结主
+        程序内 import 必败（1.3.3 装机实报"自动部署失败 Module 'torch' was
+        actively excluded..."）。实现原样复用：utils/streamer_deploy.py 调
+        同一 staticmethod，单一事实源不动；磁盘空间/原子换入/互斥锁校验
+        全部保留。"""
+        script = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))), "streamer_deploy.py")
+        cmd = [self.interpreter, "-u", script, self.role_name,
+               str(self.iter_count), self._ckpt_rel or "-"]
+        proc = subprocess.run(
+            cmd, cwd=self.realface_dir, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=900,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out = (proc.stdout or "").strip()
+        for ln in out.splitlines():
+            if ln.strip():
+                self._log(f"[部署] {ln.strip()}", 4)
+        if proc.returncode != 0:
+            tail = ((proc.stderr or "") or out).strip()[-800:]
+            raise RuntimeError(f"部署子进程未正常完成（rc={proc.returncode}）：{tail}")
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        return lines[-1] if lines else "部署完成"
 
     @staticmethod
     def apply_to_digital_human(role_name: str, character_dir: str = "",
