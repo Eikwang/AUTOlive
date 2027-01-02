@@ -178,6 +178,22 @@ class Settings:
         except Exception:
             from utils.my_log import logger
             logger.warning("choreography 节磁盘回读失败——按内存快照落盘", exc_info=True)
+        # voice_profiles 节保护（2027-01-02 装机实报根修，与 choreography 同款
+        # 无条件整节磁盘回读）：该节磁盘写者=训练管线导出步
+        # （utils.voice_profiles._atomic_update 文件级写，1-1 成功训练两次
+        # 写入档案 DW 有日志实证），webui 内存节零写入面——不回读则任何一次
+        # 全量 save 都用旧快照抹掉训练刚写入的档案，TTS/点歌/翻唱模型列表
+        # 全部空白（装机实报「训练页有模型、功能页无模型」）。
+        try:
+            with open(self.config_path, 'r', encoding='utf-8') as f:
+                disk_vp = json.load(f).get("voice_profiles")
+            if isinstance(disk_vp, dict):
+                self._config["voice_profiles"] = disk_vp
+        except FileNotFoundError:
+            pass
+        except Exception:
+            from utils.my_log import logger
+            logger.warning("voice_profiles 节磁盘回读失败——按内存快照落盘", exc_info=True)
         tmp_path = self.config_path.with_suffix(
             self.config_path.suffix + f".tmp{os.getpid()}"
         )
